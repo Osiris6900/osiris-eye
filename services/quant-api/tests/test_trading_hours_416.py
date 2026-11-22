@@ -178,7 +178,7 @@ def test_gate_uses_the_decision_clock_not_the_wall_clock(tmp_path, monkeypatch):
             quantity=1, price=100, current_position_notional=0, daily_pnl=0,
             observation_time_ms=decision - 1000, decision_time_ms=decision,
             model_approved=True, feed_authenticated=True, feed_entitled=True,
-            kill_switch_active=False, symbol="AAPL",
+            kill_switch_active=False, symbol="AAPL", current_gross_exposure=0,
         )
         base.update(changes)
         return PaperOrderContext(**base)

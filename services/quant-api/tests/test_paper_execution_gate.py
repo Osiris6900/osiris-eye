@@ -16,6 +16,7 @@ BASE = PaperOrderContext(
     feed_entitled=True,
     kill_switch_active=False,
     symbol="BTC",
+    current_gross_exposure=0,
 )
 
 

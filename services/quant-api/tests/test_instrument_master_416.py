@@ -188,7 +188,7 @@ def test_pretrade_gate_fails_closed_without_a_tradable_instrument():
     assert authorize_paper_order(off_tick) == (False, "invalid_tick_size")
     odd_lot = replace(context, symbol="AAPL", quantity=1.5, price=100)
     assert authorize_paper_order(odd_lot) == (False, "invalid_lot_size")
-    allowed = replace(context, symbol="BTC", quantity=1, price=100)
+    allowed = replace(context, symbol="BTC", quantity=1, price=100, current_gross_exposure=0)
     assert authorize_paper_order(allowed) == (True, "approved_for_simulation_only")
     # A halt still wins over a missing symbol.
     assert authorize_paper_order(replace(context, kill_switch_active=True)) == (
@@ -249,7 +249,10 @@ def test_catalog_get_is_read_only_and_versions_match_across_databases(tmp_path, 
 
 def test_broker_submit_rejects_unknown_symbol_before_transport(tmp_path, monkeypatch):
     monkeypatch.setenv("OSIRIS_INSTRUMENT_DB_PATH", str(tmp_path / "instruments.sqlite3"))
+    monkeypatch.setenv("OSIRIS_PAPER_EXECUTION_DB", str(tmp_path / "paper.sqlite3"))
     monkeypatch.delenv("OSIRIS_INSTRUMENT_FIXTURE", raising=False)
+    monkeypatch.delenv("OSIRIS_ENABLE_LIVE_EXECUTION", raising=False)
+    initialize_paper_account("100000", RiskLimits(), "86400", "120")
 
     class Transport:
         def __init__(self):
