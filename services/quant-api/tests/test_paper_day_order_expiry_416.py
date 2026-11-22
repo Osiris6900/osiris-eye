@@ -292,11 +292,14 @@ def test_resting_order_requires_an_open_session_when_a_venue_is_bound(db):
 
 
 def test_http_expire_stays_paper_only(db):
+    from osiris_api.control_plane.clock import TrustedClock, install_runtime_clock
+
+    install_runtime_clock(TrustedClock(lambda: datetime.fromisoformat(NOW), source_id="osiris.test"))
     client = TestClient(app)
     assert client.post("/paper/execution/initialize", json={"initial_cash": "1000"}).status_code == 200
     resting = client.post("/paper/execution/orders", json={
         "client_order_id": "http-1", "symbol": "BTC", "side": "BUY",
-        "quantity": "4", "price": "100", "observed_at": FRESH, "now": NOW, "working": True,
+        "quantity": "4", "price": "100", "observed_at": FRESH, "working": True,
     })
     assert resting.status_code == 200
     assert resting.json()["time_in_force"] == "day"
@@ -310,12 +313,13 @@ def test_http_expire_stays_paper_only(db):
     assert body["mode"] == "paper_only"
     again = client.post("/paper/execution/orders/expire", json={"now": NEXT})
     assert again.json()["expired"] == []
+    install_runtime_clock(TrustedClock(lambda: datetime.fromisoformat(NEXT), source_id="osiris.test"))
     late = client.post("/paper/execution/orders/http-1/fills", json={
-        "client_fill_id": "late", "quantity": "1", "observed_at": NEXT_FRESH, "now": NEXT,
+        "client_fill_id": "late", "quantity": "1", "observed_at": NEXT_FRESH,
     })
     assert late.status_code == 422
     assert late.json()["detail"] == "order_expired"
-    cancelled = client.post("/paper/execution/orders/http-1/cancel", json={"now": NEXT})
+    cancelled = client.post("/paper/execution/orders/http-1/cancel", json={})
     assert cancelled.status_code == 422
     assert cancelled.json()["detail"] == "order_expired"
     report = client.get("/paper/execution/reconciliation-report")
