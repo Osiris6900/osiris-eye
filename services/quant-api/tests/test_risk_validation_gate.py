@@ -75,15 +75,22 @@ class RiskValidationTests(unittest.TestCase):
 
     def test_portfolio_risk_gate_valid_approval(self):
         engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockPortfolioRiskChecker())
-        self.assertTrue(engine.check_order(GOOD, 0).allowed)
+        result = engine.check_order(GOOD, 0)
+        self.assertTrue(result.allowed)
+        self.assertEqual(result.reason, "Order is allowed")
+        self.assertIn("portfolio_gate", result.checks)
 
     def test_portfolio_risk_gate_malformed_response(self):
         engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockMalformedPortfolioRiskChecker())
-        self.assertFalse(engine.check_order(GOOD, 0).allowed)
+        result = engine.check_order(GOOD, 0)
+        self.assertFalse(result.allowed)
+        self.assertIn("portfolio_gate", result.checks)
 
     def test_portfolio_risk_gate_checker_exception(self):
         engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockExceptionalPortfolioRiskChecker())
-        self.assertFalse(engine.check_order(GOOD, 0).allowed)
+        result = engine.check_order(GOOD, 0)
+        self.assertFalse(result.allowed)
+        self.assertIn("portfolio_gate", result.checks)
 
 if __name__ == "__main__":
     unittest.main()
