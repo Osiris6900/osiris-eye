@@ -11,6 +11,22 @@ from osiris_api.risk_validation.engine import RiskEngine, RiskResult
 GOOD = {"order_id": "order-1", "symbol": "BTCUSD", "side": "buy",
         "quantity": 1.0, "price": 100.0}
 
+class MockPortfolioRiskChecker:
+    def check_order(self, order_dict, market_data_age):
+        return {"new_risk_allowed": True, "reason": "Order is allowed"}
+
+class MockRejectedPortfolioRiskChecker:
+    def check_order(self, order_dict, market_data_age):
+        return {"new_risk_allowed": False, "reason": "Order exceeds portfolio risk limit"}
+
+class MockMalformedPortfolioRiskChecker:
+    def check_order(self, order_dict, market_data_age):
+        return {"new_risk_allowed": None, "reason": "Malformed response"}
+
+class MockExceptionalPortfolioRiskChecker:
+    def check_order(self, order_dict, market_data_age):
+        raise ValueError("Checker exception")
+
 class RiskValidationTests(unittest.TestCase):
     def test_valid_input(self):
         self.assertEqual(OrderInputValidator.validate(GOOD, 0), [])
@@ -50,19 +66,23 @@ class RiskValidationTests(unittest.TestCase):
         self.assertFalse(engine.check_order(GOOD, 0).allowed)
 
     def test_portfolio_risk_gate_failure(self):
-        class MockPortfolioRiskChecker:
-            def check_order(self, order_dict, market_data_age):
-                return RiskResult(False, "Portfolio risk check failed", ["portfolio_risk"])
-
-        engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockPortfolioRiskChecker())
+        engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockRejectedPortfolioRiskChecker())
         self.assertFalse(engine.check_order(GOOD, 0).allowed)
 
     def test_portfolio_risk_gate_rejection(self):
-        class MockPortfolioRiskChecker:
-            def check_order(self, order_dict, market_data_age):
-                return RiskResult(False, "Order exceeds portfolio risk limit", ["portfolio_risk"])
+        engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockRejectedPortfolioRiskChecker())
+        self.assertFalse(engine.check_order(GOOD, 0).allowed)
 
+    def test_portfolio_risk_gate_valid_approval(self):
         engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockPortfolioRiskChecker())
+        self.assertTrue(engine.check_order(GOOD, 0).allowed)
+
+    def test_portfolio_risk_gate_malformed_response(self):
+        engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockMalformedPortfolioRiskChecker())
+        self.assertFalse(engine.check_order(GOOD, 0).allowed)
+
+    def test_portfolio_risk_gate_checker_exception(self):
+        engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockExceptionalPortfolioRiskChecker())
         self.assertFalse(engine.check_order(GOOD, 0).allowed)
 
 if __name__ == "__main__":

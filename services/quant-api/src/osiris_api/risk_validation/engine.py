@@ -73,6 +73,8 @@ class RiskEngine:
         # Integrate portfolio risk checks
         if self._portfolio_gate:
             portfolio_checks = self._portfolio_gate.check_order(order_dict, market_data_age)
+            if portfolio_checks.get("new_risk_allowed") is None:
+                return RiskResult(False, "Malformed response from portfolio risk checker", ["portfolio_gate"])
             if not portfolio_checks.get("new_risk_allowed"):
                 return RiskResult(False, portfolio_checks.get("reason", "Portfolio risk check failed"), ["portfolio_gate"])
         else:
