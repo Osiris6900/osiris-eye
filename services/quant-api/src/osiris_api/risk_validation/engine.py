@@ -78,7 +78,7 @@ class RiskEngine:
                     return RiskResult(False, "Malformed response from portfolio risk checker", ["portfolio_gate"])
                 if portfolio_checks.get("new_risk_allowed") is None:
                     return RiskResult(False, "Malformed response from portfolio risk checker", ["portfolio_gate"])
-                if not portfolio_checks.get("new_risk_allowed"):
+                if portfolio_checks.get("new_risk_allowed") is not True:
                     return RiskResult(False, portfolio_checks.get("reason", "Portfolio risk check failed"), ["portfolio_gate"])
             except Exception as e:
                 return RiskResult(False, f"Checker exception: {str(e)}", ["portfolio_gate"])

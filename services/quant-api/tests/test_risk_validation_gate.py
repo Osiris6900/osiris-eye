@@ -63,18 +63,22 @@ class RiskValidationTests(unittest.TestCase):
 
     def test_portfolio_risk_gate_missing(self):
         engine = RiskEngine({"stale_data_threshold_seconds": 30})
+        engine.kill_switch_active = False
         self.assertFalse(engine.check_order(GOOD, 0).allowed)
 
     def test_portfolio_risk_gate_failure(self):
         engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockRejectedPortfolioRiskChecker())
+        engine.kill_switch_active = False
         self.assertFalse(engine.check_order(GOOD, 0).allowed)
 
     def test_portfolio_risk_gate_rejection(self):
         engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockRejectedPortfolioRiskChecker())
+        engine.kill_switch_active = False
         self.assertFalse(engine.check_order(GOOD, 0).allowed)
 
     def test_portfolio_risk_gate_valid_approval(self):
         engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockPortfolioRiskChecker())
+        engine.kill_switch_active = False
         result = engine.check_order(GOOD, 0)
         self.assertTrue(result.allowed)
         self.assertEqual(result.reason, "Order is allowed")
@@ -82,15 +86,30 @@ class RiskValidationTests(unittest.TestCase):
 
     def test_portfolio_risk_gate_malformed_response(self):
         engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockMalformedPortfolioRiskChecker())
+        engine.kill_switch_active = False
         result = engine.check_order(GOOD, 0)
         self.assertFalse(result.allowed)
         self.assertIn("portfolio_gate", result.checks)
 
     def test_portfolio_risk_gate_checker_exception(self):
         engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockExceptionalPortfolioRiskChecker())
+        engine.kill_switch_active = False
         result = engine.check_order(GOOD, 0)
         self.assertFalse(result.allowed)
         self.assertIn("portfolio_gate", result.checks)
+
+
+    def test_portfolio_gate_strict_boolean(self):
+        for value in [True, False, None, 1, 0, "true", "false", [], {}]:
+            with self.subTest(value=value):
+                class Gate:
+                    def check_order(self, *args):
+                        return {"new_risk_allowed": value}
+                engine = RiskEngine({"stale_data_threshold_seconds": 30}, Gate())
+                engine.kill_switch_active = False
+                result = engine.check_order(GOOD, 0)
+                self.assertEqual(result.allowed, value is True)
+                self.assertIn("portfolio_gate", result.checks)
 
 if __name__ == "__main__":
     unittest.main()
