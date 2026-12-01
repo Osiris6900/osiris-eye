@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from math import isfinite
 from typing import Any, Optional
-from .portfolio_risk import PortfolioRiskChecker
+from .input_validator import OrderInputValidator
 
 @dataclass(frozen=True)
 class RiskResult:
