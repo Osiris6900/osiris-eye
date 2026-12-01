@@ -1,4 +1,4 @@
-"""Unit tests for standalone risk gate; no live trading integration."""
+# services/quant-api/tests/test_risk_validation_gate.py
 import math
 import sys
 import unittest
@@ -6,11 +6,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from osiris_api.risk_validation.input_validator import OrderInputValidator
-from osiris_api.risk_validation.engine import RiskEngine
+from osiris_api.risk_validation.engine import RiskEngine, RiskResult
 
 GOOD = {"order_id": "order-1", "symbol": "BTCUSD", "side": "buy",
         "quantity": 1.0, "price": 100.0}
-
 
 class RiskValidationTests(unittest.TestCase):
     def test_valid_input(self):
@@ -46,6 +45,25 @@ class RiskValidationTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 RiskEngine({"stale_data_threshold_seconds": value})
 
+    def test_portfolio_risk_gate_missing(self):
+        engine = RiskEngine({"stale_data_threshold_seconds": 30})
+        self.assertFalse(engine.check_order(GOOD, 0).allowed)
+
+    def test_portfolio_risk_gate_failure(self):
+        class MockPortfolioRiskChecker:
+            def check_order(self, order_dict, market_data_age):
+                return RiskResult(False, "Portfolio risk check failed", ["portfolio_risk"])
+
+        engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockPortfolioRiskChecker())
+        self.assertFalse(engine.check_order(GOOD, 0).allowed)
+
+    def test_portfolio_risk_gate_rejection(self):
+        class MockPortfolioRiskChecker:
+            def check_order(self, order_dict, market_data_age):
+                return RiskResult(False, "Order exceeds portfolio risk limit", ["portfolio_risk"])
+
+        engine = RiskEngine({"stale_data_threshold_seconds": 30}, MockPortfolioRiskChecker())
+        self.assertFalse(engine.check_order(GOOD, 0).allowed)
 
 if __name__ == "__main__":
     unittest.main()
