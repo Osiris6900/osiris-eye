@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
 
+from osiris_api import instrument_master
+from osiris_api.instrument_master import InstrumentMasterStore
 from osiris_api.main import app
 from osiris_api.paper_counterparty import paper_counterparty_exposure
 from osiris_api.paper_execution import (
@@ -95,3 +98,92 @@ def test_http_ignores_caller_exposures(book):
     assert body["gross_exposure"] == "110"
     assert body["counterparties"] == [{"counterparty": "PAPER", "exposure": "110"}]
     assert body["creditworthiness_assessed"] is False
+
+
+def _freeze_master_clock(monkeypatch, stamp):
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            instant = datetime.fromisoformat(stamp)
+            return instant.astimezone(tz) if tz is not None else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(instrument_master, "datetime", FixedDateTime)
+
+
+def _other_btc_listing(book, effective_at):
+    store = InstrumentMasterStore(str(book.with_name("instruments.sqlite3")))
+    store.put({
+        "asset_class": "crypto", "venue": "OTHER", "symbol": "BTC",
+        "quote_currency": "USD", "timezone": "UTC", "session_type": "continuous",
+        "tick_size": "0.01", "lot_size": "0.00000001",
+    }, effective_at=effective_at)
+    return store
+
+
+def _counterparty_report(as_of, via_http):
+    if not via_http:
+        return paper_counterparty_exposure(as_of)
+    response = TestClient(app).get(
+        "/paper/execution/counterparties", params={"as_of": as_of},
+    )
+    assert response.status_code == 200
+    return response.json()
+
+
+@pytest.mark.parametrize("via_http", [False, True], ids=["library", "http"])
+def test_later_listing_does_not_change_an_earlier_counterparty_report(book, monkeypatch, via_http):
+    _freeze_master_clock(monkeypatch, "2026-11-26T15:00:00+00:00")
+    _buy("btc", "BTC", "100")
+    mark_to_market({"BTC": "110"}, observed_at=FRESH, now=NOW)
+    before = snapshot()
+    expected = _counterparty_report(NOW, via_http)
+    _other_btc_listing(book, "2026-11-25T00:00:00+00:00")
+
+    report = _counterparty_report(NOW, via_http)
+
+    assert report == expected
+    assert report["state"] == "ready"
+    assert report["counterparties"] == [{"counterparty": "PAPER", "exposure": "110"}]
+    assert report["gross_exposure"] == "110"
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize("via_http", [False, True], ids=["library", "http"])
+def test_counterparty_ambiguity_at_the_report_cutoff_is_refused(book, monkeypatch, via_http):
+    _freeze_master_clock(monkeypatch, "2026-11-22T15:00:00+00:00")
+    _buy("btc", "BTC", "100")
+    mark_to_market({"BTC": "110"}, observed_at=FRESH, now=NOW)
+    _other_btc_listing(book, NOW)
+    before = snapshot()
+
+    report = _counterparty_report(NOW, via_http)
+
+    assert report["state"] == "incomplete"
+    assert report["reason"] == "unresolved_counterparty"
+    assert report["counterparties"] == []
+    assert report["gross_exposure"] is None
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize("via_http", [False, True], ids=["library", "http"])
+def test_future_counterparty_report_uses_the_listing_effective_then(book, monkeypatch, via_http):
+    _freeze_master_clock(monkeypatch, NOW)
+    _buy("btc", "BTC", "100")
+    report_time = "2026-11-26T15:00:00+00:00"
+    mark_to_market(
+        {"BTC": "110"}, observed_at="2026-11-26T14:59:30+00:00", now=report_time,
+    )
+    store = _other_btc_listing(book, "2026-11-25T00:00:00+00:00")
+    original = store.get("crypto:PAPER:BTC", as_of=NOW)["instrument"]
+    store.put(
+        dict(original, effective_to="2026-11-25T00:00:00+00:00"),
+        effective_at="2026-11-24T00:00:00+00:00",
+    )
+    before = snapshot()
+
+    report = _counterparty_report(report_time, via_http)
+
+    assert report["state"] == "ready"
+    assert report["counterparties"] == [{"counterparty": "OTHER", "exposure": "110"}]
+    assert report["gross_exposure"] == "110"
+    assert snapshot() == before
