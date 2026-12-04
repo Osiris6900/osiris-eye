@@ -6,8 +6,8 @@ materials, reachability proof, or a cryptographic/independent security audit.
 
 ## Rust resolution
 
-`services/p2p-node/Cargo.lock` uses lock format 4 and records 452 packages:
-the local node plus 451 crates.io packages. Every registry entry has a checksum.
+`services/p2p-node/Cargo.lock` uses lock format 4 and records 447 packages:
+the local node plus 446 crates.io packages. Every registry entry has a checksum.
 No Git dependencies, alternate registries, or manifest `[patch]` overrides were
 found. These facts describe the configured sources; they do not establish that
 the dependencies are free of vulnerabilities.
@@ -20,9 +20,10 @@ the dependencies are free of vulnerabilities.
 | libp2p-yamux | 0.48.0 |
 | hickory-proto / hickory-resolver | 0.26.3 |
 | yamux | 0.14.1 |
-| snow | 0.10.0 |
-| ed25519-dalek (direct node dependency) | 2.2.0 |
-| x25519-dalek (direct node dependency) | 2.0.1 |
+| snow | 0.10.2 |
+| ed25519-dalek (direct node dependency) | 3.0.0 |
+| x25519-dalek (direct node dependency) | 3.0.0 |
+| curve25519-dalek | 5.1.0 |
 | chacha20poly1305 | 0.10.1 |
 | hkdf (direct node dependency) | 0.12.4 |
 | sha2 (direct node dependency) | 0.10.9 |
@@ -36,9 +37,14 @@ build inputs still prevent a claim of byte-for-byte reproducible binaries.
 The node package declares `UNLICENSED`; dependency licensing and redistribution
 terms require a separate inventory and operator review before distribution.
 
-The current hardening work does not require a cryptographic dependency migration.
-Any future primitive or library migration needs compatibility vectors, adverse
-input tests and explicit protocol/version review before rollout.
+The lock now resolves snow 0.10.2 and a single curve25519-dalek 5.1.0. The
+direct ed25519-dalek and x25519-dalek dependencies moved to the 3.x lines that
+require that curve crate. Key bytes, signatures, and Diffie-Hellman outputs
+stay on the same primitives. Static X25519 secrets are still 32 OS-random
+bytes; x25519-dalek 3 fills them through its getrandom helper because its
+`random_from_rng` trait is rand_core 0.10. This is not an independent
+cryptographic review. A later primitive change still needs compatibility
+vectors and explicit protocol review before rollout.
 
 ## Python deployment lock
 

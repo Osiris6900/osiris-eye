@@ -20,6 +20,8 @@ FLOORS = (
     ("hickory-net", "0.26.1", "RUSTSEC-2026-0120 / GHSA-3v94-mw7p-v465"),
     ("yamux", "0.13.10", "GHSA-vxx9-2994-q338 / CVE-2026-32314"),
     ("libsqlite3-sys", "0.39.0", "RUSTSEC-2026-0459 / CVE-2026-119375"),
+    ("snow", "0.10.2", "RUSTSEC-2026-0626"),
+    ("curve25519-dalek", "5.1.0", "RUSTSEC-2026-0620"),
 )
 # RUSTSEC-2024-0436 covers every paste release and names no fixed version.
 MAINTENANCE = {"paste": "RUSTSEC-2024-0436 (unmaintained; no fixed crates.io release)"}
