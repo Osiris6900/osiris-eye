@@ -7,13 +7,129 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from threading import Event
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 from run_p2p_soak import Agent, Controller, measurement_class, percentile, workload_records, runtime_config, measure
 
 
 class MeasurementTests(unittest.TestCase):
+
+    def test_finish_waits_for_periodic_monitor_before_final_sample(self):
+        args = SimpleNamespace(controller_pid=None, binary=Path('/bin/true'))
+        agent = Agent(args, '.')
+        monitor_entered = Event()
+        events = []
+
+        def monitor():
+            monitor_entered.set()
+            if agent.done.wait(2):
+                events.append('periodic')
+
+        def commands():
+            self.assertTrue(monitor_entered.wait(1))
+            yield '{"action":"finish"}'
+
+        with patch.object(agent, 'monitor', side_effect=monitor), \
+             patch.object(agent, 'sample', return_value={}), \
+             patch.object(agent, 'emit', side_effect=lambda kind, **data: events.append(kind)), \
+             patch('run_p2p_soak.revision', return_value=('0' * 40, True)), \
+             patch('run_p2p_soak.digest_file', return_value='1' * 64), \
+             patch('run_p2p_soak.signal.signal'), patch('sys.stdin', commands()):
+            agent.run()
+        self.assertEqual(events, ['metadata', 'periodic', 'metrics', 'finished'])
+
+    def test_finish_cannot_claim_success_if_monitor_does_not_stop(self):
+        args = SimpleNamespace(controller_pid=None, binary=Path('/bin/true'))
+        agent = Agent(args, '.')
+        with patch('run_p2p_soak.threading.Thread') as thread, \
+             patch.object(agent, 'sample') as sample, patch.object(agent, 'emit') as emit, \
+             patch('run_p2p_soak.revision', return_value=('0' * 40, True)), \
+             patch('run_p2p_soak.digest_file', return_value='1' * 64), \
+             patch('run_p2p_soak.signal.signal'), patch('sys.stdin', ['{"action":"finish"}']):
+            thread.return_value.is_alive.return_value = True
+            with self.assertRaisesRegex(RuntimeError, 'resource_monitor_stop_timeout'):
+                agent.run()
+            thread.return_value.join.assert_called_once_with(timeout=10)
+            sample.assert_not_called()
+            self.assertEqual([call.args[0] for call in emit.call_args_list], ['metadata'])
+
+    def test_failed_measurement_exports_run_scoped_provenance_not_raw_metadata(self):
+        controller = Controller()
+        fingerprint = 'a' * 64
+        controller.metadata.update({
+            'host-a': {'kind': 'metadata', 'host_fingerprint': fingerprint,
+                       'commit_sha': 'b' * 40, 'binary_sha256': 'c' * 64,
+                       'clean_worktree': True, 'runtime_config': runtime_config(1),
+                       'unexpected': 'must-not-export'},
+            'host-b': {'host_fingerprint': 'invalid'},
+        })
+        args = SimpleNamespace(
+            local_agents=True, peers=4, extra_host=[], port=4001,
+            binary=Path('/bin/true'), remote_binary='/bin/true',
+            remote_script='scripts/run_p2p_soak.py', node_worker_threads=1,
+            traffic_during_outage=False, workflow_url='https://example.org/actions/runs/42',
+            attempt=1,
+        )
+        def fail_once():
+            with patch('run_p2p_soak.Controller', return_value=controller), \
+                 patch.object(controller, 'launch'), \
+                 patch.object(controller, 'wait', side_effect=RuntimeError('fixture_fail')), \
+                 patch.object(controller, 'cleanup'):
+                with self.assertRaisesRegex(RuntimeError, 'fixture_fail'):
+                    measure(args)
+            return args.partial
+
+        partial = fail_once()
+        metadata = partial['metadata']
+        first = metadata['host-a']['host_fingerprint_commitment']
+        self.assertRegex(first, r'^[0-9a-f]{64}$')
+        self.assertEqual(metadata['host-a'], {
+            'host_fingerprint_commitment': first,
+            'commit_sha': 'b' * 40, 'binary_sha256': 'c' * 64,
+            'clean_worktree': True, 'runtime_config': runtime_config(1),
+        })
+        self.assertEqual(metadata['host-b'], {})
+        self.assertNotIn(fingerprint, json.dumps(partial))
+        self.assertNotIn('must-not-export', json.dumps(partial))
+        self.assertEqual(controller.metadata['host-a']['host_fingerprint'], fingerprint)
+        args.attempt = 2
+        self.assertNotEqual(first, fail_once()['metadata']['host-a']['host_fingerprint_commitment'])
+
+    def test_later_agent_launch_failure_reaps_already_started_agent(self):
+        controller = Controller()
+        local_agent = Mock()
+        local_agent.poll.return_value = None
+        calls = []
+
+        def launch(host, _command):
+            calls.append(host)
+            if host == 'host-a':
+                controller.agents[host] = local_agent
+            else:
+                raise OSError('synthetic_agent_launch_failure')
+
+        args = SimpleNamespace(
+            binary=Path('/bin/true'), remote_binary='/bin/true',
+            remote_script='scripts/run_p2p_soak.py', extra_host=[], peers=4,
+            port=4001, local_agents=True, node_worker_threads=None,
+            traffic_during_outage=False, workflow_url='https://example.org/runs/1',
+            attempt=1,
+        )
+        with patch('run_p2p_soak.Controller', return_value=controller), \
+             patch.object(controller, 'launch', side_effect=launch):
+            with self.assertRaisesRegex(OSError, 'synthetic_agent_launch_failure'):
+                measure(args)
+
+        self.assertEqual(calls, ['host-a', 'host-b'])
+        local_agent.stdin.close.assert_called_once_with()
+        local_agent.wait.assert_called_once_with(timeout=30)
+        self.assertEqual(args.partial['stage'], 'agent_launch')
+        self.assertFalse(args.partial['observation_complete'])
+        self.assertIsNone(args.partial['measurement_started_at'])
+        self.assertEqual(args.partial['workload_delivery_records'], [])
+
     def test_bounded_worker_setting_reaches_actual_node_environment(self):
         for count in (None, 1, 2, 4):
             with self.subTest(count=count), tempfile.TemporaryDirectory() as tmp:
@@ -240,6 +356,69 @@ class MeasurementTests(unittest.TestCase):
                 if agent.poll() is None:
                     agent.kill()
                     agent.communicate(timeout=5)
+
+
+def proc_stat(pid, start, ticks, rss_pages=2):
+    fields = ["0"] * 22  # /proc fields 3 through 24, after the process name.
+    fields[0] = "S"
+    fields[11] = str(ticks)
+    fields[19] = str(start)
+    fields[21] = str(rss_pages)
+    return f"{pid} (fixture name with ) characters) " + " ".join(fields)
+
+
+class CpuAccountingTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.agent = Agent(SimpleNamespace(controller_pid=None), directory.name)
+        self.agent.controllers = [101]
+        self.agent.previous_time = 0
+        self.frames = {}
+        self.samples = iter(range(1, 20))
+        for p in (
+            patch.object(Path, "read_text", autospec=True, side_effect=self.fake_read),
+            patch("run_p2p_soak.time.monotonic", side_effect=lambda: next(self.samples)),
+            patch("run_p2p_soak.os.sysconf", side_effect={"SC_CLK_TCK": 100, "SC_PAGE_SIZE": 4096}.get),
+            patch("run_p2p_soak.os.cpu_count", return_value=2),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def fake_read(self, path):
+        pid = int(path.parts[2])
+        if pid not in self.frames:
+            raise FileNotFoundError(path)
+        return self.frames[pid]
+
+    def test_recycled_pid_cannot_reduce_or_inflate_total(self):
+        observations = [(11, 200), (11, 250), (81, 20), (81, 50), (91, 500), (91, 520)]
+        expected = [0, 0.5, 0.5, 0.8, 0.8, 1.0]
+        for (start, ticks), total in zip(observations, expected):
+            with self.subTest(start=start, ticks=ticks):
+                self.frames[101] = proc_stat(101, start, ticks)
+                self.assertAlmostEqual(self.agent.sample()["cpu_seconds"], total)
+
+    def test_disappeared_process_is_removed_from_sampling_state(self):
+        self.frames[101] = proc_stat(101, 11, 200)
+        self.agent.sample()
+        del self.frames[101]
+        self.assertEqual(self.agent.sample()["cpu_seconds"], 0)
+        self.assertEqual(self.agent.previous_cpu, {})
+
+    def test_same_process_in_two_roles_is_counted_once(self):
+        self.agent.nodes[0] = SimpleNamespace(pid=101, poll=lambda: None)
+        self.frames[101] = proc_stat(101, 11, 200)
+        report = self.agent.sample()
+        self.assertEqual(report["rss_peak_bytes"], 8192)
+
+    def test_regressing_tick_count_does_not_subtract_cpu(self):
+        self.frames[101] = proc_stat(101, 11, 200)
+        self.agent.sample()
+        self.frames[101] = proc_stat(101, 11, 199)
+        self.assertEqual(self.agent.sample()["cpu_seconds"], 0)
+        self.frames[101] = proc_stat(101, 11, 201)
+        self.assertAlmostEqual(self.agent.sample()["cpu_seconds"], 0.01)
 
 
 if __name__ == '__main__':

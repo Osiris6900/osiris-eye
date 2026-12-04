@@ -99,7 +99,18 @@ class ShadowService:
             "broker_orders": 0,
             "live_execution": False,
         }
-        self.db.put("shadow-runs", run_id, result)
+        try:
+            self.db.put("shadow-runs", run_id, result)
+        except ValueError as exc:
+            if str(exc) != "version_conflict":
+                raise
+            # A concurrent run registered this ID while we evaluated the ticks.
+            winner = self.db.get("shadow-runs", run_id)
+            if winner is None:
+                raise
+            if winner["value"]["input_sha256"] != fingerprint:
+                raise ValueError("shadow_run_id_conflict") from None
+            return winner["value"]
         return result
 
     def compare(self, run_id: str, paper_equity: list[str]) -> dict:

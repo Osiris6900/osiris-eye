@@ -81,6 +81,34 @@ def review(data, *, commit=SHA, url=URL, attempt=1):
 
 
 class SustainedCapacityReviewTests(unittest.TestCase):
+
+    def test_malformed_host_identifier_returns_structured_failure(self):
+        data = report()
+        data["hosts"][0]["host_id"] = ["host-a"]
+        result = review(data)
+        self.assertFalse(result["passed_offline_consistency"])
+        self.assertIn("host_record_invalid", result["errors"])
+
+    def test_attempt_and_workload_counts_require_actual_integers(self):
+        for section, field, value in (
+            (None, "attempt", True),
+            ("workload", "fanout", True),
+            ("workload", "peers", 100.0),
+            ("workload", "messages", 10000.0),
+        ):
+            with self.subTest(field=field):
+                data = report()
+                (data if section is None else data[section])[field] = value
+                self.assertFalse(review(data)["passed_offline_consistency"])
+
+    def test_large_json_numbers_do_not_interrupt_report_validation(self):
+        data = traffic_report()
+        data["workload"]["duration_seconds"] = 10 ** 400
+        self.assertIn("traffic_on_observation_duration_invalid", review(data)["errors"])
+        data = report()
+        data["hosts"][0]["rss_peak_bytes"] = 10 ** 400
+        self.assertIn("predeclared_load_policy_not_met", review(data)["errors"])
+
     def test_requested_runtime_is_consistent_across_all_hosts(self):
         for count in (None, 1, 2, 4):
             data = report()

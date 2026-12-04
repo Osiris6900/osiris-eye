@@ -63,6 +63,7 @@ class FakeTransport:
         (
             "twelvedata",
             {
+                "meta": {"symbol": "test"},
                 "values": [
                     {
                         "datetime": "2026-01-01",
@@ -91,6 +92,35 @@ def test_real_vendor_formats_normalize_without_backdating(provider, response):
     assert bars[0]["available_at"] == "2026-01-03T00:00:00+00:00"
     assert "TEST-KEY" not in transport.calls[0][1]
     assert "TEST-SECRET" not in str(bars)
+
+
+@pytest.mark.parametrize(
+    "metadata", [{}, {"symbol": "OTHER"}, {"symbol": None}, {"symbol": 123}, None]
+)
+def test_twelve_data_refuses_unbound_series(metadata):
+    response = {
+        "values": [
+            {
+                "datetime": "2026-01-01",
+                "open": "100",
+                "high": "102",
+                "low": "99",
+                "close": "101",
+                "volume": "50",
+            }
+        ]
+    }
+    if metadata is not None:
+        response["meta"] = metadata
+    adapter = VendorBarAdapter(
+        "twelvedata",
+        {"key": "TEST-KEY"},
+        entitlement_reference="fixture-only",
+        transport=FakeTransport([response]),
+        clock=lambda: datetime(2026, 1, 3, tzinfo=timezone.utc),
+    )
+    with pytest.raises(ValueError, match="vendor_symbol_mismatch"):
+        adapter.fetch_bars("TEST", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z")
 
 
 def test_pagination_cannot_forward_credentials_to_another_host():

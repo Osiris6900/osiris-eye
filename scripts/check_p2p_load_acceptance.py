@@ -35,7 +35,10 @@ POLICY_FIELDS = {
 def _number(value: object, name: str, *, positive: bool = False) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a finite number")
-    value = float(value)
+    try:
+        value = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name} must be a finite number") from exc
     if not math.isfinite(value) or value < 0 or (positive and value <= 0):
         qualifier = "positive" if positive else "nonnegative"
         raise ValueError(f"{name} must be a finite {qualifier} number")

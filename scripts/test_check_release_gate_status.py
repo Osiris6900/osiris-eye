@@ -1,14 +1,19 @@
 """Inventory rules for the release-gate status manifest."""
 import copy
+import io
+import tempfile
 import json
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from check_release_gate_status import (
     DOC_PATH,
     MANIFEST_PATH,
     ROOT,
     collect_facts,
+    main,
     validate,
     validate_document,
 )
@@ -64,6 +69,34 @@ class ReleaseGateInventoryTests(unittest.TestCase):
         facts = copy.deepcopy(self.facts)
         facts["mutable_action_uses"] = 59
         self.assertTrue(any("mutable_action_uses" in error for error in validate(self.manifest, facts)))
+
+    def test_refresh_facts_refuses_to_replace_missing_historical_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest_path = Path(tmp) / "release-gate-status.json"
+            manifest_path.write_text(json.dumps(self.manifest), encoding="utf-8")
+            original = manifest_path.read_bytes()
+            stderr = io.StringIO()
+            with patch("check_release_gate_status.commit_exists", return_value=False):
+                with redirect_stderr(stderr), self.assertRaises(SystemExit) as exc:
+                    main(["--manifest", str(manifest_path), "--refresh-facts"])
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn("git fetch --unshallow origin", stderr.getvalue())
+            self.assertEqual(manifest_path.read_bytes(), original)
+
+    def test_refresh_facts_preserves_existing_baseline_and_acceptance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest_path = Path(tmp) / "release-gate-status.json"
+            expected_facts = self.manifest["facts"].copy()
+            self.manifest["facts"]["mutable_action_uses"] = 99
+            manifest_path.write_text(json.dumps(self.manifest), encoding="utf-8")
+            with patch("check_release_gate_status.commit_exists", return_value=True):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(["--manifest", str(manifest_path), "--refresh-facts"]), 0)
+            updated = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(updated["facts"], expected_facts)
+            self.assertEqual(updated["baseline_commit"], self.manifest["baseline_commit"])
+            self.assertEqual(updated["items"], self.manifest["items"])
+            self.assertFalse(updated["live_trading_authorized"])
 
     def test_document_must_repeat_status(self):
         self.assertTrue(any("T02" in error for error in validate_document(self.manifest, "T02 missing")))

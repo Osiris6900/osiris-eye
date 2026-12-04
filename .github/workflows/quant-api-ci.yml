@@ -5,11 +5,17 @@ on:
     paths:
       - "services/quant-api/**"
       - ".github/workflows/quant-api-ci.yml"
+      - "scripts/check_python_lock.py"
+      - "scripts/python_lock.py"
+      - "scripts/test_check_python_lock.py"
   push:
     branches: [main]
     paths:
       - "services/quant-api/**"
       - ".github/workflows/quant-api-ci.yml"
+      - "scripts/check_python_lock.py"
+      - "scripts/python_lock.py"
+      - "scripts/test_check_python_lock.py"
 
 permissions:
   contents: read
@@ -26,10 +32,15 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: services/quant-api/pyproject.toml
+          cache-dependency-path: |
+            services/quant-api/pyproject.toml
+            services/quant-api/requirements-lock.txt
       - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade 'pip>=26.2'
-          python -m pip install -e ".[dev]"
+          python ../../scripts/check_python_lock.py --emit-constraints > "$RUNNER_TEMP/osiris-test-constraints.txt"
+          python -m pip install -c "$RUNNER_TEMP/osiris-test-constraints.txt" -e ".[dev]"
       - name: Run API tests
         run: python -m pytest -q
+      - name: Test constraint generation
+        run: python ../../scripts/test_check_python_lock.py

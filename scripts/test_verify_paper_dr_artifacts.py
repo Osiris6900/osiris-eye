@@ -23,7 +23,14 @@ class VerifyPaperDrArtifactsTests(unittest.TestCase):
             "temporary_fixture_only": True,
             "independent_hosts_verified": False,
             "production_service_recovery_verified": False,
+            "actual_backup_restore_tested": True,
+            "same_runner_standby_switch_tested": True,
             "real_dr_failover_tested": False,
+            "rto_slo_certified": False,
+            "rpo_slo_certified": False,
+            "initial_fill_count": 1,
+            "restored_fill_count": 1,
+            "standby_fill_count_after_resume": 2,
             "live_execution": False,
             "broker_order_submitted": False,
             "t18_release_gate_accepted": False,
@@ -46,6 +53,25 @@ class VerifyPaperDrArtifactsTests(unittest.TestCase):
 
     def test_valid_local_artifacts(self):
         self.assertEqual(verify(self.root), [])
+
+    def test_inconsistent_recovery_metadata_rejected(self):
+        original = self.report.copy()
+        for key, value in (
+            ("restored_fill_count", 0),
+            ("standby_fill_count_after_resume", 1),
+            ("initial_fill_count", True),
+            ("actual_backup_restore_tested", False),
+            ("rto_slo_certified", True),
+            ("live_execution", 0),
+        ):
+            with self.subTest(key=key):
+                self.report = {**original, key: value}
+                self.write_artifacts()
+                self.assertIn("invalid_report_" + key, verify(self.root))
+
+    def test_invalid_manifest_encoding_returns_error(self):
+        (self.root / "sha256-manifest.txt").write_bytes(b"\xff")
+        self.assertIn("unreadable_artifact", verify(self.root))
 
     def test_tampered_backup_rejected(self):
         (self.root / "local-paper-backup.sqlite3").write_bytes(b"tampered")

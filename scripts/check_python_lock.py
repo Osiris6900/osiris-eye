@@ -117,9 +117,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lock", type=Path, default=root / LOCK_RELATIVE_PATH)
     parser.add_argument("--pyproject", type=Path, default=root / "services/quant-api/pyproject.toml")
+    parser.add_argument(
+        "--emit-constraints", action="store_true",
+        help="print validated version pins for dev/test resolution; not a hashed install",
+    )
     args = parser.parse_args()
     try:
         performed = check_lock(args.lock, args.pyproject)
+        if args.emit_constraints:
+            entries = parse_hashed_lock(args.lock)
+            for entry in entries:
+                marker = f" {entry.marker}" if entry.marker else ""
+                print(f"{entry.normalized_name}=={entry.version}{marker}")
+            return
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise SystemExit(str(error)) from error
     for line in performed:

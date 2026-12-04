@@ -169,6 +169,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", type=Path, default=MANIFEST_PATH)
     args = parser.parse_args(argv)
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+    baseline_present = commit_exists(manifest.get("baseline_commit", ""))
+    if args.refresh_facts and not baseline_present:
+        parser.error(
+            "baseline_commit is not in this repository; fetch the baseline history "
+            "before refreshing facts (for a shallow clone: git fetch --unshallow origin)"
+        )
     facts = collect_facts(ROOT)
     if args.refresh_facts:
         manifest["facts"] = {
@@ -181,14 +187,11 @@ def main(argv: list[str] | None = None) -> int:
             "python_lock_schema": facts["python_lock_schema"],
             "cargo_versions": {name: values[0] if len(values) == 1 else values for name, values in facts["cargo_versions"].items()},
         }
-        if not commit_exists(manifest.get("baseline_commit", "")):
-            baseline = subprocess.run(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
-            manifest["baseline_commit"] = baseline
         args.manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         print(f"Refreshed inventory facts in {args.manifest}; review and commit this change before CI.")
     errors = validate(manifest, facts)
     errors.extend(validate_document(manifest, DOC_PATH.read_text(encoding="utf-8")))
-    if not commit_exists(manifest.get("baseline_commit", "")):
+    if not baseline_present:
         errors.append("baseline_commit is not in this repository")
     if args.strict:
         pending = [item["id"] for item in manifest.get("items", []) if item.get("status") != "Implemented with evidence"]

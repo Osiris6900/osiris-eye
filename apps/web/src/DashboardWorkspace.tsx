@@ -135,6 +135,7 @@ function MarketBars({ authorization, providers, diagnostic = false, defaultProvi
         const report = object(result);
         if (!report || report.schema !== 'osiris.regime-diagnostic.v1' || report.provider !== provider || report.symbol !== requested ||
             report.live_execution !== false || report.independent_model_approval !== false ||
+            !['public', 'synthetic', 'sandbox'].includes(selected.mode) || report.source_mode !== selected.mode ||
             !['ranging', 'trending_up', 'trending_down', 'volatile', 'crisis'].includes(String(report.label)) ||
             ![report.per_observation_volatility, report.directional_efficiency, report.max_drawdown].every(value => typeof value === 'number' && Number.isFinite(value))) throw new Error('Invalid regime diagnostic.');
         if (current === generation.current && !controller.signal.aborted) setRegime(report);
@@ -174,7 +175,7 @@ function MarketBars({ authorization, providers, diagnostic = false, defaultProvi
     {regime && <>
       <h3>Descriptive regime: {textValue(regime.label)}</h3>
       <Metrics values={[
-        ['Source', `${provider} · ${textValue(regime.source_mode)}`], ['Observations', count(regime.observations)],
+        ['Source', `${provider} · ${textValue(regime.source_mode).toUpperCase()}`], ['Observations', count(regime.observations)],
         ['Per-observation volatility', String(regime.per_observation_volatility)], ['Directional efficiency', String(regime.directional_efficiency)],
         ['Maximum drawdown', String(regime.max_drawdown)], ['Last event time', textValue(regime.last_event_time)],
       ]}/>

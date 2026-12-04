@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -71,6 +72,29 @@ class ParserTests(LockFixture):
         fastapi = entries[0]
         self.assertEqual(fastapi.version, "0.115.0")
         self.assertEqual(fastapi.hashes, tuple(sorted((HASH_A, HASH_B))))
+
+    def run_constraints(self):
+        return subprocess.run(
+            [sys.executable, check.__file__, "--lock", str(self.lock),
+             "--pyproject", str(self.pyproject), "--emit-constraints"],
+            capture_output=True, text=True,
+        )
+
+    def test_constraints_include_valid_pins_and_preserve_markers(self):
+        self.write_lock(VALID_BODY + f'tomli==2.2.1 ; python_version < "3.11" --hash=sha256:{HASH_A}\n')
+        result = self.run_constraints()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "fastapi==0.115.0", "pydantic==2.9.2", "starlette==0.38.6",
+            'tomli==2.2.1 ; python_version < "3.11"', "websockets==13.1",
+        ])
+
+    def test_stale_lock_emits_no_constraints(self):
+        self.write_lock(VALID_BODY, digest="0" * 64)
+        result = self.run_constraints()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("stale lock", result.stderr)
 
     def test_header_metadata_parsed(self):
         self.write_lock(VALID_BODY)

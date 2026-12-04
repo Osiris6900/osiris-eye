@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal
+import sqlite3
 from typing import Any
 
 from . import paper_execution as ledger
@@ -33,16 +34,10 @@ def review_paper_journal() -> dict[str, Any]:
         "live_execution": False,
         "source": "paper_journal",
     }
+    conn = None
     try:
-        path_ready = True
-        ledger._database()
-    except ValueError:
-        path_ready = False
-    if not path_ready:
-        return report
-    with ledger._lock:
-        conn = ledger._connect()
-        try:
+        with ledger._lock:
+            conn = ledger._open_paper_book_read_only()
             conn.execute("BEGIN")
             account = conn.execute("SELECT 1 FROM paper_exec_meta WHERE id=1").fetchone()
             if account is None:
@@ -62,7 +57,14 @@ def review_paper_journal() -> dict[str, Any]:
             fills = conn.execute(
                 "SELECT symbol, side, quantity, price FROM paper_exec_fills"
             ).fetchall()
-        finally:
+    except ledger.PaperBookUnavailable as exc:
+        report["reason"] = str(exc)
+        return report
+    except (sqlite3.Error, OSError, ArithmeticError, ValueError):
+        report["reason"] = "ledger_unavailable"
+        return report
+    finally:
+        if conn is not None:
             conn.close()
     counted = [row for row in orders if row["state"] in _SUBMIT_STATES]
     missing_time = [row for row in counted if ledger._parse_time(row["created_at"]) is None]

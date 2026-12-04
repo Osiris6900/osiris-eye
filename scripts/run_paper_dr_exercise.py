@@ -8,6 +8,7 @@ never evidence of live broker execution or a T18 release signoff.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -35,7 +36,7 @@ def digest(path: Path) -> str:
 def verify_sqlite(path: Path) -> None:
     if not path.is_file() or path.stat().st_size == 0:
         raise RuntimeError("sqlite_file_missing_or_empty")
-    with sqlite3.connect(str(path)) as conn:
+    with closing(sqlite3.connect(str(path))) as conn:
         if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise RuntimeError("sqlite_integrity_failed")
 
@@ -47,10 +48,24 @@ def assert_paper_only(payload: dict) -> None:
         raise RuntimeError("broker_order_submission_not_disabled")
 
 
+@contextmanager
+def isolated_fixture_database_settings():
+    """Keep caller database paths and fixture overrides outside the drill."""
+    keys = ("OSIRIS_PAPER_EXECUTION_DB", "OSIRIS_INSTRUMENT_DB_PATH", "OSIRIS_INSTRUMENT_FIXTURE")
+    previous = {key: os.environ.pop(key, None) for key in keys}
+    try:
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def run(output: Path) -> dict:
     if os.getenv("OSIRIS_ENABLE_LIVE_EXECUTION"):
         raise RuntimeError("live_execution_environment_refused")
-    output.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
     observed = (now - timedelta(seconds=10)).isoformat()
     timestamp = now.isoformat()
@@ -63,7 +78,12 @@ def run(output: Path) -> dict:
     if len(commit) != 40 or any(ch not in "0123456789abcdef" for ch in commit):
         raise RuntimeError("invalid_git_commit")
 
-    with tempfile.TemporaryDirectory(prefix="osiris-paper-dr-") as tmp:
+    try:
+        output.mkdir(parents=True)
+    except FileExistsError as exc:
+        raise RuntimeError("output_directory_already_exists") from exc
+
+    with isolated_fixture_database_settings(), tempfile.TemporaryDirectory(prefix="osiris-paper-dr-") as tmp:
         root = Path(tmp)
         primary = root / "primary.sqlite3"
         backup = output / "local-paper-backup.sqlite3"
@@ -87,7 +107,10 @@ def run(output: Path) -> dict:
             raise RuntimeError("fixture_ledger_not_reconciled")
 
         # SQLite's online backup API captures a consistent database image.
-        with sqlite3.connect(str(primary)) as original, sqlite3.connect(str(backup)) as dest:
+        with (
+            closing(sqlite3.connect(str(primary))) as original,
+            closing(sqlite3.connect(str(backup))) as dest,
+        ):
             original.backup(dest)
         verify_sqlite(backup)
         backup_digest = digest(backup)
@@ -183,7 +206,7 @@ def run(output: Path) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True, help="New directory for fixture artifacts.")
     args = parser.parse_args()
     report = run(args.output_dir)
     print(json.dumps({k: v for k, v in report.items() if k not in ("backup_sha256", "restored_sha256")}, sort_keys=True))

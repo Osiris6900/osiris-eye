@@ -89,11 +89,15 @@ def restore_backup(backup: Path, target: Path, expected_sha256: str) -> None:
         verify_sqlite(backup)
     except (sqlite3.Error, RuntimeError) as error:
         raise ValueError("backup_integrity_failed") from error
-    # Validation precedes target creation; no existing service file is overwritten.
-    with backup.open("rb") as source, target.open("xb") as destination:
-        os.chmod(target, 0o600)
-        shutil.copyfileobj(source, destination)
-    require(digest(target) == expected_sha256, "restore_copy_digest_mismatch")
+    # Stage on the target filesystem. Publish only verified bytes, and make
+    # publication fail atomically if another writer already reserved the name.
+    with tempfile.TemporaryDirectory(prefix=".osiris-restore-", dir=target.parent) as folder:
+        staged = Path(folder) / "backup.sqlite3"
+        with backup.open("rb") as source, staged.open("xb") as destination:
+            os.chmod(staged, 0o600)
+            shutil.copyfileobj(source, destination)
+        require(digest(staged) == expected_sha256, "restore_copy_digest_mismatch")
+        os.link(staged, target)
 
 
 class NoRedirect(HTTPRedirectHandler):

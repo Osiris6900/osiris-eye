@@ -43,7 +43,7 @@ def traffic_window_errors(data: dict) -> list[str]:
     start, restart, recovered = boundaries
     duration = workload.get("duration_seconds")
     if (not isinstance(duration, (int, float)) or isinstance(duration, bool)
-            or not math.isfinite(duration) or not 0 < duration <= 86400):
+            or not 0 < duration <= 86400):
         return errors + ["traffic_on_observation_duration_invalid"]
     cutoff = math.ceil(duration * 1000) + 2
     if recovered > cutoff:
@@ -147,14 +147,15 @@ def validate(data: object, *, commit: str, run_url: str, attempt: int, policy: d
         errors.append("report_not_object")
     if data.get("commit_sha") != commit or data.get("clean_worktree") is not True:
         errors.append("candidate_not_exact_clean_commit")
-    if data.get("workflow_url") != run_url or data.get("attempt") != attempt:
+    if (data.get("workflow_url") != run_url or type(data.get("attempt")) is not int
+            or data["attempt"] != attempt):
         errors.append("run_binding_mismatch")
     if data.get("measurement_class") != "operator_attested_real_multi_host":
         errors.append("multi_host_class_not_reported")
     workload = data.get("workload")
     if not isinstance(workload, dict) or (
-        workload.get("peers") != 100 or workload.get("messages") != 10000
-        or workload.get("fanout") != 1
+        any(type(workload.get(key)) is not int or workload[key] != value
+            for key, value in (("peers", 100), ("messages", 10000), ("fanout", 1)))
     ):
         errors.append("sustained_star_workload_mismatch")
     elif (not isinstance(workload.get("duration_seconds"), (int, float))
@@ -171,7 +172,11 @@ def validate(data: object, *, commit: str, run_url: str, attempt: int, policy: d
             if not isinstance(host, dict):
                 errors.append("host_record_invalid")
                 continue
-            ids.add(host.get("host_id"))
+            host_id = host.get("host_id")
+            if not isinstance(host_id, str) or host_id not in _HOSTS:
+                errors.append("host_record_invalid")
+            else:
+                ids.add(host_id)
             digest = host.get("host_fingerprint_commitment")
             if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
                 errors.append("host_commitment_invalid")

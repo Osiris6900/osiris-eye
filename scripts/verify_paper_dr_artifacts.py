@@ -8,23 +8,29 @@ import json
 from pathlib import Path
 
 
+def file_digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def verify(directory: Path) -> list[str]:
     errors = []
     report_path = directory / "local-paper-recovery-report.json"
     manifest_path = directory / "sha256-manifest.txt"
     if not report_path.is_file() or not manifest_path.is_file():
         return ["missing_report_or_manifest"]
+    allowed_names = {"local-paper-recovery-report.json", "sha256-manifest.txt",
+                     "local-paper-backup.sqlite3", "local-paper-restored.sqlite3"}
     try:
+        entries = sorted(directory.iterdir())
+        if any(p.is_symlink() or not p.is_file() or p.name not in allowed_names
+               for p in entries):
+            return ["unexpected_or_unsafe_artifact"]
         report = json.loads(report_path.read_text(encoding="utf-8"))
     except (ValueError, OSError):
         return ["invalid_report"]
     if not isinstance(report, dict):
         return ["invalid_report"]
-    allowed_names = {"local-paper-recovery-report.json", "sha256-manifest.txt",
-                     "local-paper-backup.sqlite3", "local-paper-restored.sqlite3"}
-    if any(p.is_symlink() or not p.is_file() or p.name not in allowed_names
-           for p in directory.iterdir()):
-        errors.append("unexpected_or_unsafe_artifact")
     expected = {
         "schema": "osiris.local-paper-ledger-dr.v1",
         "status": "passed",
@@ -32,13 +38,24 @@ def verify(directory: Path) -> list[str]:
         "temporary_fixture_only": True,
         "independent_hosts_verified": False,
         "production_service_recovery_verified": False,
+        "actual_backup_restore_tested": True,
+        "same_runner_standby_switch_tested": True,
         "real_dr_failover_tested": False,
+        "rto_slo_certified": False,
+        "rpo_slo_certified": False,
         "live_execution": False,
         "broker_order_submitted": False,
         "t18_release_gate_accepted": False,
     }
     for key, value in expected.items():
-        if report.get(key) != value:
+        if type(report.get(key)) is not type(value) or report[key] != value:
+            errors.append("invalid_report_" + key)
+    for key, expected_count in (
+        ("initial_fill_count", 1),
+        ("restored_fill_count", 1),
+        ("standby_fill_count_after_resume", 2),
+    ):
+        if type(report.get(key)) is not int or report[key] != expected_count:
             errors.append("invalid_report_" + key)
     commit = report.get("commit_sha")
     if not isinstance(commit, str) or len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit):
@@ -47,21 +64,20 @@ def verify(directory: Path) -> list[str]:
     for field, name in (("backup_file", files[0]), ("restored_file", files[1])):
         if report.get(field) != name:
             errors.append("invalid_report_" + field)
+    try:
+        digests = {path.name: file_digest(path) for path in entries if path != manifest_path}
+        manifest = manifest_path.read_text(encoding="utf-8")
+    except (ValueError, OSError):
+        return errors + ["unreadable_artifact"]
     for name, field in zip(files, ("backup_sha256", "restored_sha256")):
-        path = directory / name
-        if not path.is_file():
+        if name not in digests:
             errors.append("missing_" + name)
-            continue
-        actual = hashlib.sha256(path.read_bytes()).hexdigest()
-        if actual != report.get(field):
+        elif digests[name] != report.get(field):
             errors.append("digest_mismatch_" + name)
     if report.get("backup_sha256") != report.get("restored_sha256"):
         errors.append("backup_restore_digest_mismatch")
-    expected_lines = []
-    for path in sorted(directory.iterdir()):
-        if path.is_file() and path.name != manifest_path.name:
-            expected_lines.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n")
-    if manifest_path.read_text(encoding="utf-8") != "".join(expected_lines):
+    expected_lines = [f"{digest}  {name}\n" for name, digest in digests.items()]
+    if manifest != "".join(expected_lines):
         errors.append("manifest_mismatch")
     return errors
 
