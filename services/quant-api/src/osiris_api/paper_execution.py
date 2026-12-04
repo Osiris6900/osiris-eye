@@ -2541,6 +2541,13 @@ def api_paper_routes():
     return paper_route_records()
 
 
+@router.get("/paper/execution/attribution")
+def api_paper_attribution(as_of: str):
+    """Symbol P&L from the paper book. Caller strategy and slippage are ignored."""
+    from .paper_attribution import paper_book_attribution
+    return _guard(paper_book_attribution, as_of)
+
+
 @router.post("/paper/execution/initialize")
 def api_initialize(p: dict = Body(...)):
     limits = None
