@@ -113,7 +113,7 @@ Issue #207 still has 0 of 20 checkboxes ticked. This inventory does not edit tha
 
 Status rule: **Implemented with evidence** requires a merged commit and a passing CI run, or an attached artifact, that meets the checkbox. Merged code whose CI run does not meet the checkbox is **Partial**. A missing run or artifact is **Remaining**.
 
-Machine-readable copy: [`docs/release-gate-status.json`](release-gate-status.json). Recheck with `python scripts/check_release_gate_status.py`. `--strict` fails while any row is Partial or Remaining. CI runs the default mode.
+Machine-readable copy: [`docs/release-gate-status.json`](release-gate-status.json). Recheck with `python scripts/check_release_gate_status.py`. `--strict` fails while any row is Partial or Remaining. CI runs the default mode. A default-mode pass only verifies the checked-in inventory; it does not approve a release. Use a checkout containing the historical baseline commit (`git fetch --unshallow origin` if needed). `--refresh-facts` refuses to replace a missing historical baseline.
 
 ## Status table
 

@@ -216,3 +216,33 @@ it('hides the current snapshot when a malformed response follows a successful re
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Invalid or expired'));
   expect(screen.queryByText('798')).not.toBeInTheDocument();
 });
+
+function regimeResponse(sourceMode: unknown) {
+  return {
+    schema: 'osiris.regime-diagnostic.v1', provider: 'coinbase-public', symbol: 'BTC-USD',
+    label: 'ranging', source_mode: sourceMode, observations: 21, live_execution: false,
+    independent_model_approval: false, per_observation_volatility: 0.1,
+    directional_efficiency: 0.2, max_drawdown: 0.05,
+    method: 'fixture', bars_sha256: 'a'.repeat(64), last_event_time: new Date().toISOString(),
+  };
+}
+
+it.each([undefined, 'unknown', 'public'])('withholds regime output when source mode %s is not backed by the provider', async sourceMode => {
+  fetcher.mockImplementation((url: string) =>
+    Promise.resolve(response(url.includes('/market/regime?') ? regimeResponse(sourceMode) : snapshot())));
+  render(<Connected page="Market Regime"/>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Run regime diagnostic' }));
+  const view = screen.getByRole('region', { name: 'Market regime evidence' });
+  expect(await within(view).findByRole('alert')).toHaveTextContent('Invalid regime diagnostic');
+  expect(within(view).queryByText('Descriptive regime: ranging')).not.toBeInTheDocument();
+});
+
+it('displays a matching regime fixture with an explicit synthetic source label', async () => {
+  fetcher.mockImplementation((url: string) =>
+    Promise.resolve(response(url.includes('/market/regime?') ? regimeResponse('synthetic') : snapshot())));
+  render(<Connected page="Market Regime"/>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Run regime diagnostic' }));
+  const view = screen.getByRole('region', { name: 'Market regime evidence' });
+  expect(await within(view).findByText('Descriptive regime: ranging')).toBeInTheDocument();
+  expect(within(view).getByText('coinbase-public · SYNTHETIC')).toBeInTheDocument();
+});

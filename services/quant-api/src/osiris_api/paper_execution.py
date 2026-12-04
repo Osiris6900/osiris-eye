@@ -157,6 +157,23 @@ def _database() -> str:
     return path
 
 
+class PaperBookUnavailable(Exception):
+    """An existing ledger could not be opened for reporting."""
+
+
+def _open_paper_book_read_only() -> sqlite3.Connection:
+    path = os.getenv("OSIRIS_PAPER_EXECUTION_DB")
+    if not path or path == ":memory:":
+        raise PaperBookUnavailable("not_configured")
+    if not Path(path).is_file():
+        raise PaperBookUnavailable("account_not_initialized")
+    conn = sqlite3.connect(
+        Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=15, isolation_level=None,
+    )
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def _number(value: Any, *, positive: bool = False) -> Decimal:
     number = bounded_decimal(value)
     if (positive and number <= 0) or number < 0:

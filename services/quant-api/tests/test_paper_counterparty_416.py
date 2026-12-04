@@ -95,3 +95,22 @@ def test_http_ignores_caller_exposures(book):
     assert body["gross_exposure"] == "110"
     assert body["counterparties"] == [{"counterparty": "PAPER", "exposure": "110"}]
     assert body["creditworthiness_assessed"] is False
+
+
+def test_http_reports_unavailable_when_instrument_master_cannot_be_read(book, tmp_path):
+    _buy("btc", "BTC", "100")
+    mark_to_market({"BTC": "110"}, observed_at=FRESH, now=NOW)
+    instrument_db = tmp_path / "instruments.sqlite3"
+    instrument_db.write_bytes(b"not a sqlite database")
+    original = book.read_bytes()
+
+    response = TestClient(app).get("/paper/execution/counterparties", params={"as_of": NOW})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["state"] == "unavailable"
+    assert body["reason"] == "instrument_master_unavailable"
+    assert body["gross_exposure"] is None
+    assert body["counterparties"] == []
+    assert instrument_db.read_bytes() == b"not a sqlite database"
+    assert book.read_bytes() == original

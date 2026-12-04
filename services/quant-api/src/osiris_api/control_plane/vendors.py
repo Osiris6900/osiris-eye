@@ -191,6 +191,15 @@ class VendorBarAdapter:
             batch = data.get(key)
             if not isinstance(batch, list) or len(batch) > 50000:
                 raise ValueError("missing_vendor_bars")
+            if self.name == "twelvedata":
+                # Rows have no symbol of their own. Bind them to the provider's series identity.
+                metadata = data.get("meta")
+                series_symbol = metadata.get("symbol") if isinstance(metadata, dict) else None
+                if (
+                    not isinstance(series_symbol, str)
+                    or series_symbol.strip().upper() != symbol.strip().upper()
+                ):
+                    raise ValueError("vendor_symbol_mismatch")
             rows.extend(batch)
             if len(rows) > 50000:
                 raise ValueError("too_many_vendor_bars")

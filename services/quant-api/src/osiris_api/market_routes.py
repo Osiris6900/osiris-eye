@@ -9,7 +9,10 @@ from fastapi import APIRouter, HTTPException, Query
 from .ibkr_adapter import IBKRPaperMarketDataAdapter, IBKRConfigurationError
 from .market_gateway import MarketDataGateway, MarketDataUnavailable
 from .market_universe import ASSET_CLASSES, audit_instruments
-from .provider_bootstrap import provider_readiness
+from .provider_bootstrap import (
+    RESEARCH_VENDOR_PROFILES, provider_readiness, research_vendor_enabled,
+    research_vendor_entitlement_variable,
+)
 from .provider_router import MultiProviderMarketDataRouter
 from .universal_aggregator import UniversalMarketDataAggregator
 from .public_market_data import (
@@ -80,18 +83,12 @@ _register_ibkr_paper_adapter()
 
 def _register_research_vendor_adapters() -> None:
     from .control_plane.vendors import VendorBarAdapter
-    if os.getenv("OSIRIS_VENDOR_ADAPTERS_ENABLED", "").lower() not in {"1", "true"}:
+    if not research_vendor_enabled(os.environ):
         return
-    profiles = {
-        "alpaca": ({"key": "OSIRIS_ALPACA_API_KEY", "secret": "OSIRIS_ALPACA_API_SECRET"}, ["equity"]),
-        "oanda": ({"key": "OSIRIS_OANDA_API_TOKEN"}, ["fx"]),
-        "polygon": ({"key": "OSIRIS_POLYGON_API_KEY"}, ["equity"]),
-        "twelvedata": ({"key": "OSIRIS_TWELVEDATA_API_KEY"}, ["equity"]),
-    }
-    for name, (bindings, assets) in profiles.items():
-        reference = os.getenv(f"OSIRIS_{name.upper()}_ENTITLEMENT_REFERENCE", "")
+    for name, (_, bindings, assets, _) in RESEARCH_VENDOR_PROFILES.items():
+        reference = os.getenv(research_vendor_entitlement_variable(name), "").strip()
         credentials = {field: os.getenv(variable, "") for field, variable in bindings.items()}
-        if not reference or not all(credentials.values()):
+        if not reference or not all(value.strip() for value in credentials.values()):
             continue
         adapter = VendorBarAdapter(name, credentials, entitlement_reference=reference)
         market_data_gateway.register_adapter(name, adapter, supported_asset_classes=assets,

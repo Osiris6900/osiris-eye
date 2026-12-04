@@ -5,6 +5,7 @@ Caller exposures are not accepted. Creditworthiness is not assessed.
 """
 from __future__ import annotations
 
+import sqlite3
 from decimal import Decimal
 from fractions import Fraction
 from typing import Any
@@ -27,13 +28,10 @@ def paper_counterparty_exposure(as_of: object) -> dict[str, Any]:
         "live_execution": False,
         "source": "paper_book",
     }
+    conn = None
     try:
-        ledger._database()
-    except ValueError:
-        return report
-    with ledger._lock:
-        conn = ledger._connect()
-        try:
+        with ledger._lock:
+            conn = ledger._open_paper_book_read_only()
             conn.execute("BEGIN")
             account = conn.execute("SELECT * FROM paper_exec_meta WHERE id=1").fetchone()
             if account is None:
@@ -57,7 +55,14 @@ def paper_counterparty_exposure(as_of: object) -> dict[str, Any]:
                 row["symbol"]: row
                 for row in conn.execute("SELECT symbol, price, observed_at FROM paper_exec_marks")
             }
-        finally:
+    except ledger.PaperBookUnavailable as exc:
+        report["reason"] = str(exc)
+        return report
+    except (sqlite3.Error, OSError, ArithmeticError, ValueError):
+        report["reason"] = "ledger_unavailable"
+        return report
+    finally:
+        if conn is not None:
             conn.close()
     buckets: dict[str, Fraction] = {}
     lines = []
@@ -67,7 +72,11 @@ def paper_counterparty_exposure(as_of: object) -> dict[str, Any]:
         if mark is None or not ledger._fresh(account, mark["observed_at"], as_of):
             report.update(state="incomplete", reason="mark_required", counterparties=[], gross_exposure=None)
             return report
-        venue = _venue(symbol)
+        try:
+            venue = _venue(symbol)
+        except (OSError, sqlite3.Error, ValueError):
+            report["reason"] = "instrument_master_unavailable"
+            return report
         if venue is None:
             report.update(state="incomplete", reason="unresolved_counterparty", counterparties=[], gross_exposure=None)
             return report

@@ -13,19 +13,40 @@ from scripts.run_paper_dr_exercise import run
 
 
 class PortableRecoveryTests(unittest.TestCase):
+    def test_producer_refuses_existing_evidence_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source"
+            first = run(source)
+            original = {item.name: item.read_bytes() for item in source.iterdir()}
+            with self.assertRaisesRegex(RuntimeError, "output_directory_already_exists"):
+                run(source)
+            self.assertTrue(first["actual_backup_restore_tested"])
+            self.assertEqual({item.name: item.read_bytes() for item in source.iterdir()}, original)
+
+    def test_producer_ignores_and_restores_operator_database_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = {
+                "OSIRIS_PAPER_EXECUTION_DB": str(root / "operator.sqlite3"),
+                "OSIRIS_INSTRUMENT_DB_PATH": str(root / "operator-instruments.sqlite3"),
+                "OSIRIS_INSTRUMENT_FIXTURE": str(root / "not-a-fixture.json"),
+            }
+            with patch.dict(os.environ, settings, clear=False):
+                result = run(root / "source")
+                self.assertTrue(result["actual_backup_restore_tested"])
+                self.assertEqual({key: os.getenv(key) for key in settings}, settings)
+            self.assertFalse(Path(settings["OSIRIS_PAPER_EXECUTION_DB"]).exists())
+            self.assertFalse(Path(settings["OSIRIS_INSTRUMENT_DB_PATH"]).exists())
+
     def test_backup_is_recovered_by_real_ledger_code_and_can_continue(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source"
             proof = Path(directory) / "cross-job.json"
             with patch.dict(os.environ, {"OSIRIS_PAPER_EXECUTION_DB": "existing-operator-db"}, clear=False):
-                # Producer does not restore this env; isolate its side effects.
-                try:
-                    original = run(source)
-                    os.environ["OSIRIS_PAPER_EXECUTION_DB"] = "existing-operator-db"
-                    result = restore_and_verify(source, proof)
-                    self.assertEqual(os.environ["OSIRIS_PAPER_EXECUTION_DB"], "existing-operator-db")
-                finally:
-                    os.environ["OSIRIS_PAPER_EXECUTION_DB"] = "existing-operator-db"
+                original = run(source)
+                self.assertEqual(os.environ["OSIRIS_PAPER_EXECUTION_DB"], "existing-operator-db")
+                result = restore_and_verify(source, proof)
+                self.assertEqual(os.environ["OSIRIS_PAPER_EXECUTION_DB"], "existing-operator-db")
             self.assertEqual(result["status"], "passed")
             self.assertEqual(result["restored_initial_fill_count"], original["restored_fill_count"])
             self.assertEqual(result["continued_fill_count"], original["restored_fill_count"] + 1)
@@ -39,7 +60,7 @@ class PortableRecoveryTests(unittest.TestCase):
             source = Path(directory) / "source"
             with patch.dict(os.environ, {"OSIRIS_PAPER_EXECUTION_DB": "operator-stays-untouched"}, clear=False):
                 run(source)
-                os.environ["OSIRIS_PAPER_EXECUTION_DB"] = "operator-stays-untouched"
+                self.assertEqual(os.environ["OSIRIS_PAPER_EXECUTION_DB"], "operator-stays-untouched")
                 backup = source / "local-paper-backup.sqlite3"
                 backup.write_bytes(backup.read_bytes() + b"tampered")
                 with self.assertRaisesRegex(RuntimeError, "source_artifacts_invalid"):

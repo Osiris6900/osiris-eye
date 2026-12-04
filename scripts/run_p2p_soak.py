@@ -229,18 +229,27 @@ class Agent:
 
     def sample(self):
         now = time.monotonic()
-        pids = self.controllers + [p.pid for p in list(self.nodes.values()) if p.poll() is None]
+        pids = set(self.controllers)
+        pids.update(p.pid for p in list(self.nodes.values()) if p.poll() is None)
         rss, cpu_delta = 0, 0.0
+        observed_cpu = {}
         for pid in pids:
             try:
                 raw = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
                 ticks = int(raw[11]) + int(raw[12])
+                started_at = int(raw[19])
                 rss += int(raw[21]) * os.sysconf('SC_PAGE_SIZE')
-                if pid in self.previous_cpu:
-                    cpu_delta += (ticks - self.previous_cpu[pid]) / os.sysconf('SC_CLK_TCK')
-                self.previous_cpu[pid] = ticks
+                previous = self.previous_cpu.get(pid)
+                # Linux can reuse a PID during receiver recovery. Compare
+                # counters only for the same process lifetime.
+                if previous is not None and previous[0] == started_at:
+                    prior_ticks = previous[1]
+                    ticks = max(prior_ticks, ticks)
+                    cpu_delta += (ticks - prior_ticks) / os.sysconf('SC_CLK_TCK')
+                observed_cpu[pid] = (started_at, ticks)
             except (FileNotFoundError, ProcessLookupError):
                 pass
+        self.previous_cpu = observed_cpu
         elapsed = now - self.previous_time
         self.cpu_seconds += cpu_delta
         cpu = 100 * cpu_delta / max(elapsed, .001) / (os.cpu_count() or 1)
@@ -283,7 +292,8 @@ class Agent:
             raise SystemExit(1)
         signal.signal(signal.SIGTERM, interrupted)
         signal.signal(signal.SIGHUP, interrupted)
-        threading.Thread(target=self.monitor, daemon=True).start()
+        monitor = threading.Thread(target=self.monitor, daemon=True)
+        monitor.start()
         try:
             for line in sys.stdin:
                 command = json.loads(line)
@@ -306,6 +316,11 @@ class Agent:
                 elif action == 'restart_sink':
                     self.start(0)
                 elif action == 'finish':
+                    # Final counters must follow any in-flight periodic sample.
+                    self.done.set()
+                    monitor.join(timeout=10)
+                    if monitor.is_alive():
+                        raise RuntimeError('resource_monitor_stop_timeout')
                     self.emit('metrics', **self.sample())
                     self.emit('finished')
                     return
@@ -486,6 +501,40 @@ def workload_records(controller, workload, start, *, outage_start_ms, restart_ms
     return records
 
 
+def _host_fingerprint_commitment(workflow_url, attempt, fingerprint):
+    # Do not export the original fingerprint or link hosts across runs.
+    return hashlib.sha256(f'{workflow_url}|{attempt}|{fingerprint}'.encode()).hexdigest()
+
+
+def _partial_host_metadata(metadata, workflow_url, attempt):
+    """Retain allowlisted failure provenance without changing live state."""
+    result = {}
+    for host, event in metadata.items():
+        safe = {}
+        for field, size in (('commit_sha', 40), ('binary_sha256', 64)):
+            value = event.get(field)
+            if isinstance(value, str) and re.fullmatch(rf'[0-9a-f]{{{size}}}', value):
+                safe[field] = value
+        if type(event.get('clean_worktree')) is bool:
+            safe['clean_worktree'] = event['clean_worktree']
+        runtime = event.get('runtime_config')
+        if isinstance(runtime, dict):
+            try:
+                expected = runtime_config(runtime.get('node_worker_threads_requested'))
+            except ValueError:
+                pass
+            else:
+                if runtime == expected:
+                    safe['runtime_config'] = expected
+        fingerprint = event.get('host_fingerprint')
+        if isinstance(fingerprint, str) and re.fullmatch(r'[0-9a-f]{64}', fingerprint):
+            safe['host_fingerprint_commitment'] = _host_fingerprint_commitment(
+                workflow_url, attempt, fingerprint,
+            )
+        result[host] = safe
+    return result
+
+
 def measure(args):
     c = Controller()
     runtime = runtime_config(args.node_worker_threads)
@@ -502,25 +551,26 @@ def measure(args):
     if host_count > args.peers:
         raise ValueError('more_hosts_than_peers')
     local_count = args.peers // host_count
-    c.launch('host-a', base + ['--count', str(local_count), '--controller-pid', str(os.getpid())])
-    remote_args = ['python3', args.remote_script, '--agent', '--binary', args.remote_binary,
-                   '--count', str(args.peers - local_count * (host_count-1)), '--port', str(args.port),
-                   *worker_args]
-    if args.local_agents:
-        remote_args = [sys.executable, str(Path(__file__).resolve()), *remote_args[2:]]
-        c.launch('host-b', remote_args)
-    else:
-        c.launch('host-b', ['ssh', '-T', *args.ssh_option, args.ssh_target,
-                            shlex.join(remote_args)])
-    for host, target in extra_hosts.items():
-        peer_args = ['python3', args.remote_script, '--agent', '--binary', args.remote_binary,
-                     '--count', str(local_count), *worker_args]
-        if args.local_agents:
-            c.launch(host, [sys.executable, str(Path(__file__).resolve()), *peer_args[2:]])
-        else:
-            c.launch(host, ['ssh', '-T', *args.ssh_option, target, shlex.join(peer_args)])
     workload, start, outage_start, restart_ms, recovered_ms = [], None, None, None, None
     try:
+        c.stage = 'agent_launch'
+        c.launch('host-a', base + ['--count', str(local_count), '--controller-pid', str(os.getpid())])
+        remote_args = ['python3', args.remote_script, '--agent', '--binary', args.remote_binary,
+                       '--count', str(args.peers - local_count * (host_count-1)), '--port', str(args.port),
+                       *worker_args]
+        if args.local_agents:
+            remote_args = [sys.executable, str(Path(__file__).resolve()), *remote_args[2:]]
+            c.launch('host-b', remote_args)
+        else:
+            c.launch('host-b', ['ssh', '-T', *args.ssh_option, args.ssh_target,
+                                shlex.join(remote_args)])
+        for host, target in extra_hosts.items():
+            peer_args = ['python3', args.remote_script, '--agent', '--binary', args.remote_binary,
+                         '--count', str(local_count), *worker_args]
+            if args.local_agents:
+                c.launch(host, [sys.executable, str(Path(__file__).resolve()), *peer_args[2:]])
+            else:
+                c.launch(host, ['ssh', '-T', *args.ssh_option, target, shlex.join(peer_args)])
         c.wait(lambda: len(c.metadata) == host_count, stage='agent_metadata')
         if any(metadata.get('runtime_config') != runtime
                or type(metadata['runtime_config'].get('node_worker_threads_requested')) is not type(args.node_worker_threads)
@@ -636,11 +686,9 @@ def measure(args):
         host_records = []
         for host, metadata in c.metadata.items():
             metrics = c.metrics[host]
-            # Run-scoped commitment avoids exposing the raw host boot ID
-            # and prevents linking machine identity across workflow runs.
-            fingerprint_commitment = hashlib.sha256(
-                f"{args.workflow_url}|{args.attempt}|{metadata['host_fingerprint']}".encode()
-            ).hexdigest()
+            fingerprint_commitment = _host_fingerprint_commitment(
+                args.workflow_url, args.attempt, metadata['host_fingerprint'],
+            )
             host_records.append({
                 'host_id': host,
                 'runtime_config': metadata['runtime_config'],
@@ -700,7 +748,9 @@ def measure(args):
     except Exception:
         args.partial = {
             'stage': c.stage, 'runtime_config': runtime,
-            'metadata': c.metadata, 'host_metrics': c.metrics,
+            'metadata': (_partial_host_metadata(c.metadata, args.workflow_url, args.attempt)
+                         if c.metadata else {}),
+            'host_metrics': c.metrics,
             'observed_peer_count': len(c.peers), 'known_delivery_count': len(c.deliveries),
             'submitted_including_warmup_and_probes': len(c.sent),
             'outage_samples': c.samples,

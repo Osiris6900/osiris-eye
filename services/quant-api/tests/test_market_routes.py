@@ -116,3 +116,31 @@ def test_routing_status_reports_default_policy_when_no_operator_order(client):
 def test_operator_provider_order_overrides_symbol_default(monkeypatch):
     monkeypatch.setenv("OSIRIS_MARKET_PROVIDER_ORDER", "coinbase-public,binance-public")
     assert market_routes._configured_provider_order() == ["coinbase-public", "binance-public"]
+
+
+@pytest.mark.parametrize(("opt_in", "entitlement", "configured"), [
+    ("false", "fixture-rights", False),
+    ("true", "", False),
+    ("true", "fixture-rights", True),
+])
+def test_vendor_readiness_matches_registration(monkeypatch, opt_in, entitlement, configured):
+    gateway = market_routes.MarketDataGateway()
+    monkeypatch.setattr(market_routes, "market_data_gateway", gateway)
+    monkeypatch.setattr(market_routes.os, "environ", {
+        "OSIRIS_OANDA_API_TOKEN": "fixture-token",
+        "OSIRIS_OANDA_ENTITLEMENT_REFERENCE": entitlement,
+        "OSIRIS_VENDOR_ADAPTERS_ENABLED": opt_in,
+    })
+
+    market_routes._register_research_vendor_adapters()
+    result = market_routes.market_data_provider_readiness()
+    readiness = next(profile for profile in result["providers"] if profile["provider"] == "oanda")
+    registration = gateway.registry.get("oanda")
+
+    assert readiness["configured"] is configured
+    assert (registration is not None) is configured
+    assert readiness["connectivity_verified"] is False
+    assert readiness["market_data_enabled"] is False
+    if registration is not None:
+        assert registration.adapter.mode == "sandbox"
+        assert tuple(readiness["supported_asset_classes"]) == registration.supported_asset_classes
