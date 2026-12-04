@@ -6,17 +6,35 @@
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/aead/0.5.2"
     },
+    "aead@0.6.1": {
+      "checksum": "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/aead/0.6.1"
+    },
     "aes-gcm@0.10.3": {
       "checksum": "831010a0f742e1209b3bcea8fab6a8e149051ba6099432c8cb2cc117dec3ead1",
       "license": "Apache-2.0 OR MIT",
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/aes-gcm/0.10.3"
     },
+    "aes-gcm@0.11.1": {
+      "checksum": "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f",
+      "license": "Apache-2.0 OR MIT",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/aes-gcm/0.11.1"
+    },
     "aes@0.8.4": {
       "checksum": "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0",
       "license": "MIT OR Apache-2.0",
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/aes/0.8.4"
+    },
+    "aes@0.9.4": {
+      "checksum": "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/aes/0.9.4"
     },
     "aho-corasick@1.1.5": {
       "checksum": "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba",
@@ -174,6 +192,12 @@
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/blake2/0.10.6"
     },
+    "blake2@0.11.0": {
+      "checksum": "5b5d4d889834ee8ecfc0f8426ad30faf7cdcb10f741a8e6d7224d95325479f6f",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/blake2/0.11.0"
+    },
     "block-buffer@0.10.4": {
       "checksum": "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71",
       "license": "MIT OR Apache-2.0",
@@ -258,11 +282,23 @@
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/chacha20poly1305/0.10.1"
     },
+    "chacha20poly1305@0.11.0": {
+      "checksum": "9b89e1c441e926b9c82a8d023f6e1b7ae0adcfaa7d621814e4d60789bac751cb",
+      "license": "Apache-2.0 OR MIT",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/chacha20poly1305/0.11.0"
+    },
     "cipher@0.4.4": {
       "checksum": "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad",
       "license": "MIT OR Apache-2.0",
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/cipher/0.4.4"
+    },
+    "cipher@0.5.2": {
+      "checksum": "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/cipher/0.5.2"
     },
     "clang-sys@1.9.1": {
       "checksum": "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a",
@@ -348,6 +384,12 @@
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/cpal/0.15.3"
     },
+    "cpubits@0.1.1": {
+      "checksum": "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/cpubits/0.1.1"
+    },
     "cpufeatures@0.2.17": {
       "checksum": "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280",
       "license": "MIT OR Apache-2.0",
@@ -402,6 +444,12 @@
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/crypto-common/0.2.2"
     },
+    "ctr@0.10.1": {
+      "checksum": "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/ctr/0.10.1"
+    },
     "ctr@0.9.2": {
       "checksum": "0369ee1ad671834580515889b80f2ea915f23b8be8d0daa4bbaf2ac5c7590835",
       "license": "MIT OR Apache-2.0",
@@ -431,6 +479,12 @@
       "license": "BSD-3-Clause",
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/curve25519-dalek/5.0.0"
+    },
+    "curve25519-dalek@5.1.0": {
+      "checksum": "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f",
+      "license": "BSD-3-Clause",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/curve25519-dalek/5.1.0"
     },
     "dasp_sample@0.11.0": {
       "checksum": "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f",
@@ -744,6 +798,12 @@
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/ghash/0.5.1"
     },
+    "ghash@0.6.0": {
+      "checksum": "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5",
+      "license": "Apache-2.0 OR MIT",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/ghash/0.6.0"
+    },
     "glob@0.3.4": {
       "checksum": "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b",
       "license": "MIT OR Apache-2.0",
@@ -965,6 +1025,12 @@
       "license": "MIT OR Apache-2.0",
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/inout/0.1.4"
+    },
+    "inout@0.2.6": {
+      "checksum": "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/inout/0.2.6"
     },
     "ipconfig@0.3.4": {
       "checksum": "4d40460c0ce33d6ce4b0630ad68ff63d6661961c48b6dba35e5a4d81cfb48222",
@@ -1548,11 +1614,23 @@
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/poly1305/0.8.0"
     },
+    "poly1305@0.9.1": {
+      "checksum": "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c",
+      "license": "Apache-2.0 OR MIT",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/poly1305/0.9.1"
+    },
     "polyval@0.6.2": {
       "checksum": "9d1fe60d06143b2430aa532c94cfe9e29783047f06c0d7fd359a9a51b729fa25",
       "license": "Apache-2.0 OR MIT",
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/polyval/0.6.2"
+    },
+    "polyval@0.7.3": {
+      "checksum": "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd",
+      "license": "Apache-2.0 OR MIT",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/polyval/0.7.3"
     },
     "portable-atomic@1.15.0": {
       "checksum": "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85",
@@ -1968,6 +2046,12 @@
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/snow/0.10.0"
     },
+    "snow@0.10.2": {
+      "checksum": "dd7f01aca7063954ab1efe91709da064b8f069ca38324e163472b29c6a2ea445",
+      "license": "Apache-2.0 OR MIT",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/snow/0.10.2"
+    },
     "socket2@0.6.5": {
       "checksum": "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4",
       "license": "MIT OR Apache-2.0",
@@ -2213,6 +2297,12 @@
       "license": "MIT OR Apache-2.0",
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/universal-hash/0.5.1"
+    },
+    "universal-hash@0.6.1": {
+      "checksum": "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/universal-hash/0.6.1"
     },
     "unsigned-varint@0.8.0": {
       "checksum": "eb066959b24b5196ae73cb057f45598450d2c5f71460e98c49b738086eff9c06",

@@ -49,7 +49,7 @@ pub struct TransportKeyPair {
 
 impl TransportKeyPair {
     pub fn generate() -> Self {
-        let private_key = StaticSecret::random_from_rng(OsRng);
+        let private_key = StaticSecret::random();
         let public_key = x25519_dalek::PublicKey::from(&private_key).to_bytes();
         Self { private_key, public_key }
     }
@@ -429,7 +429,7 @@ pub fn encrypt_for_recipient(
     }
 
     let sender_peer_id = PeerId::from_public_key(&sender_identity.public()).to_string();
-    let ephemeral_secret = StaticSecret::random_from_rng(OsRng);
+    let ephemeral_secret = StaticSecret::random();
     let ephemeral_public = x25519_dalek::PublicKey::from(&ephemeral_secret);
     let recipient_public = x25519_dalek::PublicKey::from(*recipient_transport_public_key);
     let shared = ephemeral_secret.diffie_hellman(&recipient_public);
