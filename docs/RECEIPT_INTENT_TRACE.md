@@ -37,10 +37,27 @@ is `single-runner-process`. `rust_e2ee_exercised` is false. `t19_gate_accepted`
 stays false.
 
 This does not replace `scripts/run_receipt_paper_acceptance.py`, which runs two
-local Rust E2EE nodes. It also does not satisfy
-`scripts/check_cross_module_acceptance.py`: that validator requires one real
-GitHub Actions run URL and three digest-bound stage files. Do not invent the
-URL or relabel this socketpair report as those stages.
+local Rust E2EE nodes. That script now requires the same intent chain on the
+recovered buy, the sell, the replay, and the kill-switch block. It still does
+not accept T19.
+
+After that Rust run is retained from CI, a person can split each filled trace
+into the three stage files the #182 checker reads:
+
+```bash
+python scripts/bind_single_runner_receipt_manifest.py \
+  --artifact receipt-paper.json \
+  --ci-run-url https://github.com/Osiris6900/osiris-eye/actions/runs/<id> \
+  --output-dir /tmp/receipt-stages
+python scripts/check_cross_module_acceptance.py \
+  /tmp/receipt-stages/trace-0/manifest.json \
+  --evidence-dir /tmp/receipt-stages/trace-0
+```
+
+The binder refuses this socketpair report. It does not download CI and it does
+not invent the run URL. A manifest that passes the shape check is still
+single-runner evidence from two local Rust processes. `t19_gate_accepted`
+stays false. Do not relabel it as independent-host acceptance.
 
 ## BLOCKED (external / human)
 
