@@ -186,6 +186,19 @@ def prepare(conn, order, context):
     decision_ms = service._clock_ms()
     if not policy["min_latency_ms"] <= decision_ms - book["captured_ms"] <= policy["max_age_ms"]:
         raise ValueError("paper_depth_latency_or_freshness_guard")
+    observed = datetime.fromtimestamp(book["captured_ms"] / 1000, UTC).isoformat()
+    now = datetime.fromtimestamp(decision_ms / 1000, UTC).isoformat()
+    # Check both instants before admitting a snapshot or refreshing a mark,
+    # including plans that will report no executable liquidity. Replays above
+    # retain their already committed outcome without another master lookup.
+    decision = ledger.instrument_decision(order["symbol"], as_of=observed)
+    current_decision = ledger.instrument_decision(order["symbol"], as_of=now)
+    for assessment in (decision, current_decision):
+        if not assessment["ok"]:
+            raise ValueError(assessment["reason"])
+        problem = ledger._fill_instrument_binding_reason(conn, order, assessment)
+        if problem is not None:
+            raise ValueError(problem)
     old = state["books"].get(order["symbol"])
     if old and (old["policy"] != policy or old["book"]["sequence"] > book["sequence"]):
         raise ValueError("depth_snapshot_or_policy_rollback")
@@ -204,14 +217,10 @@ def prepare(conn, order, context):
                "price": _exact(selected[0]) if selected else None,
                "quantity": _exact(selected[1]) if selected else "0"}
     # Refresh the target's mark from the same book before independent fill risk.
-    observed = datetime.fromtimestamp(book["captured_ms"] / 1000, UTC).isoformat()
     midpoint = _exact((levels["BUY"][0][0] + levels["SELL"][0][0]) / 2)
     # A valuation midpoint can be half a tick even when both executable quotes
     # are on the venue grid. Check identity/status/effectivity here; the shared
     # fill path independently enforces the selected execution price and lot.
-    decision = ledger.instrument_decision(order["symbol"], as_of=observed)
-    if not decision["ok"]:
-        raise ValueError(decision["reason"])
     conn.execute("INSERT INTO paper_exec_marks VALUES (?,?,?) ON CONFLICT(symbol) DO UPDATE SET price=excluded.price,observed_at=excluded.observed_at",
                  (order["symbol"], midpoint, observed))
     ledger._refresh_unrealized(conn)
@@ -219,7 +228,7 @@ def prepare(conn, order, context):
                            "observed_at": observed, "live_execution": False, "broker_order_submitted": False,
                            **ledger._instrument_audit_fields(decision)})
     return {"receipt": receipt, "replayed": False, "observed_at": observed,
-            "now": datetime.fromtimestamp(decision_ms / 1000, UTC).isoformat()}
+            "now": now}
 
 
 def finish(conn, key, plan):

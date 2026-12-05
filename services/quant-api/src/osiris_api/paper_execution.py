@@ -65,6 +65,27 @@ def _instrument_audit_fields(decision: dict[str, Any]) -> dict[str, Any]:
             fields[key] = value
     return fields
 
+
+def _fill_instrument_binding_reason(
+    conn: sqlite3.Connection, order: sqlite3.Row, decision: dict[str, Any],
+) -> str | None:
+    """A symbol's new listing cannot inherit the original order's approval."""
+    row = conn.execute(
+        "SELECT payload FROM paper_exec_audit WHERE row_hash=? AND event='order_decided' "
+        "AND client_order_id=?", (order["risk_decision_id"], order["client_order_id"]),
+    ).fetchone()
+    try:
+        payload = json.loads(row[0]) if row is not None else None
+    except (ValueError, TypeError):
+        payload = None
+    original_id = payload.get("instrument_id") if isinstance(payload, dict) else None
+    if not isinstance(original_id, str) or not original_id.strip():
+        return "instrument_binding_missing"
+    if decision.get("instrument_id") != original_id:
+        return "instrument_identity_changed"
+    return None
+
+
 # There is no branch that submits a broker order. A true value still refuses.
 LIVE_EXECUTION_ENABLED = False
 # Realized P&L plus only negative unrealized P&L. Gains do not offset a loss.
@@ -1728,6 +1749,12 @@ def _apply_paper_fill(
                     instrument_fields = _instrument_audit_fields(decision)
                     if not decision["ok"]:
                         problem = decision["reason"]
+                    else:
+                        problem = _fill_instrument_binding_reason(conn, order, decision)
+                        if problem is not None and depth_context is not None:
+                            # The master may change after depth preparation.
+                            # Roll back its admitted snapshot and mark as well.
+                            raise ValueError(problem)
                 if problem is None and worse:
                     problem = "fill_price_exceeds_limit"
                 if problem is None and bool(account["kill_switch"]):
