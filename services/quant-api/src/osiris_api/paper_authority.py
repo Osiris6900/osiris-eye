@@ -1,14 +1,20 @@
 """Single-writer fence for the canonical paper database.
 
 SQLite serializes one file. This fence is for a second writer that must not
-commit: another process or host presenting a different writer token. When
-``OSIRIS_PAPER_WRITER_TOKEN`` is unset, every process shares ``shared-file``
-and the file remains the authority. A copied database on two hosts is not
-detected unless those hosts use different tokens.
+commit: another process or host presenting a different writer token, or the
+same token with a different incarnation. When ``OSIRIS_PAPER_WRITER_TOKEN``
+is unset, every process shares ``shared-file`` and the file remains the
+authority. An empty ``OSIRIS_PAPER_WRITER_INCARNATION`` matches every other
+empty incarnation, which is how a restart of one file keeps writing.
+
+A non-empty incarnation is part of the lease. The same owner with a different
+incarnation is ``split_brain_rejected`` until the lease expires, then it takes
+the next epoch and the previous incarnation cannot commit.
 
 The lease commits only with the mutation that holds it. A crash rolls the
 renewal back with the order. This is not Raft, a quorum, or proof about a
-copied file that reuses the same token.
+copied file. Two copies that reuse the same token and incarnation do not see
+each other's lease.
 """
 from __future__ import annotations
 
@@ -28,10 +34,14 @@ SHARED_OWNER = "shared-file"
 AUTHORITY_TTL = 30
 _MAX_EPOCH = 2**63 - 1
 _MAX_CLOCK = 253402300799
+_READ_ENV = object()
 
 _writer_override: ContextVar[str | None] = ContextVar("paper_writer_owner", default=None)
 _clock_override: ContextVar[Callable[[], float] | None] = ContextVar(
     "paper_writer_clock", default=None,
+)
+_incarnation_override: ContextVar[Any] = ContextVar(
+    "paper_writer_incarnation", default=_READ_ENV,
 )
 
 
@@ -47,6 +57,20 @@ def _owner() -> str:
     return owner
 
 
+def _incarnation() -> str:
+    override = _incarnation_override.get()
+    if override is _READ_ENV:
+        configured = os.getenv("OSIRIS_PAPER_WRITER_INCARNATION")
+        value = configured if configured else ""
+    else:
+        value = override
+    if value == "":
+        return ""
+    if not isinstance(value, str) or _OWNER_RE.fullmatch(value) is None:
+        raise ValueError("invalid_writer_incarnation")
+    return value
+
+
 def _now() -> float:
     clock = _clock_override.get()
     now = time.time() if clock is None else clock()
@@ -56,18 +80,36 @@ def _now() -> float:
 
 
 @contextmanager
-def paper_writer(owner: str, *, clock: Callable[[], float] | None = None) -> Iterator[None]:
-    """Test and operator hook for one fenced writer. Not an HTTP field."""
+def paper_writer(
+    owner: str,
+    *,
+    clock: Callable[[], float] | None = None,
+    incarnation: str | None = None,
+) -> Iterator[None]:
+    """Test and operator hook for one fenced writer. Not an HTTP field.
+
+    ``incarnation`` None reads ``OSIRIS_PAPER_WRITER_INCARNATION``. An empty
+    string is the legacy writer and matches only another empty incarnation.
+    """
     if not isinstance(owner, str) or _OWNER_RE.fullmatch(owner) is None:
         raise ValueError("invalid_writer_token")
+    if incarnation is not None and incarnation != "" and (
+        not isinstance(incarnation, str) or _OWNER_RE.fullmatch(incarnation) is None
+    ):
+        raise ValueError("invalid_writer_incarnation")
     owner_token = _writer_override.set(owner)
     clock_token = _clock_override.set(clock) if clock is not None else None
+    incarnation_token = (
+        _incarnation_override.set(incarnation) if incarnation is not None else None
+    )
     try:
         yield
     finally:
         _writer_override.reset(owner_token)
         if clock_token is not None:
             _clock_override.reset(clock_token)
+        if incarnation_token is not None:
+            _incarnation_override.reset(incarnation_token)
 
 
 def ensure_authority_table(conn: sqlite3.Connection) -> None:
@@ -76,41 +118,60 @@ def ensure_authority_table(conn: sqlite3.Connection) -> None:
         owner TEXT NOT NULL,
         epoch INTEGER NOT NULL,
         expires_at REAL NOT NULL,
-        observed_at REAL NOT NULL)""")
+        observed_at REAL NOT NULL,
+        incarnation TEXT NOT NULL DEFAULT '')""")
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(paper_exec_authority)")}
+    if "incarnation" not in columns:
+        conn.execute(
+            "ALTER TABLE paper_exec_authority "
+            "ADD COLUMN incarnation TEXT NOT NULL DEFAULT ''"
+        )
 
 
 def hold_paper_authority(conn: sqlite3.Connection) -> int:
     """Renew this writer's lease or take an expired one. Fail closed otherwise.
 
     Call inside the mutation's immediate transaction. A rollback drops the
-    renewal. A foreign unexpired owner raises ``split_brain_rejected`` before
-    any authority row changes.
+    renewal. A foreign unexpired owner, or the same owner with a different
+    incarnation, raises ``split_brain_rejected`` before any authority row
+    changes. An empty incarnation matches only an empty stored incarnation.
     """
     ensure_authority_table(conn)
     now = _now()
     owner = _owner()
+    incarnation = _incarnation()
     row = conn.execute(
-        "SELECT owner, epoch, expires_at, observed_at FROM paper_exec_authority WHERE id=1"
+        """SELECT owner, epoch, expires_at, observed_at, incarnation
+           FROM paper_exec_authority WHERE id=1"""
     ).fetchone()
     if row is not None and now < float(row[3]):
         raise ValueError("authority_clock_rollback")
-    if row is not None and float(row[2]) > now and row[0] != owner:
+    stored_incarnation = "" if row is None else str(row[4] or "")
+    same_writer = (
+        row is not None
+        and row[0] == owner
+        and stored_incarnation == incarnation
+        and float(row[2]) > now
+    )
+    if row is not None and float(row[2]) > now and not same_writer:
         raise ValueError("split_brain_rejected")
     if row is None:
         epoch = 1
-    elif row[0] == owner and float(row[2]) > now:
+    elif same_writer:
         epoch = int(row[1])
     else:
         epoch = int(row[1]) + 1
         if epoch > _MAX_EPOCH:
             raise ValueError("authority_epoch_exhausted")
     conn.execute(
-        """INSERT INTO paper_exec_authority(id, owner, epoch, expires_at, observed_at)
-           VALUES (1, ?, ?, ?, ?)
+        """INSERT INTO paper_exec_authority(
+             id, owner, epoch, expires_at, observed_at, incarnation)
+           VALUES (1, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              owner=excluded.owner, epoch=excluded.epoch,
-             expires_at=excluded.expires_at, observed_at=excluded.observed_at""",
-        (owner, epoch, now + AUTHORITY_TTL, now),
+             expires_at=excluded.expires_at, observed_at=excluded.observed_at,
+             incarnation=excluded.incarnation""",
+        (owner, epoch, now + AUTHORITY_TTL, now, incarnation),
     )
     return epoch
 
@@ -123,16 +184,25 @@ def authority_view(conn: sqlite3.Connection) -> dict[str, Any]:
     blank = {"established": False, "live_execution": False}
     if present is None:
         return blank
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(paper_exec_authority)")}
+    selected = "owner, epoch, expires_at, observed_at"
+    if "incarnation" in columns:
+        selected += ", incarnation"
     row = conn.execute(
-        "SELECT owner, epoch, expires_at, observed_at FROM paper_exec_authority WHERE id=1"
+        f"SELECT {selected} FROM paper_exec_authority WHERE id=1"
     ).fetchone()
     if row is None:
         return blank
-    return {
+    incarnation = str(row[4] or "") if "incarnation" in columns else ""
+    view = {
         "established": True,
         "epoch": int(row[1]),
         "expires_at": float(row[2]),
         "observed_at": float(row[3]),
         "owner_fingerprint": hashlib.sha256(str(row[0]).encode()).hexdigest()[:16],
+        "incarnation_fenced": incarnation != "",
         "live_execution": False,
     }
+    if incarnation:
+        view["incarnation_fingerprint"] = hashlib.sha256(incarnation.encode()).hexdigest()[:16]
+    return view
