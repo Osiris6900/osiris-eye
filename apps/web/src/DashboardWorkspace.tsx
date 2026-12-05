@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { amount, Bars, count, Dashboard, object, Provider, readApi, parseBars, rows, textValue, useDashboard } from './dashboardData';
+import { amount, Bars, count, Dashboard, object, Provider, readApi, parseBars, parseSignalProvenance, rows, textValue, useDashboard } from './dashboardData';
 import LiveCryptoTape from './LiveCryptoTape';
 import { SourceViews } from './SourceViews';
 import './dashboardWorkspace.css';
@@ -87,8 +87,10 @@ function Network({ data }: { data: Dashboard }) {
 }
 function Signals({ data }: { data: Dashboard }) {
   const pipeline = data.pipeline, strategy = object(pipeline?.strategy), intent = object(pipeline?.intent);
+  const recorded = !!pipeline?.instrument && pipeline.proposal !== 'none';
+  const provenance = recorded ? parseSignalProvenance(pipeline) : null;
   return <Panel title="Recorded research signal">
-    {!pipeline ? <p>Access denied for this role.</p> : !pipeline.instrument || pipeline.proposal === 'none' ?
+    {!pipeline ? <p>Access denied for this role.</p> : !recorded ?
       <p>No recorded research signal available. Run an authorized paper research cycle before a signal can be shown.</p> : <>
       <Metrics values={[
         ['Instrument', textValue(pipeline.instrument)], ['Source', textValue(pipeline.source)],
@@ -97,10 +99,17 @@ function Signals({ data }: { data: Dashboard }) {
         ['Paper order', textValue(pipeline.order)], ['Direction', textValue(strategy?.side ?? intent?.side)],
         ['Strategy', textValue(strategy?.id)], ['Signal type', textValue(strategy?.type)],
       ]}/>
+      {provenance ? <>
+        <p>Observation provenance: {provenance.source} · {provenance.sourceMode}</p>
+        <p>Event time: {provenance.eventTime} · Observed: {provenance.observedAt}</p>
+        <p>Freshness window (seconds): {provenance.maxAgeSeconds}</p>
+        <p>Recorded candle close: {provenance.price} · Assumed paper fill: {provenance.executionPrice}</p>
+        <p>Fill assumption: {provenance.fillAssumption}. Historical observation only; not a live quote.</p>
+      </> : <p>Signal observation provenance unavailable. No price or forecast is substituted.</p>}
       <p>{textValue(pipeline.detail, 'Historical paper decision only.')}</p>
       {pipeline.feed !== 'valid' && <p className="amber">The recorded signal has no fresh feed. It cannot authorize a new order.</p>}
     </>}
-    <p className="muted">Research output only. Confidence, expected return and AI validation are unavailable unless independently evidenced.</p>
+    <p className="muted">Validated AI score unavailable. No model confidence, probability, or expected return is calculated or shown.</p>
   </Panel>;
 }
 
