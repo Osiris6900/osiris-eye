@@ -110,8 +110,14 @@ above can `ack`; acknowledgements record role and timestamp.
   When the `p2p_nodes` table can be read, status is `enrolled_registry`: counts and
   node ids only (no public keys, no filesystem path). `liveness` is `not_observed`.
   `last_seen_at` is shown as the last enrollment or re-enrollment, not a live session.
-  There is still no transport peer table. `peer_telemetry` stays
-  `unavailable_in_quant_api_process` until that registry read succeeds.
+  `local_peer_metrics` is a separate loopback read of `GET /peer-metrics` on the
+  same numeric port. It copies admitted-connection counters and verified-receipt
+  latency samples from that one Rust process, or leaves `peer_count` and `peers`
+  null when the probe is unconfigured or invalid. It is not merged with the
+  enrollment registry and it is not independent-host evidence. `peer_telemetry`
+  is `local_node_peer_metrics` only after that probe validates,
+  `local_node_loopback_health` when only `/health` validates, and
+  `identity_enrollment_not_live_sessions` when only the registry is readable.
 - Outbox message status, when a database file already exists, reports `pending`,
   `rejected` and `delivered` counts. `delivered` means local node handoff, not a
   remote receipt. Rejection reasons that are not short codes are returned as
