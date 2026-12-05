@@ -35,7 +35,9 @@ that path with the same numeric-loopback, no-redirect, 0.3 second timeout
 rules and a 256 KiB body cap. The Rust node fills the document from admitted
 Noise connections, disconnects, published tracked messages, receipt timeouts,
 and cryptographically verified admission receipts. Receipt latency is that
-admission acknowledgement, not a ping RTT.
+admission acknowledgement, not a ping RTT. The listener snapshot is replaced
+when one of those events is recorded, and again on the health interval. A
+counter does not appear on the endpoint until one of those publishes.
 
 The admin projection keeps only the known counter fields. A contract failure,
 an impossible counter (a receipt or timeout without a matching publish, or a
