@@ -728,6 +728,77 @@ def measure_clock(request: Request):
     return run(probe, host)
 
 
+@router.get("/incidents/status")
+def incident_status(request: Request, response: Response):
+    from .incidents import IncidentService
+
+    db = database()
+    principal(request, db)
+    response.headers["Cache-Control"] = "no-store"
+    return run(IncidentService(db).status)
+
+
+@router.post("/incidents/from-clock-drift")
+def incident_from_clock_drift(request: Request, response: Response):
+    from .clock_ordering import ClockOrderGate
+    from .incidents import IncidentService
+
+    db = database()
+    actor = principal(request, db, "operations")
+    response.headers["Cache-Control"] = "no-store"
+    return run(IncidentService(db).open_from_drift, ClockOrderGate(db), actor["actor"])
+
+
+@router.post("/incidents/open")
+def incident_open(request: Request, response: Response, payload: dict = Body(...)):
+    from .incidents import IncidentService
+
+    db = database()
+    actor = principal(request, db, "operations")
+    response.headers["Cache-Control"] = "no-store"
+    required = {"summary", "severity"}
+    if set(payload) - {"summary", "severity", "peer_id"} or not required <= set(payload):
+        raise HTTPException(422, "invalid_incident_request")
+    return run(
+        IncidentService(db).open_operator,
+        actor["actor"],
+        payload.get("summary"),
+        payload.get("severity"),
+        payload.get("peer_id"),
+    )
+
+
+@router.post("/incidents/{incident_id}/resolve")
+def incident_resolve(
+    incident_id: str, request: Request, response: Response, payload: dict = Body(...)
+):
+    from .clock_ordering import ClockOrderGate
+    from .incidents import IncidentService
+
+    db = database()
+    actor = principal(request, db, "operations")
+    response.headers["Cache-Control"] = "no-store"
+    if set(payload) != {"reason"}:
+        raise HTTPException(422, "invalid_incident_request")
+    return run(
+        IncidentService(db).resolve,
+        incident_id,
+        actor["actor"],
+        payload.get("reason"),
+        ClockOrderGate(db),
+    )
+
+
+@router.post("/incidents/paper-kill")
+def incident_paper_kill(request: Request, response: Response):
+    from .incidents import IncidentService
+
+    db = database()
+    principal(request, db, "operations")
+    response.headers["Cache-Control"] = "no-store"
+    return run(IncidentService(db).engage_paper_kill_switch)
+
+
 @router.post("/models/{model_id}/predict-features")
 def predict_features(model_id: str, request: Request, payload: dict = Body(...)):
     db = database()

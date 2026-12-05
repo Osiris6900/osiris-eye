@@ -34,6 +34,8 @@ COUNTERS = "clock-drift-counters"
 EVENTS = "clock-ordered-events"
 CURSORS = "clock-order-cursors"
 REFUSALS = "clock-order-refusals"
+LATCH = "clock-drift-latch"
+QUARANTINE = "clock-drift-quarantine"
 
 _DECISION_REASONS = (
     "excessive_clock_drift",
@@ -81,7 +83,28 @@ _REFUSAL_REASONS = frozenset({
     "clock_sequence_gap",
     "clock_sequence_regression",
     "clock_event_id_conflict",
+    "operational_kill_switch_active",
+    "peer_quarantined",
 })
+_LATCH_KEYS = {
+    "active",
+    "incident_id",
+    "reason",
+    "updated_at",
+    "live_trading_authorized",
+    "paper_kill_switch_released",
+    "latch_sha256",
+}
+_QUARANTINE_KEYS = {
+    "peer_id",
+    "active",
+    "incident_id",
+    "reason",
+    "updated_at",
+    "live_trading_authorized",
+    "paper_kill_switch_released",
+    "quarantine_sha256",
+}
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 _UNBLOCK = (
     "At least two computers that are not the same machine and not loopback",
@@ -241,6 +264,114 @@ def _check_decision(value: object, peer_id: str) -> dict:
     return value
 
 
+def _control_text(value: object) -> str:
+    if not isinstance(value, str) or not 1 <= len(value) <= 240:
+        raise ValueError("invalid_control_record")
+    allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,;:_()/-")
+    if any(character not in allowed for character in value):
+        raise ValueError("invalid_control_record")
+    return value
+
+
+def _sealed_control(value: object, keys: set[str], field: str, error: str) -> dict:
+    if not isinstance(value, dict) or set(value) != keys:
+        raise ValueError(error)
+    payload = {key: value[key] for key in value if key != field}
+    if value[field] != digest(payload):
+        raise ValueError(error)
+    if value["active"] is not True and value["active"] is not False:
+        raise ValueError(error)
+    if (
+        value["live_trading_authorized"] is not False
+        or value["paper_kill_switch_released"] is not False
+    ):
+        raise ValueError(error)
+    _control_text(value["reason"])
+    _real(value["updated_at"], error, 0, 253_402_300_799)
+    if value["incident_id"] != "":
+        identifier(value["incident_id"])
+    return value
+
+
+def read_latch_reason(conn) -> str | None:
+    """Return a refusal reason when the operational latch is closed or corrupt."""
+    row = conn.execute(
+        "SELECT body FROM cp_documents WHERE collection=? AND id='kill-switch'",
+        (LATCH,),
+    ).fetchone()
+    if row is None:
+        return None
+    value = _sealed_control(
+        json.loads(row["body"]), _LATCH_KEYS, "latch_sha256", "clock_latch_corrupt"
+    )
+    if value["paper_kill_switch_released"] is not False:
+        raise ValueError("clock_latch_corrupt")
+    return "operational_kill_switch_active" if value["active"] is True else None
+
+
+def read_quarantine_reason(conn, peer_id: str) -> str | None:
+    row = conn.execute(
+        "SELECT body FROM cp_documents WHERE collection=? AND id=?",
+        (QUARANTINE, peer_id),
+    ).fetchone()
+    if row is None:
+        return None
+    value = _sealed_control(
+        json.loads(row["body"]), _QUARANTINE_KEYS, "quarantine_sha256", "clock_quarantine_corrupt"
+    )
+    if value["peer_id"] != peer_id:
+        raise ValueError("clock_quarantine_corrupt")
+    if value["active"] is True and value["incident_id"] == "":
+        raise ValueError("clock_quarantine_corrupt")
+    return "peer_quarantined" if value["active"] is True else None
+
+
+def store_latch(conn, *, active: bool, incident_id: str, reason: str, updated_at: object) -> dict:
+    if active is not True and active is not False:
+        raise ValueError("invalid_control_record")
+    payload = {
+        "active": active,
+        "incident_id": "" if incident_id == "" else identifier(incident_id),
+        "reason": _control_text(reason),
+        "updated_at": _real(updated_at, "invalid_authority_clock", 0, 253_402_300_799),
+        "live_trading_authorized": False,
+        "paper_kill_switch_released": False,
+    }
+    stored = _seal(payload, "latch_sha256")
+    conn.execute(
+        "INSERT INTO cp_documents VALUES (?,?,1,?) ON CONFLICT(collection,id) DO UPDATE SET "
+        "version=version+1, body=excluded.body",
+        (LATCH, "kill-switch", canonical(stored).decode()),
+    )
+    return stored
+
+
+def store_quarantine(
+    conn, *, peer_id: str, active: bool, incident_id: str, reason: str, updated_at: object
+) -> dict:
+    if active is not True and active is not False:
+        raise ValueError("invalid_control_record")
+    peer_id = identifier(peer_id)
+    if active is True and incident_id == "":
+        raise ValueError("invalid_control_record")
+    payload = {
+        "peer_id": peer_id,
+        "active": active,
+        "incident_id": "" if incident_id == "" else identifier(incident_id),
+        "reason": _control_text(reason),
+        "updated_at": _real(updated_at, "invalid_authority_clock", 0, 253_402_300_799),
+        "live_trading_authorized": False,
+        "paper_kill_switch_released": False,
+    }
+    stored = _seal(payload, "quarantine_sha256")
+    conn.execute(
+        "INSERT INTO cp_documents VALUES (?,?,1,?) ON CONFLICT(collection,id) DO UPDATE SET "
+        "version=version+1, body=excluded.body",
+        (QUARANTINE, peer_id, canonical(stored).decode()),
+    )
+    return stored
+
+
 class ClockOrderGate:
     """One process-local gate. ``peer_id`` names the clock this gate measured."""
 
@@ -388,6 +519,12 @@ class ClockOrderGate:
         return None
 
     def _refusal_reason(self, conn, origin, seq, event_id, event_ms, now) -> str | None:
+        latched = read_latch_reason(conn)
+        if latched:
+            return latched
+        quarantined = read_quarantine_reason(conn, self.peer_id)
+        if quarantined:
+            return quarantined
         reason = self._drift_reason(conn, now)
         if reason:
             return reason
