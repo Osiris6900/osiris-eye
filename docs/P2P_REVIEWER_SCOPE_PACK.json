@@ -1,0 +1,76 @@
+{
+  "schema": "osiris.p2p-reviewer-scope-pack.v1",
+  "status": "not_commissioned",
+  "t06_accepted": false,
+  "independent_review_performed": false,
+  "live_trading_authorized": false,
+  "trackers": ["#323", "#380", "#405"],
+  "gate": "T06",
+  "reviewer": {
+    "organization": null,
+    "lead": null,
+    "independence_attested": false,
+    "conflicts_disclosed": false
+  },
+  "blocked_until": [
+    "A named independent reviewer or organization is appointed by the operator.",
+    "The operator and reviewer agree this scope, the disclosure rules, and the exact 40-character SHA.",
+    "The reviewer delivers a signed report or a verifiable signed-report reference.",
+    "Open critical and high findings have a fix commit and an independent retest, or the decision stays unapproved."
+  ],
+  "in_flight_scaffolding": [
+    "Pull request #521 adds size-capped wire decoders and libFuzzer harnesses. It is not a coverage-guided campaign.",
+    "Pull request #525 documents transport defaults and a default-deny operator profile that is not the process default.",
+    "Pull request #528 keeps the paste 1.0.15 / RUSTSEC-2024-0436 residual visible. It does not accept T01."
+  ],
+  "read_first": [
+    "docs/security-review-commission-scope.md",
+    "docs/security-reviewer-intake-checklist.md",
+    "docs/P2P_SECURITY_MODEL.md",
+    "docs/P2P_RESILIENCE.md",
+    "docs/P2P_DEPENDENCY_REVIEW.md",
+    "docs/P2P_KEY_ROTATION_REVOCATION_RUNBOOK.md"
+  ],
+  "code": [
+    {
+      "path": "services/p2p-node/src/e2ee.rs",
+      "question": "Recipient X25519/HKDF/ChaCha20-Poly1305, key binding, low-order keys, and the lack of a ratchet."
+    },
+    {
+      "path": "services/p2p-node/src/delivery_receipt.rs",
+      "question": "Signed receipt acceptance, pending-attempt binding, and what a receipt does not attest."
+    },
+    {
+      "path": "services/p2p-node/src/revocation.rs",
+      "question": "Authority-signed revocation, sequence floors, and snapshot bounds."
+    },
+    {
+      "path": "services/p2p-node/src/peer_auth.rs",
+      "question": "Unset allowlist means open admission. Revocation overrides trust."
+    },
+    {
+      "path": "services/p2p-node/src/peer_key_store.rs",
+      "question": "Durable remote key bindings and epoch rollback rejection."
+    },
+    {
+      "path": "services/p2p-node/src/main.rs",
+      "question": "Noise/Yamux transport, GossipSub strict signatures, UPnP, DCUtR, AutoNAT, relay defaults, and replay journal."
+    },
+    {
+      "path": "services/p2p-node/src/bin/relay.rs",
+      "question": "Standalone relay stays down unless OSIRIS_RELAY_SERVER_ENABLED=true."
+    }
+  ],
+  "commands": [
+    "cargo test --locked --manifest-path services/p2p-node/Cargo.toml --all-targets",
+    "python3 scripts/check_release_gate_status.py",
+    "python3 scripts/check_p2p_known_vulnerable_locks.py services/p2p-node/Cargo.lock",
+    "python3 -m unittest scripts/test_check_external_crypto_review_intake.py"
+  ],
+  "does_not_prove": [
+    "Single-process and loopback tests are not independent-host evidence.",
+    "CI success is not an independent cryptographic review.",
+    "This pack does not appoint a reviewer and does not accept T06 or T20.",
+    "No setting in this pack enables live broker or exchange routing."
+  ]
+}

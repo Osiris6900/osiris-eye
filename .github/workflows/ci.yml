@@ -41,6 +41,8 @@ jobs:
         run: |
           python -m unittest discover -s scripts -p 'test_check_release*.py' -v
           python scripts/test_check_external_crypto_review_intake.py
+          python scripts/test_check_reviewer_scope_pack.py
+          python scripts/check_reviewer_scope_pack.py
       - name: Reject inconsistent retained receipt and paper evidence
         run: python scripts/test_verify_receipt_paper_artifact.py
       - name: Verify the single-runner receipt intent trace
