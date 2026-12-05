@@ -78,7 +78,9 @@ def test_nse_fill_and_mark_on_the_holiday_do_not_change_the_book(book):
     )
     assert opened["state"] == "accepted"
     before = snapshot()
-    with pytest.raises(ValueError, match="exchange_holiday"):
+    # 9 November's day order is already expired by the next cash session, so
+    # the holiday fill is refused before it can change the book.
+    with pytest.raises(ValueError, match="order_expired"):
         apply_paper_fill(
             client_order_id="resting", client_fill_id="holiday", quantity="1",
             price="100.05", observed_at="2026-11-10T04:30:00+00:00", now="2026-11-10T04:30:00+00:00",
