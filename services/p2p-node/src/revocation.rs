@@ -13,7 +13,8 @@ use std::{
 const SCHEMA: &str = "osiris.revocation.v1";
 // Keep both recovery and authenticated announcements bounded. The registry is
 // append-only in policy: reaching capacity rejects additions, never evicts bans.
-const MAX_REGISTRY_RECORDS: usize = 16_384;
+pub const MAX_REGISTRY_RECORDS: usize = 16_384;
+pub const MAX_SYNC_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REGISTRY_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_REASON_BYTES: usize = 128;
 
@@ -93,6 +94,7 @@ fn decode_hex<const N: usize>(value: &str) -> Result<[u8; N], Box<dyn Error>> {
     Ok(output)
 }
 
+#[cfg(test)]
 fn encode_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -131,6 +133,60 @@ pub enum RevocationSyncMessage {
     Snapshot(Vec<SignedRevocationRecord>),
     SnapshotPage { records: Vec<SignedRevocationRecord>, next_cursor: Option<String> },
     SnapshotPageV2 { request_id: String, requester_peer_id: String, responder_peer_id: String, records: Vec<SignedRevocationRecord>, next_cursor: Option<String> },
+}
+
+/// Decode one revocation gossip frame. Does not apply the record or consult
+/// the operator authority key. Snapshots larger than the registry cap are
+/// rejected whole so a single message cannot walk the apply path unbounded.
+pub fn decode_sync_message_bytes(bytes: &[u8]) -> Result<RevocationSyncMessage, &'static str> {
+    if bytes.is_empty() {
+        return Err("revocation_sync_empty");
+    }
+    if bytes.len() > MAX_SYNC_MESSAGE_BYTES {
+        return Err("revocation_sync_too_large");
+    }
+    let message: RevocationSyncMessage = serde_json::from_slice(bytes)
+        .map_err(|_| "revocation_sync_invalid_json")?;
+    if sync_record_count(&message) > MAX_REGISTRY_RECORDS {
+        return Err("revocation_sync_too_many_records");
+    }
+    Ok(message)
+}
+
+/// Structural decode plus a dummy-authority `verify` on each record.
+/// The dummy key is not an operator trust root. `verify` must return `Err`
+/// or `Ok` and must not panic on malformed hex. Ok from the dummy key is ignored.
+pub fn screen_sync_message_bytes(bytes: &[u8]) -> Result<(), &'static str> {
+    let message = decode_sync_message_bytes(bytes)?;
+    let dummy = "00".repeat(32);
+    for record in sync_records(&message) {
+        let _ = record.verify(&dummy);
+    }
+    Ok(())
+}
+
+fn sync_record_count(message: &RevocationSyncMessage) -> usize {
+    match message {
+        RevocationSyncMessage::Snapshot(records) => records.len(),
+        RevocationSyncMessage::SnapshotPage { records, .. } => records.len(),
+        RevocationSyncMessage::SnapshotPageV2 { records, .. } => records.len(),
+        RevocationSyncMessage::SyncRequest
+        | RevocationSyncMessage::SyncRequestPage { .. }
+        | RevocationSyncMessage::SyncRequestPageV2 { .. }
+        | RevocationSyncMessage::Record(_) => 0,
+    }
+}
+
+fn sync_records(message: &RevocationSyncMessage) -> Vec<&SignedRevocationRecord> {
+    match message {
+        RevocationSyncMessage::Record(record) => vec![record],
+        RevocationSyncMessage::Snapshot(records) => records.iter().collect(),
+        RevocationSyncMessage::SnapshotPage { records, .. } => records.iter().collect(),
+        RevocationSyncMessage::SnapshotPageV2 { records, .. } => records.iter().collect(),
+        RevocationSyncMessage::SyncRequest
+        | RevocationSyncMessage::SyncRequestPage { .. }
+        | RevocationSyncMessage::SyncRequestPageV2 { .. } => Vec::new(),
+    }
 }
 
 #[derive(Debug)]
