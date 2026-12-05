@@ -78,13 +78,19 @@ def search_instruments(
 
 @router.get("/market-data/instruments/provider-mappings/resolve")
 def resolve_mapping(provider: str, provider_symbol: str, as_of: str | None = None):
+    """Point-in-time provider symbol. A tie is refused. This is not a licence."""
     try:
-        result = _store().resolve(provider, provider_symbol, as_of=as_of)
-        if result is None:
-            raise HTTPException(404, "provider_mapping_not_found")
-        return {"provider": provider, "provider_symbol": provider_symbol, "instrument_id": result}
-    except (ValueError, TypeError, OverflowError) as exc:
-        raise HTTPException(422, str(exc)) from exc
+        result = _store().resolve_unique(provider, provider_symbol, as_of=as_of)
+    except ValueError as exc:
+        status = 409 if str(exc) == "ambiguous_provider_symbol" else 422
+        raise HTTPException(status, str(exc)) from exc
+    if result is None:
+        raise HTTPException(404, "provider_mapping_not_found")
+    return {
+        **result,
+        "vendor_rights_verified": False,
+        "live_trading_authorized": False,
+    }
 
 
 @router.post("/market-data/instruments/provider-mappings")

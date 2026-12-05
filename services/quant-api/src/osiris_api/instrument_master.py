@@ -465,6 +465,49 @@ class InstrumentMasterStore:
             """, (provider, provider_symbol, cutoff)).fetchone()
         return row["instrument_id"] if row else None
 
+    def resolve_unique(self, provider: str, provider_symbol: str,
+                       *, as_of: str | None = None) -> dict[str, Any] | None:
+        """Point-in-time mapping. Missing is None. A tied effective time fails closed.
+
+        ``resolve`` still returns one row when two instruments share a provider
+        symbol at the same effective time. Stream admission uses this method
+        and refuses that tie. A later effective mapping replaces an earlier one.
+        A mapping after ``as_of`` is invisible.
+        """
+        if not isinstance(provider, str) or not isinstance(provider_symbol, str):
+            raise ValueError("invalid_provider_mapping")
+        provider = provider.strip()
+        symbol = provider_symbol.strip()
+        if (
+            not provider or not symbol or len(provider) > 200 or len(symbol) > 200
+            or any(char in provider + symbol for char in "\r\n")
+        ):
+            raise ValueError("invalid_provider_mapping")
+        cutoff = _timestamp(as_of)
+        with self._connect() as db:
+            rows = db.execute("""
+                SELECT instrument_id, effective_at, source
+                FROM provider_instrument_mappings
+                WHERE provider=? AND provider_symbol=? AND effective_at<=?
+                ORDER BY effective_at DESC, id DESC
+            """, (provider, symbol, cutoff)).fetchall()
+        if not rows:
+            return None
+        latest = rows[0]["effective_at"]
+        chosen = [row for row in rows if row["effective_at"] == latest]
+        identities = {row["instrument_id"] for row in chosen}
+        if len(identities) != 1:
+            raise ValueError("ambiguous_provider_symbol")
+        row = chosen[0]
+        return {
+            "provider": provider,
+            "provider_symbol": symbol,
+            "instrument_id": row["instrument_id"],
+            "effective_at": row["effective_at"],
+            "source": row["source"],
+            "as_of": cutoff,
+        }
+
     def list_master(self) -> list[dict[str, Any]]:
         """Latest stored version of every instrument, including future and inactive ones."""
         with self._connect() as db:
