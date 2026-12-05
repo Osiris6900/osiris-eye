@@ -28,7 +28,19 @@ journal rows record `instrument_master_version`, the catalog content hash.
 
 `GET /market-data/instruments/catalog` is read-only. It returns that version,
 the stored corporate actions, and `live_trading_authorized: false`. Corporate
-actions are not applied to positions. Stored trading hours are not enforced.
+actions are stored and are not applied to positions by this catalog. Stored
+trading hours are a half-open local window on the paper path. Weekend closes
+for exchange sessions are enforced. Exchange holidays are not.
 `BTC`, `ETH`, `BTC-USD`, `ETH-USD`, and `TEST` use a 10^-1000 research grid so
 the existing arbitrary-precision paper ledger still balances. That grid is not
 an exchange tick.
+
+## Stream symbol resolution
+
+`InstrumentMasterStore.resolve_unique` is the point-in-time lookup used by
+stream admission. A provider symbol that maps to two instruments at the same
+effective time is `ambiguous_provider_symbol`. `GET
+/market-data/instruments/provider-mappings/resolve` returns that as HTTP 409.
+The older `resolve` helper still returns one row and is not the admission
+path. See `docs/STREAM_SYMBOL_NORMALIZATION.md`. A resolved symbol is not a
+vendor licence.
