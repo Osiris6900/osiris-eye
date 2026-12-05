@@ -52,6 +52,14 @@ sets `independent_host_verified`, `release_gate_accepted`, or
 `live_trading_authorized` to true is rejected. The written report remains
 `status: BLOCKED`.
 
+## BLOCKED authenticated time
+
+NTS and PTP are not implemented. `measure_reply` always sets
+`time_source_authenticated` to false, and a sample that claims true is
+rejected (`unverified_time_authentication_claim`). Unblock requires a reviewed
+NTS or PTP client, pinned trust anchors, and an operator-accepted source.
+This process cannot commission that review.
+
 ## BLOCKED (external/human)
 
 Independent-host drift evidence is not produced here. Unblock #378's
