@@ -9,8 +9,8 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import Any
 
-from .instrument_master import InstrumentMasterStore, assess_order, instrument_db_path
 from . import paper_execution as ledger
+from .instrument_master import InstrumentMasterStore, assess_order, instrument_db_path
 
 
 def paper_counterparty_exposure(as_of: object) -> dict[str, Any]:
@@ -67,7 +67,7 @@ def paper_counterparty_exposure(as_of: object) -> dict[str, Any]:
         if mark is None or not ledger._fresh(account, mark["observed_at"], as_of):
             report.update(state="incomplete", reason="mark_required", counterparties=[], gross_exposure=None)
             return report
-        venue = _venue(symbol)
+        venue = _venue(symbol, as_of)
         if venue is None:
             report.update(state="incomplete", reason="unresolved_counterparty", counterparties=[], gross_exposure=None)
             return report
@@ -94,13 +94,13 @@ def paper_counterparty_exposure(as_of: object) -> dict[str, Any]:
     return report
 
 
-def _venue(symbol: str) -> str | None:
-    decision = assess_order(symbol)
+def _venue(symbol: str, as_of: str) -> str | None:
+    decision = assess_order(symbol, as_of=as_of)
     if decision.get("reason") == "ambiguous_instrument" or not decision.get("instrument_id"):
         return None
     store = InstrumentMasterStore(instrument_db_path())
     store.ensure_seeded()
-    got = store.get(decision["instrument_id"])
+    got = store.get(decision["instrument_id"], as_of=as_of)
     if got is None:
         return None
     venue = got["instrument"].get("venue")
