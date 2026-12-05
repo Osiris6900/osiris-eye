@@ -60,6 +60,63 @@ class Observability:
         )
         return trace_id
 
+    def record_local_peer_observation(self, observation: dict) -> str:
+        """Store one trace for a validated local peer-metrics sum. No peer ids."""
+        required = (
+            "peer_count",
+            "connections",
+            "disconnects",
+            "published_messages",
+            "cryptographically_verified_receipts",
+            "unconfirmed_timeouts",
+        )
+        if (
+            not isinstance(observation, dict)
+            or observation.get("schema") != "osiris.peer-metrics-observation.v1"
+            or observation.get("scope") != "local-node-process"
+            or observation.get("latency_kind") != "verified_receipt_admission_ack"
+            or observation.get("evidence_class") != "single_process_loopback_probe"
+            or observation.get("independent_host_provenance_verified") is not False
+            or observation.get("live_trading_authorized") is not False
+            or any(type(observation.get(key)) is not int or not 0 <= observation[key] <= 2**64 - 1 for key in required)
+        ):
+            raise ValueError("invalid_peer_observation")
+        if (
+            observation["cryptographically_verified_receipts"] + observation["unconfirmed_timeouts"]
+            > observation["published_messages"]
+            or (observation["peer_count"] == 0 and any(observation[key] for key in required[1:]))
+        ):
+            raise ValueError("invalid_peer_observation")
+        trace_id, span_id, ended = (
+            secrets.token_hex(16),
+            secrets.token_hex(8),
+            int(self.clock() * 1e9),
+        )
+        attributes = [
+            {"key": key, "value": {"intValue": str(observation[key])}} for key in required
+        ]
+        attributes.append({
+            "key": "independent_host_provenance_verified",
+            "value": {"boolValue": False},
+        })
+        attributes.append({
+            "key": "evidence_class",
+            "value": {"stringValue": "single_process_loopback_probe"},
+        })
+        span = {
+            "traceId": trace_id,
+            "spanId": span_id,
+            "name": "p2p.local_peer_metrics",
+            "startTimeUnixNano": str(ended),
+            "endTimeUnixNano": str(ended),
+            "attributes": attributes,
+            "status": {"code": 1},
+        }
+        self.db.put(
+            "telemetry-outbox", trace_id, {"kind": "trace", "payload": span, "delivered": False}
+        )
+        return trace_id
+
     def alert(self, component: str, code: str, *, severity: str = "warning"):
         component, code = identifier(component), identifier(code)
         if severity not in {"warning", "critical"}:
@@ -89,7 +146,33 @@ class Observability:
                     f"osiris_request_duration_ms_sum{{{labels}}} {row['value']['duration_ms']}",
                 ]
             )
+        lines.extend(self._local_peer_lines())
         return "\n".join(lines) + "\n"
+
+    def _local_peer_lines(self) -> list[str]:
+        """Gauges from a stored local snapshot. Omitted when that snapshot is absent."""
+        stored = self.db.get("peer-telemetry", "latest")
+        report = stored["value"].get("report") if stored and isinstance(stored.get("value"), dict) else None
+        try:
+            from .peer_telemetry import observation_from_report
+
+            observation = observation_from_report(report)
+        except (ValueError, TypeError, AttributeError, KeyError):
+            return []
+        names = (
+            ("osiris_p2p_peer_count", "peer_count"),
+            ("osiris_p2p_connections", "connections"),
+            ("osiris_p2p_disconnects", "disconnects"),
+            ("osiris_p2p_published_messages", "published_messages"),
+            ("osiris_p2p_verified_receipts", "cryptographically_verified_receipts"),
+            ("osiris_p2p_unconfirmed_timeouts", "unconfirmed_timeouts"),
+        )
+        lines = [
+            "# TYPE osiris_p2p_peer_count gauge",
+            "# local-node-process snapshot; independent_host_provenance_verified=false",
+        ]
+        lines.extend(f"{name} {observation[key]}" for name, key in names)
+        return lines
 
     def flush(
         self,
