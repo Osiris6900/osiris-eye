@@ -37,6 +37,30 @@ function PaperAccount({ data }: { data: Dashboard }) {
     <p className="muted">Simulated ledger values. No broker account or real money is represented.</p>
   </Panel>;
 }
+function Portfolio({ data }: { data: Dashboard }) {
+  const portfolio = object(data.portfolio);
+  const symbols = rows(portfolio?.symbols);
+  const totals = [portfolio?.realized_pnl, portfolio?.fees, portfolio?.unrealized_pnl, portfolio?.price_movement];
+  const ready = portfolio?.state === 'ready' && portfolio.reconciled_to_account === true && portfolio.live_execution === false
+    && portfolio.strategy_attributed === false && portfolio.slippage_attributed === false && portfolio.source === 'paper_book'
+    && totals.every(value => amount(value) !== 'Unavailable')
+    && symbols.every(row => typeof row.symbol === 'string' && row.symbol.trim()
+      && [row.realized_pnl, row.fees, row.unrealized_pnl, row.price_movement].every(value => amount(value) !== 'Unavailable'));
+  return <Panel title="Paper portfolio attribution">
+    {data.research_access === 'denied' ? <p>Access denied for this role.</p> : !ready ?
+      <p role="status">Portfolio attribution unavailable. Symbol P&amp;L is withheld until the paper book reconciles. No zero is substituted.</p> : <>
+      <p>Source: paper book · as of {textValue(portfolio?.as_of)} · Strategy tags: not applied · Slippage: not attributed</p>
+      <Metrics values={[
+        ['Realized P&L', amount(portfolio?.realized_pnl)], ['Fees', amount(portfolio?.fees)],
+        ['Unrealized P&L', amount(portfolio?.unrealized_pnl)], ['Price movement', amount(portfolio?.price_movement)],
+      ]}/>
+      <div className="dashboard-table"><table><caption>Symbol price movement</caption><thead><tr><th>Symbol</th><th>Realized</th><th>Fees</th><th>Unrealized</th><th>Price movement</th></tr></thead>
+        <tbody>{symbols.map(row => <tr key={textValue(row.symbol)}><td>{textValue(row.symbol)}</td><td>{amount(row.realized_pnl)}</td><td>{amount(row.fees)}</td><td>{amount(row.unrealized_pnl)}</td><td>{amount(row.price_movement)}</td></tr>)}</tbody></table></div>
+      {symbols.length === 0 && <p>No symbol P&amp;L recorded on the reconciled paper book.</p>}
+    </>}
+    <p className="muted">Paper book only. This is not a broker portfolio, and it cannot place an order.</p>
+  </Panel>;
+}
 function Risk({ data }: { data: Dashboard }) {
   const verified = data.paper?.source_ledger === 'canonical_execution' && data.paper.initialized === true && object(data.paper.reconciliation)?.passed === true;
   return <Panel title="Risk & alerts">
@@ -235,6 +259,7 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
     {data && <>
       <div className="dashboard-grid">
         {['Dashboard', 'Paper Trading'].includes(page) && <PaperAccount data={data}/>}
+        {['Dashboard', 'Paper Trading'].includes(page) && <Portfolio data={data}/>}
         {['Dashboard', 'Risk Management'].includes(page) && <Risk data={data}/>}
         {['Dashboard', 'Global Markets', 'Live Markets'].includes(page) && <Feeds data={data}/>}
         {page === 'Dashboard' && <Network data={data}/>}

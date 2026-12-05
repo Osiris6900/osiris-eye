@@ -7,6 +7,7 @@ Issue #363. This is a single-host engineering check. It does not close the issue
 | Surface | Source | When the source is missing |
 | --- | --- | --- |
 | Paper cash, P&L, positions, fills | Authenticated `GET /control-plane/dashboard` canonical account | `Unavailable` or “Verified paper accounting unavailable.” A denied role sees “Access denied for this role.” |
+| Portfolio attribution | Same snapshot, from the reconciled paper book (`paper_book_attribution`) | “Portfolio attribution unavailable.” Totals stay null. Strategy tags and slippage are not invented. |
 | Risk flags and exposure | Same dashboard snapshot | Exposure stays `Unavailable` without a reconciled mark. |
 | Price chart | Authenticated `GET /control-plane/market/bars` | “No price history loaded.” A returned fixture is labelled with its source mode, including `SYNTHETIC`. |
 | Options and news | Authenticated `GET /control-plane/market/views/{options,news}` | “Options chain unavailable.” / “News and sentiment unavailable.” No sample quotes are substituted. |
@@ -22,6 +23,7 @@ Issue #363. This is a single-host engineering check. It does not close the issue
 
 - opens Dashboard, AI Signals, Paper Trading, Options Chain, News & Sentiment, and Live Trading before any token and rejects known demo figures and canonical balances;
 - connects a `viewer` token, expects research access to be denied, and checks that disconnect removes that denial;
+- shows reconciled paper-book symbol attribution, and withholds it after the disposable ledger is corrupted;
 - keeps “Activate live trading” disabled.
 
 The fixture, API, Vite server, and Chromium all run on one host. The chart, option, and news rows in that run are labelled synthetic offline fixtures. They are not vendor entitlement evidence.
