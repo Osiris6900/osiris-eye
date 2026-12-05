@@ -43,6 +43,10 @@ jobs:
           python scripts/test_check_external_crypto_review_intake.py
       - name: Reject inconsistent retained receipt and paper evidence
         run: python scripts/test_verify_receipt_paper_artifact.py
+      - name: Verify the single-runner receipt intent trace
+        run: |
+          python scripts/test_run_single_runner_receipt_intent.py
+          python scripts/test_bind_single_runner_receipt_manifest.py
       - name: Run Python tests
         run: pytest -q services/quant-api/tests tests/test_ultra_fast_feed.py
       - name: Run connected market-to-paper acceptance with offline candles

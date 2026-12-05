@@ -44,6 +44,28 @@ def require(value, reason):
         raise RuntimeError(reason)
 
 
+def require_intent_trace(payload, *, order_state):
+    """The paper result must carry the durable receipt/ledger/intent chain."""
+    trace = payload.get("intent_trace") if isinstance(payload, dict) else None
+    receipt = payload.get("receipt") if isinstance(payload, dict) else None
+    require(
+        isinstance(trace, dict)
+        and trace.get("schema") == "osiris.receipt-intent-trace.v1"
+        and trace.get("live_execution") is False
+        and trace.get("broker_order_submitted") is False
+        and trace.get("order_state") == order_state
+        and isinstance(trace.get("ledger_correlation_id"), str)
+        and len(trace["ledger_correlation_id"]) == 64
+        and isinstance(trace.get("paper_intent_id"), str)
+        and len(trace["paper_intent_id"]) == 64
+        and trace.get("paper_order_trace_id") == payload.get("trace_id")
+        and isinstance(receipt, dict)
+        and trace.get("event_id") == receipt.get("event_id")
+        and trace.get("envelope_sha256") == receipt.get("envelope_sha256"),
+        "receipt_intent_trace_mismatch",
+    )
+
+
 def child(path: Path, *, crash: bool):
     data = json.loads(path.read_text())
     ledger = RecipientReceiptLedger(data["ledger"])
@@ -375,6 +397,7 @@ def run() -> dict:
                     and recovered["account"]["unrealized_pnl"] == "-1",
                     "recovered_account_mismatch",
                 )
+                require_intent_trace(recovered, order_state="filled")
                 require(
                     execution.snapshot()["fill_count"] == 1, "recovery_duplicated_fill"
                 )
@@ -394,6 +417,11 @@ def run() -> dict:
                     and sold["account"]["realized_pnl"] == "18",
                     "round_trip_accounting_mismatch",
                 )
+                require_intent_trace(sold, order_state="filled")
+                require(
+                    sold["intent_trace"]["event_id"] != recovered["intent_trace"]["event_id"],
+                    "round_trip_reused_receipt_event",
+                )
                 require(
                     sold["reconciliation"]["passed"], "round_trip_does_not_reconcile"
                 )
@@ -404,6 +432,10 @@ def run() -> dict:
                 require(
                     replay["replayed"] and execution.snapshot()["fill_count"] == 2,
                     "replay_duplicated_fill",
+                )
+                require(
+                    replay["intent_trace"] == sold["intent_trace"],
+                    "replay_rewrote_intent_trace",
                 )
                 try:
                     execute_receipted_observation(
@@ -427,6 +459,15 @@ def run() -> dict:
                     blocked["order"]["status"] == "not_submitted"
                     and blocked["current_risk"]["reason"] == "kill_switch_active",
                     "kill_switch_bypassed",
+                )
+                require_intent_trace(blocked, order_state="not_submitted")
+                require(
+                    blocked["intent_trace"]["intent_status"] == "BLOCKED_BY_RISK"
+                    and blocked["intent_trace"]["event_id"] == sold["intent_trace"]["event_id"]
+                    and blocked["intent_trace"]["paper_intent_id"]
+                    != sold["intent_trace"]["paper_intent_id"]
+                    and execution.snapshot()["fill_count"] == 2,
+                    "blocked_intent_changed_the_fill",
                 )
                 try:
                     execute_receipted_observation(
