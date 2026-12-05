@@ -16,6 +16,14 @@ A crash rolls the renewal back with the order.
 - When the variable is unset, every process uses `shared-file`. A restart of
   the same file can still write. Two hosts that both leave the variable unset
   are not distinguished.
+- `OSIRIS_PAPER_WRITER_INCARNATION` uses the same token shape. While the lease
+  is live, the same owner with a different incarnation is
+  `split_brain_rejected` and changes nothing. After 30 seconds that
+  incarnation takes the next epoch and the previous incarnation cannot
+  commit. An empty or unset incarnation matches only an empty incarnation, so
+  a restart that does not set one can still write. The snapshot reports
+  `incarnation_fenced` and a fingerprint, not the incarnation. The HTTP body
+  cannot name either value.
 - A different owner is `split_brain_rejected` until 30 seconds after the last
   committed mutation. The next owner then gets the next epoch. The previous
   owner cannot commit.
@@ -25,6 +33,9 @@ A crash rolls the renewal back with the order.
   fingerprint, not the token.
 - Reads do not take the lease.
 
-This is one lease on one file. It is not Raft, a quorum, or detection of a
-copied database that reuses the same token. `LIVE_EXECUTION_ENABLED` stays
-false.
+This is one lease on one file. It is not Raft or a quorum. A copied database
+that reuses the same token and incarnation is not detected: each copy has its
+own lease row. `LIVE_EXECUTION_ENABLED` stays false. Independent-host
+partition evidence is still required before #375 can be accepted. The
+single-host exercise and the unblock list are in
+`docs/PAPER_HA_FAILOVER_RUNBOOK.md`.
