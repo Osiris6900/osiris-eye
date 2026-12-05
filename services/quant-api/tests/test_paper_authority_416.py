@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from osiris_api.main import app
 from osiris_api.paper_authority import SHARED_OWNER, paper_writer
+from osiris_api.paper_corporate_actions import apply_paper_corporate_actions
 from osiris_api.paper_execution import (
     LIVE_EXECUTION_ENABLED,
     apply_paper_fill,
@@ -159,6 +160,14 @@ def test_shared_file_owner_matches_an_unset_token(book):
     CLOCK[0] += 31
     with paper_writer(SHARED_OWNER, clock=lambda: CLOCK[0]):
         assert _order("shared-later")["status"] == "filled"
+
+
+def test_corporate_action_write_uses_the_same_fence(book):
+    before = snapshot()
+    with paper_writer("beta", clock=lambda: CLOCK[0]):
+        with pytest.raises(ValueError, match="split_brain_rejected"):
+            apply_paper_corporate_actions(NOW)
+    assert snapshot() == before
 
 
 def test_pipeline_record_uses_the_same_fence(book):

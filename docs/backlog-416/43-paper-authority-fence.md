@@ -4,7 +4,8 @@ The canonical paper ledger is one SQLite file. SQLite already serializes
 transactions on that file. What it does not do is reject a second writer that
 should have stopped after failover. Control-plane leases fence control-plane
 documents only. Paper orders, fills, cancels, marks, kill-switch changes,
-pipeline decisions and pipeline-run records did not consult a lease.
+pipeline decisions, pipeline-run records and corporate-action applications
+consult one lease.
 
 ## Behavior
 

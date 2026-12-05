@@ -46,6 +46,10 @@ def apply_paper_corporate_actions(as_of: object, *, simulate_crash: bool = False
         conn = ledger._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            # Same transaction as the cash, position and journal writes. A
+            # foreign writer or a different incarnation fails closed here, and
+            # a crash rolls the renewal back with the application.
+            ledger.hold_paper_authority(conn)
             ledger._assert_ready(conn)
             done = {
                 row["content_hash"]
