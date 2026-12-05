@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from osiris_api.instrument_master import InstrumentMasterStore, instrument_db_path
 from osiris_api.main import app
 from osiris_api.paper_corporate_actions import apply_paper_corporate_actions
 from osiris_api.paper_execution import (
@@ -64,18 +65,34 @@ def test_later_purchase_is_not_split(book):
 
 
 def test_split_doubles_shares_and_conserves_cost(book):
-    bought = _buy("RELIANCE", "2024-05-01T04:30:00+00:00", price="100.05", quantity="2")
+    # The seeded 2024 split is before NSE calendar coverage, so this split is
+    # stored inside the 2026 window. 4 May 2026 is an open NSE session.
+    store = InstrumentMasterStore(instrument_db_path())
+    store.ensure_seeded()
+    store.put_corporate_action({
+        "instrument_id": "equity:NSE:RELIANCE",
+        "action_type": "split",
+        "effective_at": "2026-06-01T00:00:00Z",
+        "ratio": "2",
+    })
+    bought = _buy("RELIANCE", "2026-05-04T04:30:00+00:00", price="100.05", quantity="2")
     assert bought["status"] == "filled"
     cash = snapshot()["cash"]
-    result = apply_paper_corporate_actions("2024-06-02T00:00:00+00:00")
-    applied = [row for row in result["applied"] if row["action_type"] == "split"]
+    result = apply_paper_corporate_actions("2026-06-02T00:00:00+00:00")
+    applied = [
+        row for row in result["applied"]
+        if row["action_type"] == "split" and row["effective_at"].startswith("2026-06-01")
+    ]
     assert len(applied) == 1
     position = snapshot()["positions"]
     assert position == [{"symbol": "RELIANCE", "quantity": "4", "average_cost": "50.025"}]
     assert snapshot()["cash"] == cash
-    assert snapshot()["corporate_actions"][0]["action_type"] == "split"
+    recorded = [
+        row for row in snapshot()["corporate_actions"] if row["action_type"] == "split"
+    ]
+    assert len(recorded) == 1
     assert reconcile()["passed"] is True
-    again = apply_paper_corporate_actions("2024-06-02T00:00:00+00:00")
+    again = apply_paper_corporate_actions("2026-06-02T00:00:00+00:00")
     assert again["applied"] == []
     assert applied[0]["content_hash"] in again["unchanged"]
     assert snapshot()["positions"] == position
@@ -112,12 +129,21 @@ def test_open_order_and_mark_block_the_action(book):
 
 
 def test_crash_does_not_keep_a_partial_split(book):
-    _buy("RELIANCE", "2024-05-01T04:30:00+00:00", price="100.05", quantity="2")
+    store = InstrumentMasterStore(instrument_db_path())
+    store.ensure_seeded()
+    store.put_corporate_action({
+        "instrument_id": "equity:NSE:RELIANCE",
+        "action_type": "split",
+        "effective_at": "2026-06-01T00:00:00Z",
+        "ratio": "2",
+    })
+    bought = _buy("RELIANCE", "2026-05-04T04:30:00+00:00", price="100.05", quantity="2")
+    assert bought["status"] == "filled"
     before = snapshot()
     with pytest.raises(RuntimeError, match="simulated_crash"):
-        apply_paper_corporate_actions("2024-06-02T00:00:00+00:00", simulate_crash=True)
+        apply_paper_corporate_actions("2026-06-02T00:00:00+00:00", simulate_crash=True)
     assert snapshot() == before
-    apply_paper_corporate_actions("2024-06-02T00:00:00+00:00")
+    apply_paper_corporate_actions("2026-06-02T00:00:00+00:00")
     assert snapshot()["positions"][0]["quantity"] == "4"
     assert reconcile()["passed"] is True
 
