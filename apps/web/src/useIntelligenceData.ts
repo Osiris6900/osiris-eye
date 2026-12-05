@@ -7,6 +7,7 @@ export interface IntelligenceOverview {
   sentiment: {
     status?: string;
     source?: string;
+    timestamp?: string;
     buffered_signals: number;
     weighted_sentiment: number | null;
     forecast_verified: boolean;

@@ -2,40 +2,54 @@ import { render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { IntelligencePanel } from '../IntelligencePanel';
 
-const response = (data: unknown, status = 200) => ({ ok: status === 200, status, json: async () => data });
-
-it('does not render an empty sentiment buffer as a zero score', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({
-    mode: 'research_only', execution_enabled: false,
+function overview(sentiment: Record<string, unknown>) {
+  return {
+    mode: 'research_only',
+    execution_enabled: false,
     satellite: { telemetry_connected: false, arbitrage_verified: false },
-    sentiment: { status: 'unavailable', market_feed: false, buffered_signals: 0, weighted_sentiment: null, forecast_verified: false },
-  })));
-  render(<IntelligencePanel/>);
-  const panel = await screen.findByRole('region', { name: 'Research intelligence' });
-  expect(panel).toHaveTextContent('Weighted sentiment: Unavailable');
-  expect(panel).not.toHaveTextContent('0.000');
-  expect(panel).toHaveTextContent('Forecast verification: Unavailable');
-  expect(panel).toHaveTextContent('Latency arbitrage: Unavailable');
+    sentiment,
+  };
+}
+const ok = (data: unknown) => ({ ok: true, status: 200, json: async () => data });
+
+it('does not present an empty sentiment buffer as a reading', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok(overview({
+    buffered_signals: 0, weighted_sentiment: 0, forecast_verified: false,
+    source: 'user_submitted_signals', timestamp: new Date().toISOString(),
+  }))));
+  render(<IntelligencePanel />);
+  expect(await screen.findByText(/Research sentiment unavailable/)).toBeInTheDocument();
+  expect(screen.queryByText(/0\.000/)).not.toBeInTheDocument();
 });
 
-it('labels a submitted in-process score as not a market feed', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({
-    mode: 'research_only', execution_enabled: false,
-    satellite: { telemetry_connected: false, arbitrage_verified: false },
-    sentiment: { status: 'submitted_only', market_feed: false, source: 'user_submitted_signals', buffered_signals: 2, weighted_sentiment: -0.5, forecast_verified: false },
-  })));
-  render(<IntelligencePanel/>);
-  expect(await screen.findByText(/-0.5000 \(in-process submissions, not a market feed\)/)).toBeInTheDocument();
+it('does not render a null score from an unavailable buffer', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok(overview({
+    status: 'unavailable', market_feed: false, buffered_signals: 0, weighted_sentiment: null,
+    forecast_verified: false, source: 'user_submitted_signals', timestamp: new Date().toISOString(),
+  }))));
+  render(<IntelligencePanel />);
+  expect(await screen.findByText(/Research sentiment unavailable/)).toBeInTheDocument();
+  expect(screen.queryByText(/0\.000/)).not.toBeInTheDocument();
 });
 
-it('withholds a numeric score that is not marked submitted-only', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({
-    mode: 'research_only', execution_enabled: false,
-    satellite: { telemetry_connected: false, arbitrage_verified: false },
-    sentiment: { buffered_signals: 2, weighted_sentiment: 0, forecast_verified: false },
-  })));
-  render(<IntelligencePanel/>);
-  const panel = await screen.findByRole('region', { name: 'Research intelligence' });
-  expect(panel).toHaveTextContent('Weighted sentiment: Unavailable');
-  expect(panel).not.toHaveTextContent('0.0000');
+it('labels a submitted research sentiment and keeps execution disabled', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok(overview({
+    status: 'submitted_only', market_feed: false, buffered_signals: 2, weighted_sentiment: 0.25,
+    forecast_verified: false, source: 'user_submitted_signals', timestamp: '2026-11-28T15:00:00+00:00',
+  }))));
+  render(<IntelligencePanel />);
+  expect(await screen.findByText(/user_submitted_signals/)).toBeInTheDocument();
+  expect(screen.getByText(/in-process submissions, not a market feed/)).toBeInTheDocument();
+  expect(screen.getByText(/Weighted sentiment: 0\.250/)).toBeInTheDocument();
+  expect(screen.getByText(/Forecast verified: no/)).toBeInTheDocument();
+  expect(screen.getByText(/Trading execution: disabled/)).toBeInTheDocument();
+});
+
+it('withholds a numeric score that is not a submitted research signal', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok(overview({
+    buffered_signals: 2, weighted_sentiment: 0, forecast_verified: false,
+  }))));
+  render(<IntelligencePanel />);
+  expect(await screen.findByText(/Research sentiment unavailable/)).toBeInTheDocument();
+  expect(screen.queryByText(/0\.000/)).not.toBeInTheDocument();
 });

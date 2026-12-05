@@ -75,16 +75,16 @@ prototype. This inventory does not accept the dashboard release gate.
 | AI signal decision | Recorded paper-pipeline fields from the same snapshot | "No recorded research signal available." |
 | AI signal provenance | Allowlisted observation time, source, mode, candle close and paper-fill assumption | "Signal observation provenance unavailable." Embedded bars and model scores are not rendered. |
 | AI model score | Not calculated | "Validated AI score unavailable." |
-| In-process sentiment | Only a `submitted_only` weighted score with an explicit non-market label | `weighted_sentiment` is null. The panel prints Unavailable, not 0. |
+| In-process sentiment | A submitted score labelled with its source and “not a market feed” | `weighted_sentiment` is null. The panel says “Research sentiment unavailable.” |
 | Live crypto tape | Fresh Binance spot ticks, or an em dash | "Waiting for fresh tick." |
 | Live trading | Draft preferences only (#407) | No order controls. |
 
 Symbol-level paper attribution exists at `GET /paper/execution/attribution` and
-is not yet drawn on the portfolio panel. Authenticated denial (invalid token
-and viewer role) is covered by component tests and the control-plane suite.
-A browser pass that signs in as a viewer and proves the same navigation
-withholding is still an engineering follow-up in this track. Independent UI
-acceptance, vendor licensing and a production source remain external.
+is not yet drawn on the portfolio panel. The platform browser script also
+opens the research pages before a token, connects a viewer, and checks that
+disconnect clears the denial. That run is one host with a synthetic fixture.
+Independent UI acceptance, vendor licensing and a production source remain
+external. See `docs/I4_DASHBOARD_BACKEND.md`.
 
 ## Reproducible checks
 
