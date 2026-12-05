@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Keep the T01 paste residual visible and unaccepted.
+
+paste 1.0.15 (RUSTSEC-2024-0436) has no fixed crates.io release. This check
+fails if the lock and the retained advisory report disagree about that crate,
+or if T01 is marked implemented while paste is still locked. It never accepts
+T01, a SBOM, or provenance. A passing run is not a reviewed paste disposition.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ADVISORY = ROOT / "docs" / "P2P_DEPENDENCY_ADVISORIES.json"
+GATE = ROOT / "docs" / "release-gate-status.json"
+LOCKS = (
+    ROOT / "services" / "p2p-node" / "Cargo.lock",
+    ROOT / "crates" / "native-feed" / "Cargo.lock",
+    ROOT / "crates" / "risk-kernel" / "Cargo.lock",
+)
+PASTE_ADVISORY = "RUSTSEC-2024-0436"
+
+
+def paste_in_lock(text: str) -> set[str]:
+    packages = tomllib.loads(text).get("package")
+    if not isinstance(packages, list):
+        raise ValueError("Cargo lock missing package list")
+    versions = set()
+    for package in packages:
+        if not isinstance(package, dict):
+            raise ValueError("Cargo lock package entry is not a table")
+        if package.get("name") != "paste":
+            continue
+        version = package.get("version")
+        if not isinstance(version, str) or not version:
+            raise ValueError("paste entry is missing a version")
+        versions.add(version)
+    return versions
+
+
+def paste_in_report(report: dict) -> set[str]:
+    findings = report.get("findings")
+    if not isinstance(findings, list):
+        raise ValueError("advisory report is missing findings")
+    versions = set()
+    for finding in findings:
+        if not isinstance(finding, dict) or finding.get("name") != "paste":
+            continue
+        if finding.get("classification") != "maintenance-only":
+            raise ValueError("paste finding must stay classified maintenance-only")
+        ids = finding.get("ids")
+        if not isinstance(ids, list) or PASTE_ADVISORY not in ids:
+            raise ValueError(f"paste finding must cite {PASTE_ADVISORY}")
+        version = finding.get("version")
+        if not isinstance(version, str) or not version:
+            raise ValueError("paste finding is missing a version")
+        versions.add(version)
+    return versions
+
+
+def t01_item(gate: dict) -> dict:
+    items = gate.get("items")
+    if not isinstance(items, list):
+        raise ValueError("release gate inventory is missing items")
+    matches = [item for item in items if isinstance(item, dict) and item.get("id") == "T01"]
+    if len(matches) != 1:
+        raise ValueError("release gate inventory must contain exactly one T01 item")
+    return matches[0]
+
+
+def evaluate(locked: set[str], reported: set[str], gate: dict) -> dict:
+    if gate.get("live_trading_authorized") is not False:
+        raise ValueError("live_trading_authorized must stay false")
+    item = t01_item(gate)
+    implemented = item.get("status") == "Implemented with evidence" or item.get("acceptance_satisfied") is True
+    if locked != reported:
+        raise ValueError(
+            f"paste versions disagree: lock={sorted(locked)} report={sorted(reported)}"
+        )
+    if locked and implemented:
+        raise ValueError(
+            "T01 cannot be implemented while paste remains in a locked dependency"
+        )
+    return {
+        "schema": "osiris.t01-residual.v1",
+        "t01_accepted": False,
+        "live_trading_authorized": False,
+        "paste_versions": sorted(locked),
+        "advisory_id": PASTE_ADVISORY if locked else None,
+        "t01_status": item.get("status"),
+        "blocks_t01_implemented": bool(locked),
+        "independent_audit": False,
+        "boundary": "residual_visibility_only",
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--advisory", type=Path, default=ADVISORY)
+    parser.add_argument("--gate", type=Path, default=GATE)
+    args = parser.parse_args()
+    try:
+        locked: set[str] = set()
+        for path in LOCKS:
+            locked.update(paste_in_lock(path.read_text()))
+        report = json.loads(args.advisory.read_text())
+        gate = json.loads(args.gate.read_text())
+        result = evaluate(locked, paste_in_report(report), gate)
+    except (OSError, ValueError, json.JSONDecodeError, tomllib.TOMLDecodeError) as exc:
+        print(f"BLOCK: {exc}")
+        return 1
+    json.dump(result, sys.stdout, indent=2)
+    sys.stdout.write("\n")
+    if result["t01_accepted"] or result["live_trading_authorized"] or result["independent_audit"]:
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
