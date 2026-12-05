@@ -104,6 +104,58 @@ def status(request: Request):
     }
 
 
+def portfolio_attribution(as_of: str) -> dict:
+    """Symbol P&L from the existing paper book. Missing books stay unavailable.
+
+    This does not create a ledger, tag a strategy, or estimate slippage.
+    """
+    from ..paper_attribution import paper_book_attribution
+
+    blank = {
+        "state": "unavailable", "reason": "not_configured", "symbols": [],
+        "realized_pnl": None, "fees": None, "unrealized_pnl": None, "price_movement": None,
+        "strategy_attributed": False, "slippage_attributed": False,
+        "reconciled_to_account": False, "live_execution": False,
+        "source": "paper_book", "as_of": as_of,
+    }
+    path = os.getenv("OSIRIS_PAPER_EXECUTION_DB", "").strip()
+    if not path or path == ":memory:" or not os.path.isfile(path):
+        return blank
+    try:
+        report = paper_book_attribution(as_of)
+    except (ValueError, ArithmeticError, sqlite3.Error, OSError, TypeError):
+        blank["reason"] = "attribution_unavailable"
+        return blank
+    if not isinstance(report, dict) or report.get("live_execution") is not False:
+        blank["reason"] = "attribution_unavailable"
+        return blank
+    state = report.get("state")
+    if state not in {"ready", "incomplete", "unavailable"}:
+        blank["reason"] = "attribution_unavailable"
+        return blank
+    view = dict(blank)
+    view["state"] = state
+    view["reason"] = report.get("reason")
+    view["strategy_attributed"] = report.get("strategy_attributed") is True
+    view["slippage_attributed"] = report.get("slippage_attributed") is True
+    view["reconciled_to_account"] = report.get("reconciled_to_account") is True
+    if state != "ready" or not view["reconciled_to_account"]:
+        view["reconciled_to_account"] = False
+        return view
+    symbols = []
+    for row in report.get("symbols") or []:
+        if not isinstance(row, dict):
+            blank["reason"] = "attribution_unavailable"
+            return blank
+        symbols.append({key: row.get(key) for key in (
+            "symbol", "realized_pnl", "fees", "unrealized_pnl", "price_movement",
+        )})
+    view["symbols"] = symbols
+    for key in ("realized_pnl", "fees", "unrealized_pnl", "price_movement"):
+        view[key] = report.get(key)
+    return view
+
+
 def dashboard_response(payload: dict, request: Request, response: Response) -> dict:
     from ..admin_centre import scan_payload
 
@@ -138,6 +190,7 @@ def dashboard(request: Request, response: Response):
         "role": actor["role"], "network": network, "feeds": feeds,
         "peer_metrics": peer_metrics["value"] if peer_metrics else None,
         "paper": paper, "risk": risk,
+        "portfolio": portfolio_attribution(network["generated_at"]) if research_allowed else None,
         "pipeline": get_paper_pipeline_status() if research_allowed else None,
         "research_access": "allowed" if research_allowed else "denied",
         "providers": [{key: item[key] for key in (

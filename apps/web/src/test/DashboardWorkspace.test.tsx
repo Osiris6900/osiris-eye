@@ -172,7 +172,7 @@ it('renders viewer health while withholding all research views and market reques
   const data = { ...snapshot(), role: 'viewer', research_access: 'denied', paper: null, risk: null, pipeline: null };
   fetcher.mockResolvedValue(response(data)); render(<Connected/>);
   await screen.findByRole('region', { name: 'Network telemetry' });
-  expect(screen.getAllByText('Access denied for this role.')).toHaveLength(3);
+  expect(screen.getAllByText('Access denied for this role.')).toHaveLength(4);
   expect(screen.queryByRole('button', { name: 'Load price history' })).not.toBeInTheDocument();
 });
 
@@ -250,6 +250,30 @@ it('shows an unavailable signal state instead of a zero score when provenance is
   expect(within(panel).getByText(/Validated AI score unavailable/)).toBeInTheDocument();
   expect(within(panel).queryByText('0.000')).not.toBeInTheDocument();
   expect(within(panel).queryByText(/^0$/)).not.toBeInTheDocument();
+});
+
+it('renders reconciled symbol attribution and withholds an unreconciled book', async () => {
+  const portfolio = {
+    state: 'ready', reconciled_to_account: true, live_execution: false, strategy_attributed: false,
+    slippage_attributed: false, source: 'paper_book', as_of: new Date().toISOString(),
+    realized_pnl: '0', fees: '2', unrealized_pnl: '18', price_movement: '20',
+    strategy_pnl: '999999',
+    symbols: [{ symbol: 'BTC-USD', realized_pnl: '0', fees: '2', unrealized_pnl: '18', price_movement: '20', strategy_pnl: '999999' }],
+  };
+  fetcher.mockResolvedValue(response({ ...snapshot(), portfolio }));
+  const view = render(<Connected page="Paper Trading"/>);
+  const panel = await screen.findByRole('region', { name: 'Paper portfolio attribution' });
+  expect(within(panel).getByText('BTC-USD')).toBeInTheDocument();
+  expect(within(panel).getAllByText('20')).toHaveLength(2);
+  expect(within(panel).getByText(/Strategy tags: not applied/)).toBeInTheDocument();
+  expect(within(panel).queryByText('999999')).not.toBeInTheDocument();
+  view.unmount();
+  fetcher.mockResolvedValue(response({ ...snapshot(), portfolio: { ...portfolio, state: 'incomplete', reconciled_to_account: false, price_movement: '999999', symbols: portfolio.symbols } }));
+  render(<Connected page="Paper Trading"/>);
+  const withheld = await screen.findByRole('region', { name: 'Paper portfolio attribution' });
+  expect(within(withheld).getByText(/Portfolio attribution unavailable/)).toBeInTheDocument();
+  expect(within(withheld).queryByText('999999')).not.toBeInTheDocument();
+  expect(within(withheld).queryByText('BTC-USD')).not.toBeInTheDocument();
 });
 
 it('rejects signal provenance that is live, future, mis-ordered, or non-decimal', () => {

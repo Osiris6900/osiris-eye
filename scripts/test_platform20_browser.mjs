@@ -87,6 +87,8 @@ try {
   await click('Connect dashboard');
   await wait(`document.querySelector('[aria-label="Canonical paper account"]')?.textContent.includes('1018')`, 'canonical dashboard valuation');
   if (!await evaluate(`document.querySelector('[aria-label="Canonical paper account"]').textContent.includes('798')`)) throw new Error('Dashboard cash differs from canonical account');
+  await wait(`document.querySelector('[aria-label="Paper portfolio attribution"]')?.textContent.includes('BTC-USD') && document.querySelector('[aria-label="Paper portfolio attribution"]').textContent.includes('Strategy tags: not applied')`, 'reconciled paper portfolio attribution');
+  checks.push('reconciled paper-book symbol attribution with strategy tags not applied');
   await evaluate(`(() => { const select=document.querySelector('.market-query select'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,'browser-fixture'); select.dispatchEvent(new Event('change',{bubbles:true})); })()`);
   await click('Load price history');
   await wait(`!!document.querySelector('[aria-label="BTC-USD recorded closing prices"]')`, 'real gateway chart');
@@ -119,7 +121,9 @@ try {
   await click('Refresh dashboard');
   await wait(`document.querySelector('[aria-label="Canonical paper account"]')?.textContent.includes('Verified paper accounting unavailable')`, 'withheld corrupted dashboard account');
   if (await evaluate(`document.querySelector('[aria-label="Canonical paper account"]').textContent.includes('798') || document.body.textContent.includes('999999')`)) throw new Error('Stale or corrupted balance displayed');
-  checks.push('refresh withholds stale/corrupted canonical accounting');
+  await wait(`document.querySelector('[aria-label="Paper portfolio attribution"]')?.textContent.includes('Portfolio attribution unavailable')`, 'withheld corrupted portfolio attribution');
+  if (await evaluate(`document.querySelector('[aria-label="Paper portfolio attribution"]').textContent.includes('BTC-USD')`)) throw new Error('Corrupted portfolio still showed a symbol row');
+  checks.push('refresh withholds stale/corrupted canonical accounting and portfolio attribution');
   await click('Settings'); await wait(`!!document.getElementById('security-token')`, 'MFA settings');
   await input('security-token', 'Bearer ' + fixture.tokens.analyst);
   await click('Enroll authenticator'); await wait(`!!document.querySelector('[aria-label="Authenticator setup key"]')`, 'MFA enrollment');

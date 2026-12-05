@@ -72,6 +72,7 @@ prototype. This inventory does not accept the dashboard release gate.
 | Options chain | `GET /control-plane/market/views/options` records, source mode and rights reference | "Options chain unavailable." |
 | News | `GET /control-plane/market/views/news` records, source mode and rights reference | "News and sentiment unavailable." |
 | Portfolio cash and positions | Canonical paper account on the authenticated dashboard snapshot | "Verified paper accounting unavailable." Unmarked P&L is withheld. |
+| Portfolio attribution | Reconciled paper-book symbol rows on that snapshot | "Portfolio attribution unavailable." No zero is substituted. Strategy tags are not applied. |
 | AI signal decision | Recorded paper-pipeline fields from the same snapshot | "No recorded research signal available." |
 | AI signal provenance | Allowlisted observation time, source, mode, candle close and paper-fill assumption | "Signal observation provenance unavailable." Embedded bars and model scores are not rendered. |
 | AI model score | Not calculated | "Validated AI score unavailable." |
@@ -79,8 +80,10 @@ prototype. This inventory does not accept the dashboard release gate.
 | Live crypto tape | Fresh Binance spot ticks, or an em dash | "Waiting for fresh tick." |
 | Live trading | Draft preferences only (#407) | No order controls. |
 
-Symbol-level paper attribution exists at `GET /paper/execution/attribution` and
-is not yet drawn on the portfolio panel. The platform browser script also
+Symbol-level paper attribution is included on the authenticated dashboard
+snapshot and drawn only when that report is reconciled. The same report
+remains available at `GET /paper/execution/attribution`. The platform browser
+script also
 opens the research pages before a token, connects a viewer, and checks that
 disconnect clears the denial. That run is one host with a synthetic fixture.
 Independent UI acceptance, vendor licensing and a production source remain

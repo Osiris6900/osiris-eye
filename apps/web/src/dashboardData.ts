@@ -7,6 +7,7 @@ export type Dashboard = {
   schema: 'osiris.dashboard.v1'; generated_at: string; role: string;
   live_trading_authorized: false; research_access: 'allowed' | 'denied';
   network: Row; feeds: Row; paper: Row | null; risk: Row | null; pipeline: Row | null;
+  portfolio?: Row | null;
   peer_metrics?: Row | null;
   providers: Provider[];
   connection_options?: { version: number; preferences: ConnectionPreferences };

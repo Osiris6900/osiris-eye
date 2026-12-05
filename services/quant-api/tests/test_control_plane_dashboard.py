@@ -55,7 +55,7 @@ def test_viewer_gets_health_but_never_reads_research_or_account(api, monkeypatch
     assert response.status_code == 200, response.text
     data = response.json()
     assert data["research_access"] == "denied"
-    assert data["paper"] is data["pipeline"] is data["risk"] is None
+    assert data["paper"] is data["pipeline"] is data["risk"] is data["portfolio"] is None
     assert data["live_trading_authorized"] is False
     assert response.headers["cache-control"] == "no-store"
     assert not admin_centre.scan_payload(data, ["fixture-viewer-token"])
@@ -69,6 +69,10 @@ def test_missing_account_is_not_created_or_replaced_with_demo_values(api, tmp_pa
     assert data["paper"]["cash"] is None
     assert data["paper"]["initialized"] is False
     assert data["pipeline"]["proposal"] == "none"
+    assert data["portfolio"]["state"] == "unavailable"
+    assert data["portfolio"]["price_movement"] is None
+    assert data["portfolio"]["symbols"] == []
+    assert data["portfolio"]["live_execution"] is False
     assert not (tmp_path / "paper.sqlite3").exists()
     assert not (tmp_path / "legacy.sqlite3").exists()
 
@@ -83,11 +87,27 @@ def test_canonical_values_match_and_corrupt_refresh_withholds_finances(api, tmp_
     assert data["paper"]["cash"] == "798"
     assert data["paper"]["pnl"] == {"realized": "0", "unrealized": "18", "equity": "1018"}
     assert data["paper"]["reconciliation"]["passed"] is True
+    assert data["portfolio"]["state"] == "ready"
+    assert data["portfolio"]["reconciled_to_account"] is True
+    assert data["portfolio"]["strategy_attributed"] is False
+    assert data["portfolio"]["slippage_attributed"] is False
+    assert data["portfolio"]["live_execution"] is False
+    assert data["portfolio"]["source"] == "paper_book"
+    assert data["portfolio"]["realized_pnl"] == data["paper"]["pnl"]["realized"]
+    assert data["portfolio"]["unrealized_pnl"] == data["paper"]["pnl"]["unrealized"]
+    assert data["portfolio"]["symbols"] == [{
+        "symbol": "BTC-USD", "realized_pnl": "0", "fees": "2",
+        "unrealized_pnl": "18", "price_movement": "20",
+    }]
+    assert data["portfolio"]["price_movement"] == "20"
     with sqlite3.connect(tmp_path / "paper.sqlite3") as db:
         db.execute("UPDATE paper_exec_meta SET cash='999999'")
     data = api.get("/control-plane/dashboard", headers=ANALYST).json()
     assert data["paper"]["cash"] is data["paper"]["pnl"] is data["paper"]["positions"] is None
     assert data["paper"]["reconciliation"]["passed"] is False
+    assert data["portfolio"]["state"] == "unavailable"
+    assert data["portfolio"]["price_movement"] is None
+    assert data["portfolio"]["symbols"] == []
     assert any(flag["kind"] == "paper_reconciliation_failed" for flag in data["risk"]["flags"])
 
 
