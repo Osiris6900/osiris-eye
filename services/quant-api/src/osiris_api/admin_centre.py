@@ -33,6 +33,7 @@ from urllib.parse import quote
 from . import authorized_feeds
 from .p2p_local_health import read_local_node_health, software_version
 from .p2p_local_peer_metrics import read_local_peer_metrics
+from .peer_metric_alerts import flags_from_peer_metrics
 from .admin_alert_store import (
     ALERT_DB_ENV as ALERT_DB_ENV, AlertStoreError, acknowledge_stored_alert,
     record_raised_alerts, resolve_alert_db_path, unavailable_alert_history,
@@ -1717,6 +1718,7 @@ def risk_status(
         if paper.get("kill_switch_active") is True:
             flags.append({"kind": "paper_execution_halted", "key": "canonical",
                           "severity": "critical", "message": "Paper execution kill switch is active"})
+    flags.extend(flags_from_peer_metrics(network.get("local_peer_metrics")))
     market_value = paper.get("market_value")
     return {
         "schema": RISK_SCHEMA,

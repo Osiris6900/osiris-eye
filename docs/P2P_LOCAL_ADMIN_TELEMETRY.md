@@ -49,6 +49,25 @@ stay false. `evidence_class` is `single_process_loopback_probe`.
 `peer_telemetry` becomes `local_node_peer_metrics` only after this probe
 validates. A health-only success stays `local_node_loopback_health`.
 
+### Local advisory alerts
+
+`risk_status` adds flags only from that validated projection:
+
+- `peer_receipt_timeout` when `unconfirmed_timeouts` is greater than zero.
+  The message repeats that counter. It is cumulative since the node process
+  started, not a rate.
+- `peer_receipt_latency` when the latest verified-receipt sample is at least
+  5000 ms. That number is a local advisory (`RECEIPT_LATENCY_ALERT_MS`), not
+  an approved production SLO.
+- `peer_metrics_unreadable` when the port is set and the probe fails, and
+  only when `peer_count` and `peers` are null.
+
+An unset port raises no peer alert. A disconnected peer is not alerted:
+`disconnects` is a lifetime counter, and a rate needs a retained series this
+process does not keep. Durable alert keys are the sha256 of the peer id
+because the alert store accepts only `[a-z0-9_-]`. The message contains the
+peer id. These flags do not authorize live trading and do not move T17.
+
 ### Operator file check
 
 Save a `/peer-metrics` body and review the contract without contacting a host:
@@ -79,5 +98,10 @@ this change:
    those hosts.
 5. Acceptance recorded against the exact source SHA. Do not mark T17
    Implemented from the loopback probe alone.
+
+Also still blocked for #376: delivery of traces to an operator-run collector,
+retention and paging of those traces, and any production alert SLO. The 5000 ms
+latency warning above is not that SLO. Disconnect-rate alerts stay blocked
+until a retained per-peer series and an operator-approved threshold exist.
 
 Release inventory stays 3 evidenced / 14 partial / 3 remaining.

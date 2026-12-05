@@ -547,6 +547,32 @@ test('invalid local peer metrics do not render counts', async () => {
   expect(screen.queryByText(/^8$/)).not.toBeInTheDocument();
 });
 
+test('risk and alerts show a receipt-timeout warning from the API', async () => {
+  const message = 'Peer 12D3KooWAdminPeerMetricsExamp1e has 2 unconfirmed receipt timeouts since this local process started.';
+  stubFetch(allOk({
+    '/admin/risk/status': reply(200, {
+      ...RISK,
+      flag_count: 1,
+      flags: [{ kind: 'peer_receipt_timeout', key: 'abc', severity: 'warning', message }],
+    }),
+    '/admin/alerts': reply(200, {
+      ...ALERTS,
+      active: [{ schema: 'osiris.admin_alert.v1', alert_id: 'peer_receipt_timeout:abc',
+        kind: 'peer_receipt_timeout', severity: 'warning', message,
+        status: 'active', raised_at: '2026-12-05T21:00:00+00:00' }],
+      active_count: 1,
+    }),
+  }));
+  render(<AdminCentre />);
+  connect();
+  await screen.findByText('operator');
+  fireEvent.click(screen.getByRole('button', { name: 'risk' }));
+  expect(await screen.findByText(`[warning] ${message}`)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'alerts' }));
+  expect(await screen.findByText(new RegExp(message))).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Ack' })).not.toBeInTheDocument();
+});
+
 test('uninitialized paper is distinct from an empty position book', async () => {
   stubFetch(allOk({
     '/admin/paper/status': reply(200, { ...PAPER, initialized: false, cash: null, positions: [], recent_fills: [] }),
