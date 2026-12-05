@@ -253,13 +253,18 @@ def test_contract_schemas_and_keys(client, tmp_path):
     assert network["schema"] == "osiris.admin_network_status.v1"
     assert set(network) == {
         "schema", "generated_at", "ingestion_enabled", "kill_switch_env", "outbox",
-        "peer_telemetry", "peer_health", "local_live_node", "live_trading_authorized",
+        "peer_telemetry", "peer_health", "local_live_node", "local_peer_metrics",
+        "live_trading_authorized",
     }
     assert network["peer_health"]["peer_count"] is None
     assert network["peer_health"]["status"] == "unavailable"
     assert network["peer_health"]["reason"] == "registry_file_absent"
     assert network["peer_health"]["nodes"] is None
     assert network["peer_health"]["liveness"] == "not_observed"
+    assert network["local_peer_metrics"]["status"] == "unavailable"
+    assert network["local_peer_metrics"]["reason"] == "not_configured"
+    assert network["local_peer_metrics"]["peer_count"] is None
+    assert network["local_peer_metrics"]["peers"] is None
     assert not (tmp_path / "p2p.sqlite3").exists()
 
     feeds = client.get("/admin/feeds/status", headers=_headers("viewer")).json()
@@ -497,7 +502,7 @@ def test_blank_alert_store_path_is_not_configured(client, monkeypatch):
 
 def test_local_node_health_is_a_real_bounded_loopback_probe_and_strips_identity(client, monkeypatch):
     monkeypatch.setenv("OSIRIS_P2P_LOCAL_HEALTH_PORT", "9090")
-    from osiris_api import p2p_local_health
+    from osiris_api import p2p_local_health, p2p_local_peer_metrics
     sample = {
         "status": "alive", "peer_id": "sensitive-node-identity", "ready": True,
         "uptime_seconds": 123, "connected_peers": 5,
@@ -506,7 +511,9 @@ def test_local_node_health_is_a_real_bounded_loopback_probe_and_strips_identity(
         "relays_total": 1, "relay_reservations": 1,
         "private_key": "never-appear",
     }
-    with patch.object(p2p_local_health, "HTTPConnection") as client_conn:
+    with patch.object(p2p_local_health, "HTTPConnection") as client_conn, \
+            patch.object(p2p_local_peer_metrics, "HTTPConnection") as metrics_conn:
+        metrics_conn.return_value.request.side_effect = OSError("metrics-down")
         http = client_conn.return_value
         http.getresponse.return_value.status = 200
         http.getresponse.return_value.read.return_value = json.dumps(sample).encode()
@@ -522,6 +529,8 @@ def test_local_node_health_is_a_real_bounded_loopback_probe_and_strips_identity(
     assert node["scope"] == "one_local_node_not_network_total"
     assert node["authenticated_or_attested"] is False
     assert response.json()["peer_telemetry"] == "local_node_loopback_health"
+    assert response.json()["local_peer_metrics"]["status"] == "unavailable"
+    assert response.json()["local_peer_metrics"]["peer_count"] is None
     assert "sensitive-node-identity" not in response.text
     assert "never-appear" not in response.text
 
@@ -539,9 +548,11 @@ def test_local_node_probe_rejects_unsafe_port_configuration(client, monkeypatch,
 
 def test_local_node_probe_unavailable_fails_closed_without_fabricating_peers(client, monkeypatch):
     monkeypatch.setenv("OSIRIS_P2P_LOCAL_HEALTH_PORT", "9090")
-    from osiris_api import p2p_local_health
-    with patch.object(p2p_local_health, "HTTPConnection") as connection:
+    from osiris_api import p2p_local_health, p2p_local_peer_metrics
+    with patch.object(p2p_local_health, "HTTPConnection") as connection, \
+            patch.object(p2p_local_peer_metrics, "HTTPConnection") as metrics:
         connection.return_value.request.side_effect = OSError("private-host-detail")
+        metrics.return_value.request.side_effect = OSError("private-metrics-detail")
         response = client.get("/admin/network/status", headers=_headers("viewer"))
     assert response.status_code == 200
     body = response.json()
@@ -549,12 +560,65 @@ def test_local_node_probe_unavailable_fails_closed_without_fabricating_peers(cli
         "status": "unavailable", "reason": "health_unreachable_or_invalid",
         "source": "loopback_local_node",
     }
+    assert body["local_peer_metrics"]["status"] == "unavailable"
+    assert body["local_peer_metrics"]["peer_count"] is None
+    assert body["local_peer_metrics"]["peers"] is None
     assert body["peer_health"]["peer_count"] is None
     assert "private-host-detail" not in response.text
+    assert "private-metrics-detail" not in response.text
+
+
+def test_admin_network_shows_loopback_peer_metrics_without_host_attestation(client, monkeypatch):
+    monkeypatch.setenv("OSIRIS_P2P_LOCAL_HEALTH_PORT", "9090")
+    from osiris_api import p2p_local_health, p2p_local_peer_metrics
+
+    payload = {
+        "schema": "osiris.peer-metrics.v1",
+        "scope": "local-node-process",
+        "latency_kind": "verified_receipt_admission_ack",
+        "independent_hosts_verified": False,
+        "live_execution": False,
+        "private_key": "never-appear",
+        "peers": [{
+            "peer_id": "12D3KooWAdminPeerMetricsExamp1e",
+            "connected": True,
+            "connections": 2,
+            "disconnects": 1,
+            "published_messages": 4,
+            "cryptographically_verified_receipts": 3,
+            "unconfirmed_timeouts": 1,
+            "latency_history": [{"elapsed_ms": 10, "receipt_latency_ms": 75}],
+        }],
+    }
+    anonymous = client.get("/admin/network/status")
+    assert anonymous.status_code == 401
+    with patch.object(p2p_local_health, "HTTPConnection") as health, \
+            patch.object(p2p_local_peer_metrics, "HTTPConnection") as metrics:
+        health.return_value.request.side_effect = OSError("health-down")
+        http = metrics.return_value
+        http.getresponse.return_value.status = 200
+        http.getresponse.return_value.read.return_value = json.dumps(payload).encode()
+        response = client.get("/admin/network/status", headers=_headers("viewer"))
+        metrics.assert_called_once_with("127.0.0.1", 9090, timeout=0.3)
+        http.request.assert_called_once_with("GET", "/peer-metrics")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["peer_telemetry"] == "local_node_peer_metrics"
+    assert body["local_peer_metrics"]["peer_count"] == 1
+    assert body["local_peer_metrics"]["evidence_class"] == "single_process_loopback_probe"
+    assert body["local_peer_metrics"]["independent_host_provenance_verified"] is False
+    assert body["local_peer_metrics"]["authenticated_or_attested"] is False
+    assert body["local_peer_metrics"]["live_trading_authorized"] is False
+    peer = body["local_peer_metrics"]["peers"][0]
+    assert peer["cryptographically_verified_receipts"] == 3
+    assert peer["latency_history"] == [{"elapsed_ms": 10, "receipt_latency_ms": 75}]
+    assert body["peer_health"]["peer_count"] is None
+    assert "never-appear" not in response.text
+    assert client.post("/admin/network/status", headers=_headers("viewer")).status_code == 405
 
 
 def test_monitoring_splits_paper_balances_from_node_health(client, monkeypatch):
-    from osiris_api import durable_paper_ledger, p2p_local_health
+    from osiris_api import durable_paper_ledger, p2p_local_health, p2p_local_peer_metrics
 
     durable_paper_ledger.initialize_account("10000")
     durable_paper_ledger.synthetic_fill(
@@ -571,7 +635,9 @@ def test_monitoring_splits_paper_balances_from_node_health(client, monkeypatch):
     }
     anonymous = client.get("/admin/monitoring")
     assert anonymous.status_code == 401
-    with patch.object(p2p_local_health, "HTTPConnection") as connection:
+    with patch.object(p2p_local_health, "HTTPConnection") as connection, \
+            patch.object(p2p_local_peer_metrics, "HTTPConnection") as metrics:
+        metrics.return_value.request.side_effect = OSError("metrics-down")
         http = connection.return_value
         http.getresponse.return_value.status = 200
         http.getresponse.return_value.read.return_value = json.dumps(sample).encode()
@@ -663,8 +729,10 @@ def test_operations_reports_node_version_and_paper_loss_gate(client, monkeypatch
         "relays_total": 0, "relay_reservations": 0,
         "version": "0.1.0", "private_key": "never-appear",
     }
-    from osiris_api import p2p_local_health
-    with patch.object(p2p_local_health, "HTTPConnection") as connection:
+    from osiris_api import p2p_local_health, p2p_local_peer_metrics
+    with patch.object(p2p_local_health, "HTTPConnection") as connection, \
+            patch.object(p2p_local_peer_metrics, "HTTPConnection") as metrics:
+        metrics.return_value.request.side_effect = OSError("metrics-down")
         http = connection.return_value
         http.getresponse.return_value.status = 200
         http.getresponse.return_value.read.return_value = json.dumps(sample).encode()

@@ -26,3 +26,58 @@ time-series monitoring, independent host verification, cryptographically
 authenticated attestation, public uptime, or production T17 signoff.
 The source health endpoint must remain restricted to loopback.
 No live trading or broker orders are enabled. PAPER-ONLY.
+
+## Per-peer counters
+
+The same loopback port also serves `GET /peer-metrics`. When
+`OSIRIS_P2P_LOCAL_HEALTH_PORT` is set, the authenticated Admin Centre reads
+that path with the same numeric-loopback, no-redirect, 0.3 second timeout
+rules and a 256 KiB body cap. The Rust node fills the document from admitted
+Noise connections, disconnects, published tracked messages, receipt timeouts,
+and cryptographically verified admission receipts. Receipt latency is that
+admission acknowledgement, not a ping RTT.
+
+The admin projection keeps only the known counter fields. A contract failure,
+an impossible counter (a receipt or timeout without a matching publish, or a
+connected peer with zero connection events), or an unreachable port leaves
+`local_peer_metrics.peer_count` and `peers` null. Empty `peers` is shown only
+when the node itself reported no admitted peers. Health totals and these
+per-peer counters are separate observations and are not rewritten into one
+number. `independent_host_provenance_verified` and `authenticated_or_attested`
+stay false. `evidence_class` is `single_process_loopback_probe`.
+
+`peer_telemetry` becomes `local_node_peer_metrics` only after this probe
+validates. A health-only success stays `local_node_loopback_health`.
+
+### Operator file check
+
+Save a `/peer-metrics` body and review the contract without contacting a host:
+
+```bash
+python scripts/validate_peer_metrics_snapshot.py peer-metrics.json
+```
+
+The script prints `osiris.peer-metrics-snapshot-review.v1` with
+`evidence_class: operator_supplied_file` and
+`independent_host_provenance_verified: false`. A valid file is not host
+provenance and does not move T17.
+
+## BLOCKED (external/human) — independent-host acceptance
+
+Issue #365 and gate T17 stay open. This loopback probe and the file check do
+not show that the counters were observed on independent hosts.
+
+Unblock requires all of the following, produced by people and machines outside
+this change:
+
+1. Two or more independently administered hosts, each running the Rust node.
+2. An operator capture from each host of the `/peer-metrics` response body,
+   the UTC time, the host identity, and the path type (direct, relay, or NAT).
+3. The sha256 of each captured body, checked with
+   `scripts/validate_peer_metrics_snapshot.py`.
+4. A reviewer who did not produce the capture, confirming the bytes match
+   those hosts.
+5. Acceptance recorded against the exact source SHA. Do not mark T17
+   Implemented from the loopback probe alone.
+
+Release inventory stays 3 evidenced / 14 partial / 3 remaining.

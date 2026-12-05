@@ -468,6 +468,85 @@ test('enrolled registry lists nodes and hides key material', async () => {
   expect(screen.queryByRole('button', { name: 'Revoke' })).not.toBeInTheDocument();
 });
 
+test('network shows validated local peer metrics and hides untrusted fields', async () => {
+  stubFetch(allOk({
+    '/admin/network/status': reply(200, {
+      ...NETWORK,
+      peer_telemetry: 'local_node_peer_metrics',
+      local_peer_metrics: {
+        status: 'observed',
+        source: 'loopback_local_node',
+        scope: 'local-node-process',
+        peer_count: 1,
+        latency_kind: 'verified_receipt_admission_ack',
+        independent_host_provenance_verified: false,
+        authenticated_or_attested: false,
+        live_trading_authorized: false,
+        evidence_class: 'single_process_loopback_probe',
+        private_key: 'never-render',
+        peers: [{
+          peer_id: '12D3KooWAdminPeerMetricsExamp1e',
+          connected: true,
+          connections: 2,
+          disconnects: 1,
+          published_messages: 4,
+          cryptographically_verified_receipts: 3,
+          unconfirmed_timeouts: 1,
+          latency_history: [{ elapsed_ms: 10, receipt_latency_ms: 75 }],
+          private_key: 'never-render',
+        }],
+      },
+    }),
+  }));
+  render(<AdminCentre />);
+  connect();
+  await screen.findByText('operator');
+  fireEvent.click(screen.getByRole('button', { name: 'network' }));
+  expect(await screen.findByText(/not an independent-host measurement/)).toBeInTheDocument();
+  expect(screen.getByText('Local verified-receipt metrics')).toBeInTheDocument();
+  expect(screen.getByText('12D3KooWAdminPeerMetricsExamp1e')).toBeInTheDocument();
+  expect(screen.getByText('Verified receipts').parentElement).toHaveTextContent('3');
+  expect(screen.getByText('Latest receipt latency ms').parentElement).toHaveTextContent('75');
+  expect(screen.getByText('Unconfirmed timeouts').parentElement).toHaveTextContent('1');
+  expect(screen.queryByText(/never-render/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/independent-host acceptance/)).not.toBeInTheDocument();
+});
+
+test('invalid local peer metrics do not render counts', async () => {
+  stubFetch(allOk({
+    '/admin/network/status': reply(200, {
+      ...NETWORK,
+      local_peer_metrics: {
+        status: 'observed',
+        scope: 'local-node-process',
+        peer_count: 1,
+        latency_kind: 'verified_receipt_admission_ack',
+        independent_host_provenance_verified: false,
+        authenticated_or_attested: false,
+        live_trading_authorized: false,
+        peers: [{
+          peer_id: '12D3KooWAdminPeerMetricsExamp1e',
+          connected: true,
+          connections: 9,
+          disconnects: 0,
+          published_messages: 0,
+          cryptographically_verified_receipts: 8,
+          unconfirmed_timeouts: 0,
+          latency_history: [],
+        }],
+      },
+    }),
+  }));
+  render(<AdminCentre />);
+  connect();
+  await screen.findByText('operator');
+  fireEvent.click(screen.getByRole('button', { name: 'network' }));
+  expect(await screen.findByText(/failed local validation/)).toBeInTheDocument();
+  expect(screen.queryByText('12D3KooWAdminPeerMetricsExamp1e')).not.toBeInTheDocument();
+  expect(screen.queryByText(/^9$/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/^8$/)).not.toBeInTheDocument();
+});
+
 test('uninitialized paper is distinct from an empty position book', async () => {
   stubFetch(allOk({
     '/admin/paper/status': reply(200, { ...PAPER, initialized: false, cash: null, positions: [], recent_fills: [] }),

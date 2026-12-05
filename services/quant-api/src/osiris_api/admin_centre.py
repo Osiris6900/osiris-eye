@@ -32,6 +32,7 @@ from urllib.parse import quote
 
 from . import authorized_feeds
 from .p2p_local_health import read_local_node_health, software_version
+from .p2p_local_peer_metrics import read_local_peer_metrics
 from .admin_alert_store import (
     ALERT_DB_ENV as ALERT_DB_ENV, AlertStoreError, acknowledge_stored_alert,
     record_raised_alerts, resolve_alert_db_path, unavailable_alert_history,
@@ -589,6 +590,7 @@ def network_status(
     counts = dict(outbox_counts) if outbox_counts else {"configured": False}
     peer_health = _peer_health_view(identity_registry)
     local_live_node = read_local_node_health()
+    local_peer_metrics = read_local_peer_metrics()
     return {
         "schema": NETWORK_SCHEMA,
         "generated_at": current.isoformat(),
@@ -596,13 +598,16 @@ def network_status(
         "kill_switch_env": ENABLE_ENV,
         "outbox": counts,
         "peer_telemetry": (
-            "local_node_loopback_health"
+            "local_node_peer_metrics"
+            if local_peer_metrics["status"] == "observed"
+            else "local_node_loopback_health"
             if local_live_node["status"] == "observed"
             else "identity_enrollment_not_live_sessions"
             if peer_health["status"] == "enrolled_registry"
             else "unavailable_in_quant_api_process"
         ),
         "local_live_node": local_live_node,
+        "local_peer_metrics": local_peer_metrics,
         "peer_health": peer_health,
         "live_trading_authorized": False,
     }

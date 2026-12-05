@@ -102,6 +102,103 @@ const NODE_UNAVAILABLE_COPY: Record<string, string> = {
   health_unreachable_or_invalid: 'Local node health could not be read. No live peer count is shown.',
 };
 
+const PEER_METRIC_COUNTERS = [
+  'connections', 'disconnects', 'published_messages',
+  'cryptographically_verified_receipts', 'unconfirmed_timeouts',
+] as const;
+
+const PEER_METRICS_COPY: Record<string, string> = {
+  not_configured: 'Per-peer metrics are not configured. No delivery or latency counts are shown.',
+  invalid_port: 'Per-peer metrics port is invalid. No delivery or latency counts are shown.',
+  peer_metrics_http_error: 'Per-peer metrics returned an error. No delivery or latency counts are shown.',
+  peer_metrics_payload_too_large: 'Per-peer metrics payload was rejected. No delivery or latency counts are shown.',
+  peer_metrics_unreachable_or_invalid: 'Per-peer metrics could not be read. No delivery or latency counts are shown.',
+  invalid_peer_metrics_contract: 'Per-peer metrics failed validation. No delivery or latency counts are shown.',
+  invalid_peer_metrics_shape: 'Per-peer metrics failed validation. No delivery or latency counts are shown.',
+  invalid_peer_metrics_identity: 'Per-peer metrics failed validation. No delivery or latency counts are shown.',
+  invalid_peer_metrics_counter: 'Per-peer metrics failed validation. No delivery or latency counts are shown.',
+  invalid_peer_latency_history: 'Per-peer metrics failed validation. No delivery or latency counts are shown.',
+  invalid_peer_latency_sample: 'Per-peer metrics failed validation. No delivery or latency counts are shown.',
+  peer_metrics_invariant_failed: 'Per-peer metrics failed validation. No delivery or latency counts are shown.',
+};
+
+type PeerMetricRow = {
+  id: string;
+  connected: boolean;
+  connections: number;
+  disconnects: number;
+  published_messages: number;
+  cryptographically_verified_receipts: number;
+  unconfirmed_timeouts: number;
+  latestLatencyMs: number | null;
+  samples: number;
+};
+
+function peerTelemetryLabel(value: unknown): string {
+  if (value === 'local_node_peer_metrics') return 'Local verified-receipt metrics';
+  if (value === 'local_node_loopback_health') return 'Local node health only';
+  if (value === 'identity_enrollment_not_live_sessions') return 'Enrollment registry only';
+  return 'Unavailable';
+}
+
+function peerMetricsUnavailableCopy(metrics: JsonObject | undefined): string {
+  const reason = typeof metrics?.reason === 'string' ? metrics.reason : '';
+  return PEER_METRICS_COPY[reason]
+    || 'Per-peer metrics unavailable. No delivery or latency counts are shown.';
+}
+
+/** Render only a validated local snapshot. A bad row hides the whole table. */
+function localPeerRows(metrics: JsonObject | undefined): PeerMetricRow[] | null {
+  if (!metrics || metrics.status !== 'observed' || metrics.scope !== 'local-node-process') return null;
+  if (metrics.latency_kind !== 'verified_receipt_admission_ack') return null;
+  if (metrics.independent_host_provenance_verified !== false) return null;
+  if (metrics.authenticated_or_attested !== false || metrics.live_trading_authorized !== false) return null;
+  if (!Array.isArray(metrics.peers)) return null;
+  const rows: PeerMetricRow[] = [];
+  for (const item of metrics.peers) {
+    if (!item || typeof item !== 'object') return null;
+    const peer = item as JsonObject;
+    if (typeof peer.peer_id !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{1,128}$/.test(peer.peer_id)) return null;
+    if (typeof peer.connected !== 'boolean') return null;
+    const counters: Record<string, number> = {};
+    for (const key of PEER_METRIC_COUNTERS) {
+      const value = peer[key];
+      if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) return null;
+      counters[key] = value;
+    }
+    if (!Array.isArray(peer.latency_history) || peer.latency_history.length > 60) return null;
+    let previous = -1;
+    let latest: number | null = null;
+    for (const sample of peer.latency_history) {
+      if (!sample || typeof sample !== 'object') return null;
+      const row = sample as JsonObject;
+      const elapsed = row.elapsed_ms;
+      const latency = row.receipt_latency_ms;
+      if (typeof elapsed !== 'number' || typeof latency !== 'number') return null;
+      if (!Number.isInteger(elapsed) || !Number.isInteger(latency) || elapsed < 0 || latency < 0) return null;
+      if (elapsed < previous) return null;
+      previous = elapsed;
+      latest = latency;
+    }
+    if (peer.connected && counters.connections < 1) return null;
+    if (counters.cryptographically_verified_receipts + counters.unconfirmed_timeouts
+      > counters.published_messages) return null;
+    rows.push({
+      id: peer.peer_id,
+      connected: peer.connected,
+      connections: counters.connections,
+      disconnects: counters.disconnects,
+      published_messages: counters.published_messages,
+      cryptographically_verified_receipts: counters.cryptographically_verified_receipts,
+      unconfirmed_timeouts: counters.unconfirmed_timeouts,
+      latestLatencyMs: latest,
+      samples: peer.latency_history.length,
+    });
+  }
+  if (typeof metrics.peer_count === 'number' && metrics.peer_count !== rows.length) return null;
+  return rows;
+}
+
 const PAPER_MODES: Record<string, string> = {
   'synthetic-paper-only': 'synthetic paper only',
   paper_only: 'paper only',
@@ -624,6 +721,8 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
   const outbox = (network?.outbox as JsonObject | undefined);
   const peerHealth = network?.peer_health as JsonObject | undefined;
   const localLiveNode = network?.local_live_node as JsonObject | undefined;
+  const localPeerMetrics = network?.local_peer_metrics as JsonObject | undefined;
+  const peerRows = localPeerRows(localPeerMetrics);
   const enrolledNodes = peerNodes(peerHealth);
   const role = typeof overview?.role === 'string' ? overview.role : null;
 
@@ -754,13 +853,34 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
               <div className="setting"><span>Uptime seconds</span><span>{countText(localLiveNode.uptime_seconds)}</span></div>
             </div>
           </> : <p className="muted">Local node health unavailable. Configure a loopback port to enable; no live peer count is assumed.</p>}
+          <h3>Local per-peer metrics</h3>
+          {peerRows ? <>
+            <p className="muted">Counters from this process&apos;s admitted connections and cryptographically verified delivery receipts. Receipt latency is admission acknowledgement, not a ping. This is one local node, not an independent-host measurement.</p>
+            <div className="settings">
+              <div className="setting"><span>Admitted peers</span><span>{countText(localPeerMetrics?.peer_count)}</span></div>
+            </div>
+            {peerRows.length === 0 && <p className="muted">The local node reported no admitted peers.</p>}
+            {peerRows.map(peer => <div className="settings" key={peer.id}>
+              <div className="setting"><span>Peer</span><span>{peer.id}</span></div>
+              <div className="setting"><span>Connected</span><span>{String(peer.connected)}</span></div>
+              <div className="setting"><span>Connections</span><span>{countText(peer.connections)}</span></div>
+              <div className="setting"><span>Disconnects</span><span>{countText(peer.disconnects)}</span></div>
+              <div className="setting"><span>Published messages</span><span>{countText(peer.published_messages)}</span></div>
+              <div className="setting"><span>Verified receipts</span><span>{countText(peer.cryptographically_verified_receipts)}</span></div>
+              <div className="setting"><span>Unconfirmed timeouts</span><span>{countText(peer.unconfirmed_timeouts)}</span></div>
+              <div className="setting"><span>Latest receipt latency ms</span><span>{peer.latestLatencyMs == null ? 'none' : countText(peer.latestLatencyMs)}</span></div>
+              <div className="setting"><span>Latency samples</span><span>{countText(peer.samples)}</span></div>
+            </div>)}
+          </> : <p className="muted">{localPeerMetrics?.status === 'observed'
+            ? 'Per-peer metrics failed local validation. No delivery or latency counts are shown.'
+            : peerMetricsUnavailableCopy(localPeerMetrics)}</p>}
           <div className="settings">
             <div className="setting"><span>Ingestion enabled</span><span>{String(network?.ingestion_enabled)}</span></div>
             <div className="setting"><span>Outbox configured</span><span>{String(outbox?.configured ?? false)}</span></div>
             <div className="setting"><span>Outbox pending</span><span>{countOrUnavailable(outbox, 'pending')}</span></div>
             <div className="setting"><span>Outbox rejected</span><span>{countOrUnavailable(outbox, 'rejected')}</span></div>
             <div className="setting"><span>Outbox delivered</span><span>{countOrUnavailable(outbox, 'delivered')}</span></div>
-            <div className="setting"><span>Peer telemetry</span><span>{network?.peer_telemetry === 'local_node_loopback_health' ? 'Local node observed' : network?.peer_telemetry === 'identity_enrollment_not_live_sessions' ? 'Enrollment registry only' : 'Unavailable'}</span></div>
+            <div className="setting"><span>Peer telemetry</span><span>{peerTelemetryLabel(network?.peer_telemetry)}</span></div>
           </div>
           {outbox?.delivered_meaning === 'local_node_process_not_remote_receipt' && <p className="muted">Delivered counts are local node handoff, not remote peer receipts.</p>}
           <h3>Rejection reasons</h3>
