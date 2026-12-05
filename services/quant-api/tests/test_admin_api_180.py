@@ -617,6 +617,49 @@ def test_admin_network_shows_loopback_peer_metrics_without_host_attestation(clie
     assert client.post("/admin/network/status", headers=_headers("viewer")).status_code == 405
 
 
+def test_risk_and_alerts_use_loopback_receipt_timeouts(client, monkeypatch):
+    monkeypatch.setenv("OSIRIS_P2P_LOCAL_HEALTH_PORT", "9090")
+    from osiris_api import p2p_local_health, p2p_local_peer_metrics
+
+    payload = {
+        "schema": "osiris.peer-metrics.v1",
+        "scope": "local-node-process",
+        "latency_kind": "verified_receipt_admission_ack",
+        "independent_hosts_verified": False,
+        "live_execution": False,
+        "peers": [{
+            "peer_id": "12D3KooWAdminPeerMetricsExamp1e",
+            "connected": True,
+            "connections": 1,
+            "disconnects": 0,
+            "published_messages": 2,
+            "cryptographically_verified_receipts": 0,
+            "unconfirmed_timeouts": 2,
+            "latency_history": [{"elapsed_ms": 10, "receipt_latency_ms": 75}],
+        }],
+    }
+    with patch.object(p2p_local_health, "HTTPConnection") as health, \
+            patch.object(p2p_local_peer_metrics, "HTTPConnection") as metrics:
+        health.return_value.request.side_effect = OSError("health-down")
+        http = metrics.return_value
+        http.getresponse.return_value.status = 200
+        http.getresponse.return_value.read.return_value = json.dumps(payload).encode()
+        risk = client.get("/admin/risk/status", headers=_headers("analyst"))
+        alerts = client.get("/admin/alerts", headers=_headers("viewer"))
+    assert risk.status_code == 200
+    flags = [flag for flag in risk.json()["flags"] if flag["kind"] == "peer_receipt_timeout"]
+    assert len(flags) == 1
+    assert flags[0]["message"] == (
+        "Peer 12D3KooWAdminPeerMetricsExamp1e has 2 unconfirmed receipt timeouts "
+        "since this local process started."
+    )
+    assert risk.json()["live_trading_authorized"] is False
+    assert alerts.status_code == 200
+    active = alerts.json()["active"]
+    assert any(item["message"] == flags[0]["message"] for item in active)
+    assert "private_key" not in risk.text
+
+
 def test_monitoring_splits_paper_balances_from_node_health(client, monkeypatch):
     from osiris_api import durable_paper_ledger, p2p_local_health, p2p_local_peer_metrics
 
