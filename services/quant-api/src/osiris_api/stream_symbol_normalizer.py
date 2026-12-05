@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
+from .corporate_action_adjustment import adjust_historical_print
 from .instrument_master import InstrumentMasterStore
 from .streaming_feed_gate import FeedRejected, FeedStatus, StreamingFeedGate
 
@@ -235,6 +236,82 @@ class StreamSymbolNormalizer:
             "synthesized_by_normalizer": False,
             "live_orders_enabled": False,
             "transport_alive": status.transport_alive,
+        }
+
+    def replay(
+        self,
+        *,
+        provider: str,
+        provider_symbol: str,
+        price: str,
+        event_time: datetime,
+        available_at: datetime,
+        as_of: datetime,
+        total_return: bool = False,
+    ) -> dict[str, Any]:
+        """Replay one print on the instrument it mapped to at the event time.
+
+        Splits strictly after that print and at or before ``as_of`` divide the
+        price. The live cursor does not move, and no paper position is written.
+        """
+        if total_return is not False:
+            raise FeedRejected("total_return_adjustment_not_applied")
+        if not isinstance(provider, str) or not provider.strip():
+            raise FeedRejected("provider and instrument_id are required")
+        _positive_price(price)
+        provider_key = provider.strip()
+        event = _aware(event_time, "event_time")
+        available = _aware(available_at, "available_at")
+        query = _aware(as_of, "as_of")
+        if event > available:
+            raise FeedRejected("observation available before event")
+        if query < available:
+            raise FeedRejected("replay_before_availability")
+        mapping = self._mapping(provider_key, provider_symbol, event)
+        decision = self._tradable(mapping["instrument_id"], price, event)
+        refusal = _entitlement_refusal(
+            self._policies.get(provider_key), mapping["instrument_id"],
+        )
+        if refusal is not None:
+            raise FeedRejected(refusal)
+        try:
+            adjusted = adjust_historical_print(
+                self._store,
+                instrument_id=mapping["instrument_id"],
+                price=price,
+                event_time=event.isoformat(),
+                as_of=query.isoformat(),
+            )
+        except ValueError as exc:
+            raise FeedRejected(str(exc)) from exc
+        return {
+            "provider": provider_key,
+            "provider_symbol": mapping["provider_symbol"],
+            "instrument_id": mapping["instrument_id"],
+            "symbol": decision["symbol"],
+            "mapping_effective_at": mapping["effective_at"],
+            "mapping_as_of": event.isoformat(),
+            "event_time": adjusted["event_time"],
+            "available_at": available.isoformat(),
+            "as_of": adjusted["as_of"],
+            "raw_price": adjusted["raw_price"],
+            "adjusted_price": adjusted["adjusted_price"],
+            "split_factor": adjusted["split_factor"],
+            "price_basis": adjusted["price_basis"],
+            "splits_applied": adjusted["splits_applied"],
+            "not_applied_to_price": adjusted["not_applied_to_price"],
+            "catalog_version": decision["catalog_version"],
+            "entitlement_reference": str(
+                self._policies[provider_key]["entitlement_reference"]
+            ).strip(),
+            "corporate_actions_applied_to_price": adjusted["split_factor"] != "1",
+            "paper_position_adjusted": False,
+            "total_return_applied": False,
+            "vendor_rights_verified": False,
+            "t09_accepted": False,
+            "synthesized_by_normalizer": False,
+            "live_orders_enabled": False,
+            "live_cursor_moved": False,
         }
 
     def _mapping(self, provider: str, provider_symbol: str, as_of: datetime) -> dict[str, Any]:

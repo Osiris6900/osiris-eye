@@ -317,3 +317,171 @@ def test_resolve_route_reports_the_mapping_without_a_licence(master):
     with pytest.raises(HTTPException) as caught:
         resolve_mapping("polygon", "NOPE", as_of=NOW.isoformat())
     assert caught.value.status_code == 404
+
+
+PRINT = datetime(2024, 5, 1, 15, 0, tzinfo=timezone.utc)  # Wednesday 11:00 EDT
+AFTER_SPLIT = datetime(2024, 6, 3, 15, 0, tzinfo=timezone.utc)
+
+
+def _split(store, ratio="2", effective="2024-06-01T00:00:00Z"):
+    store.put_corporate_action({
+        "instrument_id": AAPL,
+        "action_type": "split",
+        "effective_at": effective,
+        "ratio": ratio,
+    })
+
+
+def test_replay_uses_the_event_time_mapping_and_divides_a_pre_split_print(master):
+    assert PRINT.weekday() < 5
+    _split(master)
+    normalizer = _normalizer(master)
+    normalizer.ingest(
+        provider="polygon",
+        provider_symbol="AAPL",
+        price="100.25",
+        event_time=NOW - timedelta(seconds=1),
+        available_at=NOW,
+        sequence=1,
+        now=NOW,
+    )
+    replayed = normalizer.replay(
+        provider="polygon",
+        provider_symbol="AAPL",
+        price="100.05",
+        event_time=PRINT,
+        available_at=PRINT,
+        as_of=AFTER_SPLIT,
+    )
+    assert replayed["instrument_id"] == AAPL
+    assert replayed["mapping_effective_at"].startswith("2020-01-01")
+    assert replayed["raw_price"] == "100.05"
+    assert replayed["adjusted_price"] == "50.025"
+    assert replayed["split_factor"] == "2"
+    assert replayed["price_basis"] == "split_adjusted_after_print"
+    assert replayed["paper_position_adjusted"] is False
+    assert replayed["total_return_applied"] is False
+    assert replayed["vendor_rights_verified"] is False
+    assert replayed["t09_accepted"] is False
+    assert replayed["live_orders_enabled"] is False
+    assert replayed["live_cursor_moved"] is False
+    assert replayed["synthesized_by_normalizer"] is False
+    fresh = normalizer.read(provider="polygon", provider_symbol="AAPL", now=NOW)
+    assert fresh["price"] == "100.25"
+    assert fresh["sequence"] == 1
+    normalizer.ingest(
+        provider="polygon",
+        provider_symbol="AAPL",
+        price="100.26",
+        event_time=NOW,
+        available_at=NOW,
+        sequence=2,
+        now=NOW,
+    )
+
+
+def test_replay_keeps_a_print_on_the_old_instrument_after_a_later_mapping(master):
+    master.put(_equity(symbol="AAPL2"), effective_at="2020-01-01T00:00:00Z")
+    master.put_mapping(
+        provider="polygon",
+        provider_symbol="AAPL",
+        instrument_id="equity:XNYS:AAPL2",
+        effective_at="2024-07-01T00:00:00Z",
+    )
+    _split(master)
+    replayed = _normalizer(
+        master, {"polygon": _policy(AAPL, "equity:XNYS:AAPL2")},
+    ).replay(
+        provider="polygon",
+        provider_symbol="AAPL",
+        price="100.05",
+        event_time=PRINT,
+        available_at=PRINT,
+        as_of=datetime(2024, 8, 1, 15, 0, tzinfo=timezone.utc),
+    )
+    assert replayed["instrument_id"] == AAPL
+    assert replayed["adjusted_price"] == "50.025"
+
+
+def test_replay_hides_a_future_split_and_does_not_subtract_a_dividend(master):
+    _split(master)
+    master.put_corporate_action({
+        "instrument_id": AAPL,
+        "action_type": "cash_dividend",
+        "effective_at": "2024-05-15T00:00:00Z",
+        "cash_per_share": "0.25",
+    })
+    early = _normalizer(master).replay(
+        provider="polygon",
+        provider_symbol="AAPL",
+        price="100.05",
+        event_time=PRINT,
+        available_at=PRINT,
+        as_of=datetime(2024, 5, 20, 15, 0, tzinfo=timezone.utc),
+    )
+    assert early["adjusted_price"] == "100.05"
+    assert early["split_factor"] == "1"
+    assert early["splits_applied"] == []
+    assert early["not_applied_to_price"][0]["reason"] == "cash_dividend_not_in_price"
+
+
+def test_replay_fails_closed_and_leaves_the_cursor_alone(master):
+    _split(master)
+    _split(master, ratio="3", effective="2024-12-01T00:00:00Z")
+    normalizer = _normalizer(master)
+    normalizer.ingest(
+        provider="polygon",
+        provider_symbol="AAPL",
+        price="100.25",
+        event_time=NOW - timedelta(seconds=1),
+        available_at=NOW,
+        sequence=1,
+        now=NOW,
+    )
+    with pytest.raises(FeedRejected, match="corporate_action_not_exact"):
+        normalizer.replay(
+            provider="polygon",
+            provider_symbol="AAPL",
+            price="1",
+            event_time=PRINT,
+            available_at=PRINT,
+            as_of=datetime(2024, 12, 2, 15, 0, tzinfo=timezone.utc),
+        )
+    with pytest.raises(FeedRejected, match="replay_before_availability"):
+        normalizer.replay(
+            provider="polygon",
+            provider_symbol="AAPL",
+            price="100.05",
+            event_time=PRINT,
+            available_at=AFTER_SPLIT,
+            as_of=PRINT,
+        )
+    with pytest.raises(FeedRejected, match="total_return_adjustment_not_applied"):
+        normalizer.replay(
+            provider="polygon",
+            provider_symbol="AAPL",
+            price="100.05",
+            event_time=PRINT,
+            available_at=PRINT,
+            as_of=AFTER_SPLIT,
+            total_return=True,
+        )
+    with pytest.raises(FeedRejected, match="unmapped_provider_symbol"):
+        normalizer.replay(
+            provider="polygon",
+            provider_symbol="MISSING",
+            price="100.05",
+            event_time=PRINT,
+            available_at=PRINT,
+            as_of=AFTER_SPLIT,
+        )
+    with pytest.raises(FeedRejected, match="feed_entitlement_reference_missing"):
+        _normalizer(master, {"polygon": _policy(AAPL, entitlement_reference=" ")}).replay(
+            provider="polygon",
+            provider_symbol="AAPL",
+            price="100.05",
+            event_time=PRINT,
+            available_at=PRINT,
+            as_of=AFTER_SPLIT,
+        )
+    assert normalizer.read(provider="polygon", provider_symbol="AAPL", now=NOW)["sequence"] == 1
