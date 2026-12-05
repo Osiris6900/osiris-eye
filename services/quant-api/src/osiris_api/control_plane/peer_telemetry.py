@@ -2,12 +2,22 @@
 
 import ipaddress
 import json
+import sqlite3
 import time
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 from .database import Database
 from .vendors import NoRedirect
+
+_COUNTERS = (
+    "connections",
+    "disconnects",
+    "published_messages",
+    "cryptographically_verified_receipts",
+    "unconfirmed_timeouts",
+)
+_MAX_COUNTER = 2**64 - 1
 
 
 def collect(db: Database, url: str):
@@ -82,11 +92,66 @@ def collect(db: Database, url: str):
             ):
                 raise ValueError("invalid_peer_latency_sample")
             previous = sample["elapsed_ms"]
+    observation = observation_from_report(report)
+    trace_id = _record_trace(db, observation)
     item = db.get("peer-telemetry", "latest")
     value = {
         "captured_ms": int(time.time() * 1000),
         "report": report,
+        "observation": observation,
+        "trace_id": trace_id,
         "independent_host_provenance_verified": False,
     }
     db.put("peer-telemetry", "latest", value, expected_version=item["version"] if item else 0)
     return value
+
+
+def _bounded_total(peers: list, key: str) -> int:
+    total = 0
+    for peer in peers:
+        value = peer.get(key) if isinstance(peer, dict) else None
+        if type(value) is not int or not 0 <= value <= _MAX_COUNTER:
+            raise ValueError("invalid_peer_metrics_counter")
+        total += value
+        if total > _MAX_COUNTER:
+            raise ValueError("invalid_peer_metrics_counter")
+    return total
+
+
+def observation_from_report(report: dict) -> dict:
+    """Sum a local report. The result contains no peer ids."""
+    if (
+        not isinstance(report, dict)
+        or report.get("schema") != "osiris.peer-metrics.v1"
+        or report.get("scope") != "local-node-process"
+        or report.get("latency_kind") != "verified_receipt_admission_ack"
+        or not isinstance(report.get("peers"), list)
+    ):
+        raise ValueError("invalid_peer_metrics_contract")
+    peers = report["peers"]
+    totals = {key: _bounded_total(peers, key) for key in _COUNTERS}
+    receipts = totals["cryptographically_verified_receipts"]
+    timeouts = totals["unconfirmed_timeouts"]
+    if receipts + timeouts > totals["published_messages"]:
+        raise ValueError("peer_metrics_invariant_failed")
+    if not peers and any(totals.values()):
+        raise ValueError("peer_metrics_invariant_failed")
+    return {
+        "schema": "osiris.peer-metrics-observation.v1",
+        "peer_count": len(peers),
+        "scope": "local-node-process",
+        "latency_kind": "verified_receipt_admission_ack",
+        "evidence_class": "single_process_loopback_probe",
+        "independent_host_provenance_verified": False,
+        "live_trading_authorized": False,
+        **totals,
+    }
+
+
+def _record_trace(db: Database, observation: dict) -> str | None:
+    from .observability import Observability
+
+    try:
+        return Observability(db).record_local_peer_observation(observation)
+    except (ValueError, OSError, sqlite3.Error):
+        return None
