@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { App } from '../main';
 import { DashboardWorkspace } from '../DashboardWorkspace';
-import { parseBars, parseDashboard } from '../dashboardData';
+import { parseBars, parseDashboard, parseSignalProvenance } from '../dashboardData';
 it.each([
   ['binance-public', 'crypto', 'BTCUSDT'], ['stooq-daily', 'equity', 'AAPL.US'],
 ] as const)('uses the saved keyless source %s for a newly opened chart', async (provider, assetClass, symbol) => {
@@ -207,6 +207,62 @@ it('rejects invalid snapshot and bar data, duplicate times, mismatched symbol an
     { ...data, bars: [{ ...data.bars[0], high: 1 }] },
     { ...data, bars: [{ ...data.bars[0], available_at: '2100-01-01T00:00:00Z' }] },
   ]) expect(() => parseBars(invalid, 'fixture', 'BTC-USD', start, end)).toThrow();
+});
+
+const observed = new Date(Date.now() - 60_000).toISOString();
+const eventTime = new Date(Date.now() - 120_000).toISOString();
+function provenance(overrides: Record<string, unknown> = {}) {
+  return {
+    observed_at: observed, event_time: eventTime, source_mode: 'public', source: 'coinbase',
+    price: '101', execution_price: '101.2', fill_assumption: 'closed_candle_close_no_slippage',
+    max_age_seconds: 300, ...overrides,
+  };
+}
+
+it('labels recorded signal provenance and withholds model scores and embedded bars', async () => {
+  const base = snapshot();
+  fetcher.mockResolvedValue(response({
+    ...base,
+    pipeline: {
+      ...base.pipeline,
+      strategy: { id: 'momentum-v1', type: 'momentum', side: 'BUY', confidence: '82%', expected_return: '0.42' },
+      provenance: { ...provenance(), bars: [{ close: 424242 }], confidence: 0.82 },
+    },
+  }));
+  render(<Connected page="AI Signals"/>);
+  const panel = await screen.findByRole('region', { name: 'Recorded research signal' });
+  expect(within(panel).getByText(/Observation provenance: coinbase · public/)).toBeInTheDocument();
+  expect(within(panel).getByText(/Recorded candle close: 101/)).toBeInTheDocument();
+  expect(within(panel).getByText(/Assumed paper fill: 101.2/)).toBeInTheDocument();
+  expect(within(panel).getByText(/Validated AI score unavailable/)).toBeInTheDocument();
+  expect(within(panel).queryByText('82%')).not.toBeInTheDocument();
+  expect(within(panel).queryByText('0.42')).not.toBeInTheDocument();
+  expect(within(panel).queryByText('0.82')).not.toBeInTheDocument();
+  expect(within(panel).queryByText('424242')).not.toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Canonical paper account' })).not.toBeInTheDocument();
+});
+
+it('shows an unavailable signal state instead of a zero score when provenance is missing', async () => {
+  fetcher.mockResolvedValue(response(snapshot()));
+  render(<Connected page="AI Signals"/>);
+  const panel = await screen.findByRole('region', { name: 'Recorded research signal' });
+  expect(within(panel).getByText(/Signal observation provenance unavailable/)).toBeInTheDocument();
+  expect(within(panel).getByText(/Validated AI score unavailable/)).toBeInTheDocument();
+  expect(within(panel).queryByText('0.000')).not.toBeInTheDocument();
+  expect(within(panel).queryByText(/^0$/)).not.toBeInTheDocument();
+});
+
+it('rejects signal provenance that is live, future, mis-ordered, or non-decimal', () => {
+  const base = { ...snapshot().pipeline, provenance: provenance() };
+  expect(parseSignalProvenance(base)?.price).toBe('101');
+  expect(parseSignalProvenance({ ...base, provenance: provenance({ live_execution: true }) })).toBeNull();
+  expect(parseSignalProvenance({ ...base, provenance: provenance({ observed_at: '2100-01-01T00:00:00Z' }) })).toBeNull();
+  expect(parseSignalProvenance({ ...base, provenance: provenance({ event_time: new Date(Date.now() + 1000).toISOString() }) })).toBeNull();
+  expect(parseSignalProvenance({ ...base, provenance: provenance({ price: 101 }) })).toBeNull();
+  expect(parseSignalProvenance({ ...base, provenance: provenance({ price: 'NaN' }) })).toBeNull();
+  expect(parseSignalProvenance({ ...base, provenance: provenance({ max_age_seconds: -1 }) })).toBeNull();
+  expect(parseSignalProvenance({ ...base, provenance: { source: 'stored-observation', event_time: eventTime } })?.source).toBe('stored-observation');
+  expect(parseSignalProvenance({ ...base, provenance: {} })).toBeNull();
 });
 
 it('hides the current snapshot when a malformed response follows a successful refresh', async () => {

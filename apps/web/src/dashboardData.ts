@@ -82,6 +82,52 @@ export function parseBars(value: unknown, provider: string, symbol: string, star
   return data as Bars;
 }
 
+export type SignalProvenance = {
+  observedAt: string; eventTime: string; sourceMode: string; source: string;
+  price: string; executionPrice: string; fillAssumption: string; maxAgeSeconds: string;
+};
+
+function timestampText(value: unknown): string {
+  const stamp = instant(value);
+  return typeof value === 'string' && Number.isFinite(stamp) && stamp <= Date.now() + 5000 ? value : '';
+}
+
+function labelText(value: unknown): string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_ ./:-]{0,80}$/.test(value) ? value : '';
+}
+
+function optionalLabel(provenance: Row, key: string, fallback = 'Unavailable'): string | null {
+  if (provenance[key] === undefined) return fallback;
+  return labelText(provenance[key]) || null;
+}
+
+function optionalAmount(provenance: Row, key: string): string | null {
+  if (provenance[key] === undefined) return 'Unavailable';
+  const text = amount(provenance[key]);
+  return text === 'Unavailable' ? null : text;
+}
+
+/** Allowlisted observation fields only. Bars, scores and live quotes are not copied through. */
+export function parseSignalProvenance(pipeline: unknown): SignalProvenance | null {
+  const provenance = object(object(pipeline)?.provenance);
+  if (!provenance || provenance.live_execution === true) return null;
+  const observedAt = provenance.observed_at === undefined ? 'Unavailable' : timestampText(provenance.observed_at);
+  const eventTime = provenance.event_time === undefined ? 'Unavailable' : timestampText(provenance.event_time);
+  if (!observedAt || !eventTime) return null;
+  if (observedAt !== 'Unavailable' && eventTime !== 'Unavailable' && Date.parse(eventTime) > Date.parse(observedAt)) return null;
+  if (observedAt === 'Unavailable' && eventTime === 'Unavailable') return null;
+  const sourceMode = optionalLabel(provenance, 'source_mode');
+  const source = provenance.source === undefined && provenance.provider === undefined
+    ? 'Unavailable' : labelText(provenance.source ?? provenance.provider);
+  const price = optionalAmount(provenance, 'price');
+  const executionPrice = optionalAmount(provenance, 'execution_price');
+  const fillAssumption = optionalLabel(provenance, 'fill_assumption');
+  const maxAgeSeconds = provenance.max_age_seconds === undefined ? 'Unavailable' : count(provenance.max_age_seconds);
+  if (!sourceMode || !source || !price || !executionPrice || !fillAssumption
+      || (maxAgeSeconds === 'Unavailable' && provenance.max_age_seconds !== undefined)) return null;
+  return { observedAt, eventTime, sourceMode, source, price, executionPrice, fillAssumption, maxAgeSeconds };
+}
+
 export async function readApi(path: string, authorization: string, signal: AbortSignal): Promise<unknown> {
   const response = await fetch(`/api/control-plane${path}`, {
     headers: { Authorization: authorizationHeader(authorization) }, signal, cache: 'no-store',

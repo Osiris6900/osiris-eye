@@ -26,15 +26,22 @@ class SentimentResearch:
 
     def summary(self) -> dict:
         total_weight = sum(weight for _, _, weight in self._signals)
-        weighted_sentiment = (
-            sum(sentiment * weight for _, sentiment, weight in self._signals) / total_weight
-            if total_weight else 0.0
-        )
+        # An empty or zero-weight buffer is not a neutral market score.
+        if total_weight:
+            weighted_sentiment = round(
+                sum(sentiment * weight for _, sentiment, weight in self._signals) / total_weight,
+                4,
+            )
+            status = "submitted_only"
+        else:
+            weighted_sentiment = None
+            status = "unavailable"
         return {
             "mode": "research_only", "source": "user_submitted_signals",
+            "status": status, "market_feed": False,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "buffered_signals": len(self._signals),
-            "weighted_sentiment": round(weighted_sentiment, 4),
+            "weighted_sentiment": weighted_sentiment,
             "predictive_confidence": None, "forecast_verified": False,
             "execution_enabled": False,
         }

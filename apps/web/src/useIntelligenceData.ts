@@ -4,7 +4,15 @@ export interface IntelligenceOverview {
   mode: string;
   execution_enabled: boolean;
   satellite: { telemetry_connected: boolean; arbitrage_verified: boolean };
-  sentiment: { buffered_signals: number; weighted_sentiment: number; forecast_verified: boolean };
+  sentiment: {
+    status?: string;
+    source?: string;
+    timestamp?: string;
+    buffered_signals: number;
+    weighted_sentiment: number | null;
+    forecast_verified: boolean;
+    market_feed?: boolean;
+  };
 }
 
 export function useIntelligenceData() {

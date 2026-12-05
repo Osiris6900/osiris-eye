@@ -51,8 +51,24 @@ def test_sentiment_preserves_sign_and_bounds_history():
     engine.ingest("test", "BTC", -0.5, 1, 1)
     result = engine.summary()
     assert result["buffered_signals"] == 2
+    assert result["status"] == "submitted_only"
     assert result["weighted_sentiment"] == -0.5
+    assert result["market_feed"] is False
     assert result["forecast_verified"] is False
+
+
+def test_empty_or_zero_weight_sentiment_is_not_a_score():
+    empty = SentimentResearch().summary()
+    assert empty["status"] == "unavailable"
+    assert empty["weighted_sentiment"] is None
+    assert empty["buffered_signals"] == 0
+    assert empty["market_feed"] is False
+    engine = SentimentResearch()
+    engine.ingest("desk", "BTC", 1, 0, 1)
+    zero_weight = engine.summary()
+    assert zero_weight["buffered_signals"] == 1
+    assert zero_weight["status"] == "unavailable"
+    assert zero_weight["weighted_sentiment"] is None
 
 
 def test_dashboard_endpoint_disables_execution(monkeypatch):
@@ -64,6 +80,9 @@ def test_dashboard_endpoint_disables_execution(monkeypatch):
     payload = result.json()
     assert payload["execution_enabled"] is False
     assert payload["satellite"]["arbitrage_verified"] is False
+    assert payload["sentiment"]["status"] == "unavailable"
+    assert payload["sentiment"]["weighted_sentiment"] is None
+    assert payload["sentiment"]["market_feed"] is False
 
 
 def test_production_dashboard_requires_auth(monkeypatch):
