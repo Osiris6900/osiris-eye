@@ -1,12 +1,17 @@
-//! Receipt verifier and local ledger bridge shared by the node and tests.
+//! Receipt verifier, wire decoders, and local ledger bridge shared by the node and tests.
 //!
 //! The swarm stays in the node binary. This library exposes the real receipt
-//! checks and the authenticated spool so a test can drive them without mocking
-//! verification.
+//! checks, application message decoders, and the authenticated spool so a test
+//! or fuzzer can drive them without mocking verification.
 
 pub mod delivery_receipt;
+pub mod e2ee;
 pub mod metrics_publish;
+pub mod observation;
+pub mod observation_policy;
 pub mod peer_metrics;
+pub mod revocation;
+pub mod wire_decode;
 
 #[cfg(target_os = "linux")]
 pub mod verified_receipt_bridge;

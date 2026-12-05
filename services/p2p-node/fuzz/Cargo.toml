@@ -1,0 +1,53 @@
+[package]
+name = "osiris-p2p-node-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "UNLICENSED"
+description = "libFuzzer harnesses for OSIRIS P2P application-message decoders. Not a completed fuzz campaign."
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+osiris-p2p-node = { path = ".." }
+
+# Keep this package out of any parent workspace. `cargo test` of the node
+# does not build these bins.
+[workspace]
+
+[[bin]]
+name = "decode_key_binding_handshake"
+path = "fuzz_targets/decode_key_binding_handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_encrypted_envelope"
+path = "fuzz_targets/decode_encrypted_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_delivery_receipt"
+path = "fuzz_targets/decode_delivery_receipt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_revocation_sync"
+path = "fuzz_targets/decode_revocation_sync.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_observation"
+path = "fuzz_targets/decode_observation.rs"
+test = false
+doc = false
+bench = false

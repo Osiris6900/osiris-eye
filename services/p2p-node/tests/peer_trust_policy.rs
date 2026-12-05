@@ -4,8 +4,6 @@
 //! code, then applies those authenticated results to reputation and quarantine.
 //! This is not a multi-host measurement and does not authorize live trading.
 
-#[path = "../src/e2ee.rs"]
-mod e2ee;
 #[path = "../src/peer_auth.rs"]
 mod peer_auth;
 #[path = "../src/peer_key_store.rs"]
@@ -16,7 +14,7 @@ mod peer_trust;
 mod revocation;
 
 use ed25519_dalek::{Signer, SigningKey};
-use e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, verify_key_binding, TransportKeyPair};
+use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, verify_key_binding, TransportKeyPair};
 use libp2p::{identity, PeerId};
 use peer_auth::{deny_peer, is_peer_allowed, run_if_peer_allowed};
 use peer_key_store::PeerKeyStore;

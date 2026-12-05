@@ -1,16 +1,16 @@
 mod rejection_log;
 mod peer_auth;
-mod revocation;
 mod peer_trust;
-mod e2ee;
 mod peer_key_store;
 mod peer_cache;
-mod observation_policy;
 mod announcement;
 
-use revocation::{apply_synced_revocation, RevocationRegistry, RevocationSyncMessage, SyncedRevocation};
+use osiris_p2p_node::revocation::{apply_synced_revocation, decode_sync_message_bytes, RevocationRegistry, RevocationSyncMessage, SyncedRevocation};
 use rejection_log::RejectionLogThrottle;
-use e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, verify_key_binding, EncryptedEnvelope, KeyBindingRecord, TransportKeyPair};
+use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, verify_key_binding, TransportKeyPair};
+use osiris_p2p_node::observation::{parse_observation, ObservationEnvelope};
+use osiris_p2p_node::observation_policy;
+use osiris_p2p_node::wire_decode::{decode_delivery_receipt, decode_encrypted_envelope, decode_key_binding};
 use peer_auth::{deny_peer, is_peer_allowed, parse_revoked_peers, parse_trusted_peers, read_peer_setting, run_if_peer_allowed};
 use peer_cache::{CachedPeer, PeerCache};
 use peer_key_store::PeerKeyStore;
@@ -37,7 +37,7 @@ use libp2p::{
     swarm::{behaviour::toggle::Toggle, dial_opts::DialOpts, Config as SwarmConfig, NetworkBehaviour, SwarmEvent},
     tcp, yamux, Multiaddr, PeerId, StreamProtocol, Swarm,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::{io::{self, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::{TcpListener, TcpStream}, sync::watch};
 
@@ -194,49 +194,6 @@ impl ReplayGuard {
     fn record_if_new(&mut self, envelope: &ObservationEnvelope) -> Result<bool, Box<dyn Error>> {
         self.record_digest_if_new(Self::message_id(envelope)?)
     }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct ObservationEnvelope {
-    schema: String,
-    instrument: String,
-    observed_at: String,
-    provider: String,
-    payload_sha256: String,
-    payload: String,
-}
-
-impl ObservationEnvelope {
-    fn validate(&self) -> Result<(), &'static str> {
-        if self.schema != "osiris.observation.v1" { return Err("unsupported_schema"); }
-        if self.instrument.trim().is_empty() || self.instrument.len() > 64 { return Err("invalid_instrument"); }
-        if self.provider.trim().is_empty() || self.provider.len() > 64 { return Err("invalid_provider"); }
-        if self.observed_at.trim().is_empty() || self.observed_at.len() > 40 { return Err("invalid_observed_at"); }
-        observation_policy::validate_timestamp(&self.observed_at, 0, None)?;
-        if self.payload.len() > 1_048_576 { return Err("payload_too_large"); }
-        let digest = self.payload_sha256.as_bytes();
-        if digest.len() != 64 || !digest.iter().all(u8::is_ascii_hexdigit) { return Err("invalid_payload_sha256"); }
-        let actual = format!("{:x}", Sha256::digest(self.payload.as_bytes()));
-        if !actual.eq_ignore_ascii_case(&self.payload_sha256) { return Err("payload_hash_mismatch"); }
-        Ok(())
-    }
-
-    fn validate_for_network(&self, max_age: Option<u64>) -> Result<(), &'static str> {
-        self.validate()?;
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)
-            .map_err(|_| "invalid_system_clock")?.as_secs();
-        observation_policy::validate_timestamp(&self.observed_at, now, max_age)
-    }
-}
-
-/// Parse and validate before any durable replay admission. Rejected market
-/// observations must not consume the finite replay journal.
-fn parse_observation(data: &[u8], max_age: Option<u64>) -> Result<ObservationEnvelope, &'static str> {
-    if data.len() > 2 * 1024 * 1024 { return Err("observation_too_large"); }
-    let observation: ObservationEnvelope = serde_json::from_slice(data)
-        .map_err(|_| "invalid_json")?;
-    observation.validate_for_network(max_age)?;
-    Ok(observation)
 }
 
 enum EncryptedObservationError {
@@ -442,7 +399,7 @@ mod tests {
     }
     #[test]
     fn encrypted_replay_is_rejected_after_decryption_and_across_restart() {
-        use super::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, verify_key_binding, TransportKeyPair};
+        use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, verify_key_binding, TransportKeyPair};
         use libp2p::{identity, PeerId};
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -504,7 +461,7 @@ mod tests {
 
     #[test]
     fn invalid_encrypted_envelope_is_not_committed_to_replay_cache() {
-        use super::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, verify_key_binding, TransportKeyPair};
+        use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, verify_key_binding, TransportKeyPair};
         use libp2p::{identity, PeerId};
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -2448,10 +2405,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
                             emit!("delivery_receipt_rejected peer={authenticated_source} reason=receipt_too_large");
                             continue;
                         }
-                        let receipt: DeliveryReceipt = match serde_json::from_slice(&message.data) {
+                        let receipt: DeliveryReceipt = match decode_delivery_receipt(&message.data) {
                             Ok(receipt) => receipt,
-                            Err(_) => {
-                                emit!("delivery_receipt_rejected peer={authenticated_source} reason=invalid_receipt_json");
+                            Err(reason) => {
+                                emit!("delivery_receipt_rejected peer={authenticated_source} reason={reason}");
                                 continue;
                             }
                         };
@@ -2534,7 +2491,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                             emit_diagnostic_lines(rejection_log_throttle.rejected(KEY_BINDING_TOPIC_NAME, &authenticated_source.to_string(), "peer_not_allowed", Instant::now()));
                             continue;
                         }
-                        match serde_json::from_slice::<KeyBindingRecord>(&message.data) {
+                        match decode_key_binding(&message.data) {
                             Ok(record) => {
                                 let peer_key = authenticated_source.to_string();
                                 let existing = peer_key_store.get(&peer_key)?;
@@ -2575,7 +2532,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         } else {
                             run_if_peer_allowed(
                                 &authenticated_source, &trusted_peers, &revoked_peers,
-                                || serde_json::from_slice::<EncryptedEnvelope>(&message.data),
+                                || decode_encrypted_envelope(&message.data),
                             )
                         };
                         let parsed_envelope = match parsed_envelope {
@@ -2681,7 +2638,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                             continue;
                         };
                         pending_revocation_requests.retain(|_, created| created.elapsed() <= REVOCATION_REQUEST_TTL);
-                        match serde_json::from_slice::<RevocationSyncMessage>(&message.data) {
+                        match decode_sync_message_bytes(&message.data) {
                             Ok(RevocationSyncMessage::SyncRequest) => {
                                 let snapshot = RevocationSyncMessage::Snapshot(registry.records());
                                 let bytes = serde_json::to_vec(&snapshot)?;
@@ -2804,8 +2761,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         emit!("plaintext_message_rejected peer={propagation_source} reason=e2ee_required");
                         continue;
                     }
-                    match serde_json::from_slice::<ObservationEnvelope>(&message.data) {
-                        Ok(envelope) if envelope.validate_for_network(max_observation_age).is_ok() => {
+                    match parse_observation(&message.data, max_observation_age) {
+                        Ok(envelope) => {
                             match replay_guard.record_if_new(&envelope) {
                                 Ok(true) => emit!(
                                     "observation_received peer={} instrument={} provider={} observed_at={} payload_sha256={} payload_bytes={}",

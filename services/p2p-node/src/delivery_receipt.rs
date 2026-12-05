@@ -164,6 +164,35 @@ fn validate_message_reference(message_id: &str, digest: &str) -> Result<(), &'st
     Ok(())
 }
 
+/// Structural decode of one receipt frame. Cryptographic acceptance still
+/// requires `PendingReceipts::verify` with the recipient identity and a
+/// pending local attempt. This function does not clear pending state.
+pub fn decode_receipt_bytes(bytes: &[u8]) -> Result<DeliveryReceipt, &'static str> {
+    if bytes.is_empty() {
+        return Err("receipt_empty");
+    }
+    if bytes.len() > MAX_RECEIPT_BYTES {
+        return Err("receipt_too_large");
+    }
+    let receipt: DeliveryReceipt = serde_json::from_slice(bytes).map_err(|_| "invalid_receipt_json")?;
+    if receipt.schema != RECEIPT_SCHEMA {
+        return Err("receipt_schema_invalid");
+    }
+    parse_peer(&receipt.sender_peer_id)?;
+    parse_peer(&receipt.recipient_peer_id)?;
+    validate_message_reference(&receipt.message_id, &receipt.envelope_sha256)?;
+    if receipt.signature.len() != 86 {
+        return Err("receipt_signature_invalid");
+    }
+    let signature = STANDARD_NO_PAD
+        .decode(&receipt.signature)
+        .map_err(|_| "receipt_signature_invalid")?;
+    if signature.len() != 64 || STANDARD_NO_PAD.encode(&signature) != receipt.signature {
+        return Err("receipt_signature_invalid");
+    }
+    Ok(receipt)
+}
+
 fn parse_peer(value: &str) -> Result<PeerId, &'static str> {
     if value.is_empty() || value.len() > 128 {
         return Err("receipt_peer_id_invalid");

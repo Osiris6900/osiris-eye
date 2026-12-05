@@ -54,7 +54,7 @@ impl TransportKeyPair {
         Self { private_key, public_key }
     }
 
-    pub(crate) fn private_key(&self) -> &StaticSecret {
+    pub fn private_key(&self) -> &StaticSecret {
         &self.private_key
     }
 
@@ -209,6 +209,30 @@ pub fn verify_key_binding(
         return Err("key_binding_expired_or_invalid_time");
     }
     verify_key_binding_signature(record)
+}
+
+/// GossipSub and the peer-key store both reject bindings above this size.
+/// A legitimate binding is a few hundred bytes.
+pub const MAX_KEY_BINDING_BYTES: usize = 8192;
+
+/// JSON decode only. Signature, epoch, and expiry stay in `verify_key_binding`.
+pub fn decode_key_binding_bytes(bytes: &[u8]) -> Result<KeyBindingRecord, &'static str> {
+    if bytes.is_empty() {
+        return Err("key_binding_empty");
+    }
+    if bytes.len() > MAX_KEY_BINDING_BYTES {
+        return Err("key_binding_too_large");
+    }
+    serde_json::from_slice(bytes).map_err(|_| "key_binding_invalid_json")
+}
+
+/// Application handshake screen. Checks the signature and PeerId binding
+/// without the wall clock, so a fuzzer does not depend on the current time.
+/// This is not the libp2p Noise handshake and it does not admit the peer.
+pub fn screen_key_binding_bytes(bytes: &[u8]) -> Result<KeyBindingRecord, &'static str> {
+    let record = decode_key_binding_bytes(bytes)?;
+    verify_key_binding_signature(&record)?;
+    Ok(record)
 }
 
 #[cfg(test)]
@@ -537,6 +561,78 @@ pub fn decrypt_for_recipient(
     let cipher = ChaCha20Poly1305::new((&key).into());
     cipher.decrypt(Nonce::from_slice(&nonce), Payload { msg: &ciphertext, aad: &aad })
         .map_err(|_| "envelope_decryption_failed")
+}
+
+/// Matches GossipSub `max_transmit_size` on the core node.
+pub const MAX_ENVELOPE_BYTES: usize = 2 * 1024 * 1024;
+
+/// JSON decode only. Recipient, time, signature, and plaintext stay in
+/// `decrypt_for_recipient`.
+pub fn decode_encrypted_envelope_bytes(bytes: &[u8]) -> Result<EncryptedEnvelope, &'static str> {
+    if bytes.is_empty() {
+        return Err("envelope_empty");
+    }
+    if bytes.len() > MAX_ENVELOPE_BYTES {
+        return Err("envelope_too_large");
+    }
+    serde_json::from_slice(bytes).map_err(|_| "envelope_invalid_json")
+}
+
+/// Field size and canonical encoding checks that do not need the recipient key.
+/// A passing screen is not decryption and is not a delivery receipt.
+pub fn screen_encrypted_envelope(envelope: &EncryptedEnvelope) -> Result<(), &'static str> {
+    if envelope.schema != ENCRYPTED_ENVELOPE_SCHEMA {
+        return Err("envelope_schema_invalid");
+    }
+    if envelope.sender_key_epoch == 0 || envelope.recipient_key_epoch == 0
+        || envelope.expires_at <= envelope.created_at
+        || envelope.expires_at - envelope.created_at > MAX_ENVELOPE_LIFETIME_SECS
+    {
+        return Err("envelope_field_size_invalid");
+    }
+    if envelope.sender_peer_id.len() > 128 || envelope.recipient_peer_id.len() > 128
+        || envelope.sender_peer_id.parse::<PeerId>().is_err()
+        || envelope.recipient_peer_id.parse::<PeerId>().is_err()
+        || envelope.ephemeral_public_key.len() != 43
+        || envelope.salt.len() != 43
+        || envelope.nonce.len() != 16
+        || envelope.message_id.len() != 22
+        || envelope.signature.len() != 86
+        || envelope.ciphertext.len() > 1_398_123
+    {
+        return Err("envelope_field_size_invalid");
+    }
+    let message_id = STANDARD_NO_PAD.decode(&envelope.message_id)
+        .map_err(|_| "invalid_message_id_encoding")?;
+    if message_id.len() != 16 || STANDARD_NO_PAD.encode(&message_id) != envelope.message_id {
+        return Err("invalid_message_id_length");
+    }
+    let ephemeral_bytes = STANDARD_NO_PAD.decode(&envelope.ephemeral_public_key)
+        .map_err(|_| "invalid_ephemeral_key_encoding")?;
+    let ephemeral_bytes: [u8; 32] = ephemeral_bytes.try_into()
+        .map_err(|_| "invalid_ephemeral_key_length")?;
+    validate_transport_public_key(&ephemeral_bytes)?;
+    let salt = STANDARD_NO_PAD.decode(&envelope.salt).map_err(|_| "invalid_salt_encoding")?;
+    if salt.len() != 32 || STANDARD_NO_PAD.encode(&salt) != envelope.salt {
+        return Err("invalid_salt_length");
+    }
+    let nonce = STANDARD_NO_PAD.decode(&envelope.nonce).map_err(|_| "invalid_nonce_encoding")?;
+    if nonce.len() != 12 || STANDARD_NO_PAD.encode(&nonce) != envelope.nonce {
+        return Err("invalid_nonce_length");
+    }
+    let ciphertext = STANDARD_NO_PAD.decode(&envelope.ciphertext)
+        .map_err(|_| "invalid_ciphertext_encoding")?;
+    if ciphertext.len() > 1_048_592 { return Err("ciphertext_too_large"); }
+    let signature = STANDARD_NO_PAD.decode(&envelope.signature)
+        .map_err(|_| "invalid_envelope_signature_encoding")?;
+    if signature.len() != 64 || STANDARD_NO_PAD.encode(&signature) != envelope.signature {
+        return Err("invalid_envelope_signature_encoding");
+    }
+    Ok(())
+}
+
+pub fn screen_encrypted_envelope_bytes(bytes: &[u8]) -> Result<(), &'static str> {
+    screen_encrypted_envelope(&decode_encrypted_envelope_bytes(bytes)?)
 }
 
 

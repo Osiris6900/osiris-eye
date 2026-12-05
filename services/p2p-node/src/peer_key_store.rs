@@ -4,7 +4,7 @@
 //! trust policy, and revocation status before calling upsert_verified.
 //! Private transport key material is never stored in this database.
 
-use crate::e2ee::KeyBindingRecord;
+use osiris_p2p_node::e2ee::KeyBindingRecord;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::{error::Error, path::{Path, PathBuf}};
 
@@ -177,7 +177,7 @@ impl PeerKeyStore {
 #[cfg(test)]
 mod tests {
     use super::PeerKeyStore;
-    use crate::e2ee::KeyBindingRecord;
+    use osiris_p2p_node::e2ee::KeyBindingRecord;
     use std::{path::PathBuf, sync::atomic::{AtomicU64, Ordering}};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
