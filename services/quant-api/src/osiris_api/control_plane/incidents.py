@@ -15,8 +15,10 @@ import json
 import time
 
 from .clock_ordering import (
+    LATEST,
     QUARANTINE,
     ClockOrderGate,
+    _check_decision,
     _clock_value,
     read_latch_reason,
     read_quarantine_reason,
@@ -262,10 +264,27 @@ class IncidentService:
                 if read_quarantine_reason(conn, row["id"]) == "peer_quarantined":
                     quarantined.append(row["id"])
             latched = read_latch_reason(conn) == "operational_kill_switch_active"
+            clock_rows = conn.execute(
+                "SELECT id, body FROM cp_documents WHERE collection=? ORDER BY id",
+                (LATEST,),
+            ).fetchall()
+            clock_decisions = []
+            for row in clock_rows:
+                decision = _check_decision(json.loads(row["body"]), row["id"])
+                clock_decisions.append({
+                    "peer_id": row["id"],
+                    "admitted": decision["admitted"],
+                    "reasons": decision["reasons"],
+                    "offset_ms": decision["offset_ms"],
+                    "evaluated_at": decision["evaluated_at"],
+                    "time_source_authenticated": False,
+                    "independent_host_verified": False,
+                })
         return {
             "open_incidents": open_incidents,
             "kill_switch_latched": latched,
             "quarantined_peers": quarantined,
+            "clock_decisions": clock_decisions,
             "live_trading_authorized": False,
             "independent_operator_accepted": False,
             "paper_kill_switch_released": False,

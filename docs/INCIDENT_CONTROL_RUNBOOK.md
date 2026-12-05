@@ -64,8 +64,9 @@ recovered, and admitted only after resolution. The report `status` stays
    permission.
 
 Authenticated routes that change incidents require an operator MFA session.
-A bearer token is not enough. Status is readable by a viewer and is
-`Cache-Control: no-store`.
+A bearer token is not enough. Status is readable by a viewer and is `Cache-Control: no-store`. It includes
+open incidents, the latch, quarantined peers, and the latest drift decision
+for each peer. Those decisions still report `time_source_authenticated` false.
 
 ## BLOCKED (external/human)
 

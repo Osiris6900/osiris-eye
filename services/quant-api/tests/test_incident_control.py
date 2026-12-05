@@ -52,6 +52,8 @@ def test_excessive_drift_latches_until_an_operator_resolves(tmp_path):
     assert opened["independent_operator_accepted"] is False
     assert service.status()["kill_switch_latched"] is True
     assert service.status()["quarantined_peers"] == ["node"]
+    assert service.status()["clock_decisions"][0]["admitted"] is False
+    assert service.status()["clock_decisions"][0]["independent_host_verified"] is False
     gate.record_sample(sample(5, now[0]))
     with pytest.raises(ValueError, match="operational_kill_switch_active"):
         gate.admit("origin-a", 1, "event-1", now[0] * 1000, CONTENT)
