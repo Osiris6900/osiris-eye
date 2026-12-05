@@ -2557,6 +2557,13 @@ def api_paper_stress(p: dict = Body(...)):
     return _guard(stress_paper_book, p.get("as_of"), p.get("shocks"))
 
 
+@router.get("/paper/execution/collateral")
+def api_paper_collateral(as_of: str):
+    """Cash collateral from the paper book. Other query fields are ignored."""
+    from .paper_collateral import paper_collateral
+    return _guard(paper_collateral, as_of)
+
+
 @router.post("/paper/execution/initialize")
 def api_initialize(p: dict = Body(...)):
     limits = None
