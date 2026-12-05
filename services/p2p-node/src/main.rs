@@ -17,6 +17,7 @@ use peer_key_store::PeerKeyStore;
 use osiris_p2p_node::delivery_receipt::{
     create_receipt, AdmissionPolicy, DeliveryReceipt, PendingReceipts, MAX_RECEIPT_BYTES, RECEIPT_TOPIC,
 };
+use osiris_p2p_node::metrics_publish::publish_snapshot;
 use osiris_p2p_node::verified_receipt_bridge::VerifiedReceiptBridge;
 use std::{collections::{HashMap, HashSet}, env, error::Error, fs::{self, OpenOptions}, io::{BufRead, BufReader as StdBufReader, Write}, net::SocketAddr, path::PathBuf, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
@@ -2021,6 +2022,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             _ = receipt_tick.tick(), if delivery_receipts_enabled => {
                 for (recipient, message_id) in pending_receipts.expire(Instant::now()) {
                     peer_metrics.timeout(&recipient.to_string(), &message_id);
+                    publish_snapshot(&peer_metrics_tx, &peer_metrics);
                     let outcome = peer_trust.note_receipt_timeout(recipient, &message_id);
                     record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, recipient, outcome);
                     emit!("observation_delivery_unconfirmed recipient={recipient} message_id={message_id} reason=receipt_timeout");
@@ -2090,7 +2092,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 let connected_peers = snapshot.connected_peers;
                 let connected_bootstrap_peers = snapshot.bootstrap_peers_connected;
                 health_tx.send_replace(snapshot);
-                peer_metrics_tx.send_replace(peer_metrics.snapshot());
+                publish_snapshot(&peer_metrics_tx, &peer_metrics);
                 emit!(
                     "node_health status=alive ready={} peer_id={} uptime_seconds={} connected_peers={} bootstrap_peers_connected={}/{}",
                     build_health_snapshot(&peer_id, started_at, &swarm, &bootstrap_peers, relay_readiness(&relay_addresses, &active_relay_reservations), relay_addresses.len(), active_relay_reservations.len()).ready,
@@ -2339,6 +2341,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     }
                     reconnect_failures.remove(&peer_id);
                     peer_metrics.connected(&peer_id.to_string());
+                    publish_snapshot(&peer_metrics_tx, &peer_metrics);
                     emit!("peer_connected={peer_id}");
                     emit!("peer_connection_path peer={peer_id} relayed={}", endpoint.is_relayed());
                     let connected_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -2364,6 +2367,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     emit!("peer_disconnected={peer_id} cause={cause:?} remaining={num_established}");
                     if num_established == 0 {
                         peer_metrics.disconnected(&peer_id.to_string());
+                        publish_snapshot(&peer_metrics_tx, &peer_metrics);
                         let outcome = peer_trust.note_disconnect(peer_id);
                         record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, peer_id, outcome);
                         active_relay_reservations.remove(&peer_id);
@@ -2473,6 +2477,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         ) {
                             Ok(event) => {
                                 peer_metrics.verified_receipt(&event.recipient_peer_id, &event.message_id, Instant::now());
+                                publish_snapshot(&peer_metrics_tx, &peer_metrics);
                                 if let Some(bridge) = receipt_bridge.as_mut() {
                                     // Spool the verified event before dropping the pending attempt.
                                     match bridge.enqueue(&event) {
@@ -3029,6 +3034,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                                         ) {
                                             Ok(()) => {
                                                 peer_metrics.sent(&recipient_peer.to_string(), &message_id, Instant::now());
+                                                publish_snapshot(&peer_metrics_tx, &peer_metrics);
                                                 emit!("encrypted_observation_published recipient={recipient_peer} message_id={message_id} envelope_sha256={envelope_sha256} receipts_tracked=true");
                                             },
                                             Err(reason) => emit!("observation_delivery_unconfirmed recipient={recipient_peer} message_id={message_id} reason={reason}"),
