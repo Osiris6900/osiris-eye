@@ -104,6 +104,24 @@ def test_replica_convergence_signature_gap_and_atomic_rollback(tmp_path):
     assert len(left.export("a")) == 1
 
 
+def test_conflicting_replay_does_not_keep_the_rest_of_the_batch(tmp_path):
+    key = Ed25519PrivateKey.generate()
+    trusted = {"a": key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)}
+    replica = Replicator(Database(str(tmp_path / "replica.db")), trusted)
+    first = Replicator.sign("a", 1, "event-a", {"cash": "10"}, key)
+    replica.apply([first])
+    second = Replicator.sign("a", 2, "event-a2", {"cash": "11"}, key)
+    conflict = Replicator.sign("a", 1, "event-a", {"cash": "999"}, key)
+    with pytest.raises(ValueError, match="conflict"):
+        replica.apply([second, conflict])
+    exported = replica.export("a")
+    assert [row["payload"] for row in exported] == [{"cash": "10"}]
+    replay = replica.apply([first])
+    assert replay["inserted"] == 0
+    assert replay["duplicates"] == 1
+    assert replay["account_consensus_verified"] is False
+
+
 @pytest.mark.parametrize("sequence", [2**63, 10**100])
 def test_replication_integer_overflow_rejected_before_any_write(tmp_path, sequence):
     key = Ed25519PrivateKey.generate()
