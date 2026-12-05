@@ -27,6 +27,11 @@ from .paper_observation_bridge import _reference_price
 from .paper_pipeline import _account_result, _decimal, _decision
 from .paper_workflow import evaluate_paper_workflow
 from .receipt_gated_retry import AdmissionDecision, ReceiptRetryScheduler
+from .receipt_intent_trace import (
+    commit_receipt_intent_trace,
+    durable_order_state,
+    read_receipt_intent_trace,
+)
 from .risk import RiskLimits
 from .verified_receipt_consumer import VerifiedReceiptConsumer
 
@@ -226,6 +231,13 @@ def execute_receipted_observation(
         actual = execution.get_paper_order(trace_id)
         if actual is not None and actual.get("origin_reference") != fingerprint:
             raise ValueError("receipt_paper_origin_unbound")
+        stored_trace = prior.get("intent_trace")
+        if stored_trace is not None:
+            durable = read_receipt_intent_trace(
+                stored_trace["event_id"], stored_trace["paper_order_trace_id"]
+            )
+            if durable != stored_trace:
+                raise ValueError("receipt_intent_trace_missing")
         return {
             **_account_result({**prior, "replayed": True}),
             "current_risk": workflow["risk"],
@@ -296,5 +308,18 @@ def execute_receipted_observation(
         and result["order"].get("origin_reference") != fingerprint
     ):
         raise ValueError("receipt_paper_origin_unbound")
+    result["intent_trace"] = commit_receipt_intent_trace(
+        event=event,
+        trace_id=trace_id,
+        strategy_id=strategy_id,
+        observation_key=observation_key,
+        side=side,
+        quantity=execution._canonical(qty),
+        price=execution._canonical(price),
+        fee=execution._canonical(cost),
+        intent_status=workflow["paper_order_intent"]["status"],
+        order_state=durable_order_state(result["order"]),
+        fingerprint=fingerprint,
+    )
     _decision(trace_id, fingerprint, result)
     return {**result, "current_risk": workflow["risk"]}

@@ -1,0 +1,63 @@
+# Receipt → ledger → paper intent trace
+
+Issue #367 asks for one trace across an authenticated Rust receipt, the Python
+ledger, and the paper OMS. `execute_receipted_observation` now writes that
+link into the canonical paper database before it archives the pipeline
+decision.
+
+| Id | Meaning |
+| --- | --- |
+| `event_id` | Verified receipt event stored by the Python consumer |
+| `ledger_correlation_id` | SHA-256 of `(message_id, recipient_peer_id, envelope_sha256)` |
+| `paper_intent_id` | SHA-256 of that correlation plus the strategy, observation, economics, intent status, and durable order state |
+| `paper_order_trace_id` | Existing `receipt-paper-…` client order id |
+
+The same receipt and economics return the original row. A different outcome
+for that pair fails closed. A risk block is stored as `BLOCKED_BY_RISK` /
+`not_submitted` and does not create a fill. `live_execution` and
+`broker_order_submitted` are fixed false. A second paper-writer token cannot
+insert another row while the current lease is unexpired.
+
+Replaying a saved decision does not re-authorize it. The durable intent stays
+the first committed outcome. Current risk is still reported beside that
+history by the existing receipt path.
+
+## Single-runner evidence
+
+```bash
+python scripts/run_single_runner_receipt_intent.py --output /tmp/receipt-intent.json
+python scripts/verify_receipt_intent_artifact.py --artifact /tmp/receipt-intent.json
+```
+
+The harness delivers one verified event twice over a local socketpair, keeps
+one acknowledged ledger row, fills one paper intent, blocks a second strategy
+with the kill switch, and re-reads both files from a new Python process. The
+report schema is `osiris.single-runner-receipt-intent.v1`. Its evidence class
+is `single-runner-process`. `rust_e2ee_exercised` is false. `t19_gate_accepted`
+stays false.
+
+This does not replace `scripts/run_receipt_paper_acceptance.py`, which runs two
+local Rust E2EE nodes. It also does not satisfy
+`scripts/check_cross_module_acceptance.py`: that validator requires one real
+GitHub Actions run URL and three digest-bound stage files. Do not invent the
+URL or relabel this socketpair report as those stages.
+
+## BLOCKED (external / human)
+
+T19 stays Partial. The release inventory stays 3 evidenced / 14 partial / 3
+remaining. Unblock work a person has to do:
+
+1. Run `scripts/run_receipt_paper_acceptance.py` on the exact candidate SHA in
+   CI. Download the artifact bytes and record that downloaded SHA-256. The
+   single-runner file above is not that artifact.
+2. Provide at least two independent hosts, not one CI runner, for the same
+   receipt-delivery and ledger-restart proof. Record the host topology, the
+   duration, and the downloaded logs.
+3. Place the three stage files and one real Actions run URL where
+   `scripts/check_cross_module_acceptance.py` can read them. The checker must
+   still be allowed to leave `t19_gate_accepted` false.
+4. Obtain the independent operational acceptance named in #367 and the T19
+   reviewer signoff named in #348. A green local test cannot supply that
+   signature.
+
+Live trading stays disabled. `OSIRIS_ENABLE_LIVE_EXECUTION` refuses this path.

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -16,11 +17,21 @@ from osiris_api import paper_execution as execution
 from osiris_api.control_plane.database import digest
 from osiris_api.data_store import ResearchStore
 from osiris_api.instrument_master import InstrumentMasterStore, instrument_db_path
+from osiris_api.paper_authority import paper_writer
 from osiris_api.paper_receipt_execution import execute_receipted_observation
 from osiris_api.receipt_gated_retry import AdmissionDecision, ReceiptRetryScheduler
+from osiris_api.receipt_intent_trace import (
+    ledger_correlation_id,
+    list_receipt_intent_traces,
+    paper_intent_id,
+)
 from osiris_api.recipient_receipt_ledger import RecipientReceiptLedger
 from osiris_api.verified_receipt_consumer import VerifiedReceiptConsumer
-from osiris_api.verified_receipt_event import VERIFIED_EVENT_PROVENANCE, VERIFIED_EVENT_SCHEMA
+from osiris_api.verified_receipt_event import (
+    DUPLICATE,
+    VERIFIED_EVENT_PROVENANCE,
+    VERIFIED_EVENT_SCHEMA,
+)
 from osiris_api.verified_receipt_unix import receive_verified_receipt
 
 NOW = datetime(2026, 11, 12, 19, 0, tzinfo=UTC)
@@ -192,7 +203,7 @@ def test_acceptance_child_preserves_instrument_gate_across_crash_and_recovery(fl
     script = Path(__file__).resolve().parents[3] / "scripts/run_receipt_paper_acceptance.py"
     command = [sys.executable, str(script), "--child", str(child_input)]
     crashed = subprocess.run(
-        [*command, "--crash-after-order"], capture_output=True, text=True, timeout=30,
+        [*command, "--crash-after-order"], check=False, capture_output=True, text=True, timeout=30,
     )
     symbol = args["observation_key"].split(":")[1]
     if symbol == "PAPER-TEST":
@@ -207,7 +218,7 @@ def test_acceptance_child_preserves_instrument_gate_across_crash_and_recovery(fl
 
     assert crashed.returncode == 73, crashed.stderr
     assert execution.snapshot()["fill_count"] == 1
-    recovered = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    recovered = subprocess.run(command, check=False, capture_output=True, text=True, timeout=30)
     assert recovered.returncode == 0, recovered.stderr
     result = json.loads(recovered.stdout)
     assert result["replayed"] is True
@@ -403,3 +414,102 @@ def test_changed_rights_reference_is_not_silently_substituted_on_replay(flow):
     with pytest.raises(ValueError, match="receipt_feed_policy_changed"):
         run(flow, feed_policy=policy)
     assert execution.snapshot()["fill_count"] == 1
+
+
+def test_duplicate_receipt_delivery_persists_one_intent_trace(flow):
+    _scheduler, consumer, _store, event, _args = flow
+    ready(flow)
+    assert acknowledge(consumer, event) == DUPLICATE
+    assert consumer.ledger.counts() == {"pending": 0, "acknowledged": 1, "unconfirmed": 0}
+    first = run(flow)
+    trace = first["intent_trace"]
+    assert trace["live_execution"] is False
+    assert trace["broker_order_submitted"] is False
+    assert trace["intent_status"] == "PAPER_INTENT_APPROVED"
+    assert trace["order_state"] == "filled"
+    assert trace["event_id"] == event["event_id"]
+    assert trace["ledger_correlation_id"] == ledger_correlation_id(
+        event["message_id"], event["recipient_peer_id"], event["envelope_sha256"]
+    )
+    assert trace["paper_intent_id"] == paper_intent_id(
+        event_id=trace["event_id"],
+        ledger_correlation_id=trace["ledger_correlation_id"],
+        paper_order_trace_id=trace["paper_order_trace_id"],
+        strategy_id=trace["strategy_id"],
+        observation_key=trace["observation_key"],
+        side=trace["side"],
+        quantity=trace["quantity"],
+        price=trace["price"],
+        fee=trace["fee"],
+        intent_status=trace["intent_status"],
+        order_state=trace["order_state"],
+    )
+    assert trace["paper_order_trace_id"] == first["trace_id"]
+    replay = run(flow)
+    assert replay["replayed"] is True
+    assert replay["intent_trace"] == trace
+    assert execution.snapshot()["fill_count"] == 1
+    reopened = RecipientReceiptLedger(consumer.ledger.path)
+    assert reopened.counts()["acknowledged"] == 1
+    assert list_receipt_intent_traces(event["event_id"]) == [trace]
+    execution.set_kill_switch(True)
+    blocked = run(flow, strategy_id="fixture-blocked")
+    assert blocked["order"]["status"] == "not_submitted"
+    assert blocked["intent_trace"]["intent_status"] == "BLOCKED_BY_RISK"
+    assert blocked["intent_trace"]["order_state"] == "not_submitted"
+    assert blocked["intent_trace"]["event_id"] == trace["event_id"]
+    assert blocked["intent_trace"]["paper_intent_id"] != trace["paper_intent_id"]
+    assert blocked["live_execution"] is False
+    assert blocked["broker_order_submitted"] is False
+    assert execution.snapshot()["fill_count"] == 1
+    assert len(list_receipt_intent_traces(event["event_id"])) == 2
+
+
+def test_intent_trace_survives_a_failed_decision_save(flow, monkeypatch):
+    ready(flow)
+    import osiris_api.paper_receipt_execution as integration
+
+    original = integration._decision
+
+    def boom(run_id, fingerprint, result=None):
+        if result is not None:
+            raise RuntimeError("decision_save_failed")
+        return original(run_id, fingerprint, result)
+
+    monkeypatch.setattr(integration, "_decision", boom)
+    with pytest.raises(RuntimeError, match="decision_save_failed"):
+        run(flow)
+    assert execution.snapshot()["fill_count"] == 1
+    monkeypatch.setattr(integration, "_decision", original)
+    recovered = run(flow)
+    assert recovered["replayed"] is True
+    assert recovered["intent_trace"]["order_state"] == "filled"
+    assert recovered["intent_trace"]["live_execution"] is False
+    assert execution.snapshot()["fill_count"] == 1
+    assert list_receipt_intent_traces(recovered["intent_trace"]["event_id"]) == [
+        recovered["intent_trace"]
+    ]
+
+
+def test_tampered_intent_trace_fails_closed(flow):
+    ready(flow)
+    first = run(flow)
+    path = os.environ["OSIRIS_PAPER_EXECUTION_DB"]
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "UPDATE receipt_paper_intent_traces SET paper_intent_id=? WHERE event_id=?",
+            ("c" * 64, first["intent_trace"]["event_id"]),
+        )
+    with pytest.raises(ValueError, match="receipt_intent_trace_corrupt"):
+        run(flow)
+    assert execution.snapshot()["fill_count"] == 1
+
+
+def test_second_writer_cannot_commit_another_intent_trace(flow):
+    ready(flow)
+    run(flow)
+    execution.set_kill_switch(True)
+    with paper_writer("other-host"), pytest.raises(ValueError, match="split_brain_rejected"):
+        run(flow, strategy_id="other-host-strategy")
+    assert execution.snapshot()["fill_count"] == 1
+    assert len(list_receipt_intent_traces()) == 1
