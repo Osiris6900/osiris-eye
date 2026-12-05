@@ -64,6 +64,16 @@ revocation plan.
 - If durable persistence fails, the new revocation is rejected and is not
   published into the running policy. Fix storage and retry the signed record.
 
+## Process-local trust quarantine
+
+Score quarantine is separate from signed revocation. A lower transport-key
+epoch that the node already rejected is recorded as a sticky `epoch_rollback`
+quarantine and is denied at admission. A later higher epoch clears that sticky
+reason only; it does not raise the score and it does not lift a signed
+revocation. Set `OSIRIS_PEER_TRUST_QUARANTINE` to a persistent file when the
+tombstone must survive restart. Details, the process-level test boundary, and
+the blocked multi-host measurement are in [P2P_PEER_TRUST.md](P2P_PEER_TRUST.md).
+
 ## Operational checks and limits
 
 - Keep identity keys, transport private keys, and the revocation signing
