@@ -40,6 +40,9 @@ _INSTRUMENT_REASONS = frozenset({
     "exchange_closed",
     "instrument_halted",
     "instrument_halt_unspecified",
+    "exchange_holiday",
+    "exchange_calendar_out_of_range",
+    "exchange_calendar_unavailable",
 })
 
 
