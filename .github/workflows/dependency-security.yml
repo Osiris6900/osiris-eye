@@ -24,6 +24,8 @@ jobs:
           python -m unittest discover -s scripts -p 'test_check_dependency_inventory.py' -v
           python scripts/check_p2p_known_vulnerable_locks.py services/p2p-node/Cargo.lock
           python -m unittest discover -s scripts -p 'test_check_p2p_known_vulnerable_locks.py' -v
+          python scripts/check_t01_residual.py
+          python -m unittest discover -s scripts -p 'test_check_t01_residual.py' -v
       - name: Validate advisory coverage of all locked products offline
         run: |
           python scripts/test_scan_dependency_advisories.py
