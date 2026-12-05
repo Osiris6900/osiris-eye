@@ -1972,7 +1972,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let binding_bytes = serde_json::to_vec(&local_key_binding)?;
     let _ = swarm.behaviour_mut().gossipsub.publish(key_binding_topic.clone(), binding_bytes);
     emit!("mdns_enabled={mdns_enabled}");
-    emit!("upnp_enabled={upnp_enabled} autonat=enabled hole_punch={}", if hole_punch_enabled { "enabled" } else { "disabled" });
+    emit!(
+        "upnp_enabled={upnp_enabled} autonat={} hole_punch={}",
+        if autonat_enabled { "enabled" } else { "disabled" },
+        if hole_punch_enabled { "enabled" } else { "disabled" },
+    );
     emit!("relay_server={} auto_relay={auto_relay_enabled}", if relay_server_enabled { "enabled" } else { "disabled" });
     emit!("connection_limits pending_incoming=32 pending_outgoing={MAX_PENDING_OUTGOING} established_total=256 established_per_peer={max_connections_per_peer}");
     emit!("bootstrap_peers={}", bootstrap_peers.len());
