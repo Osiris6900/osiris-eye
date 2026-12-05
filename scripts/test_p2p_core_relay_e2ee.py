@@ -2,11 +2,14 @@
 """Exercise recipient E2EE through Circuit Relay v2 using the real core node.
 
 Topology: sender core node -> relay server -> recipient core node.  The sender
-bootstraps only the recipient's circuit address and mDNS and automatic hole
-punching are disabled on both nodes. The test asserts that the observed sender/recipient connection is
-relayed, signed encryption-key bindings are accepted durably, and the recipient
-reports the exact decrypted observation digest.  It uses fresh state and
-ephemeral localhost ports; it does not establish cross-host/NAT reachability.
+bootstraps only the recipient's circuit address. mDNS, UPnP, AutoNAT, automatic
+hole punching, auto-relay, the community seed list, and peer-cache rejoin dials
+are off, and each node gets an empty peer cache. A direct localhost dial must
+not be able to satisfy this run. The test still requires every observed
+sender/recipient connection to be relayed, signed encryption-key bindings to be
+accepted durably, and the recipient to report the exact decrypted observation
+digest. It uses fresh state and ephemeral localhost ports; it does not
+establish cross-host/NAT reachability. Laptop-mesh defaults are unchanged.
 
 Build all binaries first: cargo build --release --manifest-path
 services/p2p-node/Cargo.toml --bins
@@ -154,9 +157,19 @@ def core_environment(base: dict[str, str], tmp: Path, name: str) -> dict[str, st
         "OSIRIS_TRANSPORT_KEY_EPOCH": "1",
         "OSIRIS_REPLAY_CACHE": str(tmp / f"{name}.replay"),
         "OSIRIS_PEER_KEY_STORE": str(tmp / f"{name}.peer-keys.sqlite3"),
+        # A workspace cache from an earlier run dials stale 127.0.0.1 ports.
+        # One of those ports can be this process's new listener, which opens a
+        # direct connection and the relay-only check no longer proves the path.
+        "OSIRIS_PEER_CACHE": str(tmp / f"{name}.peer-cache.sqlite3"),
+        "OSIRIS_PEER_CACHE_DIAL_ON_START": "0",
+        "OSIRIS_BOOTSTRAP_SEED_URL": "off",
         "OSIRIS_HEALTH_HTTP_ADDR": "127.0.0.1:0",
         "OSIRIS_LISTEN_ADDR": "/ip4/127.0.0.1/tcp/0",
         "OSIRIS_MDNS_ENABLED": "0",
+        "OSIRIS_UPNP_ENABLED": "0",
+        # AutoNAT probes the direct listener. This run must not use that path.
+        "OSIRIS_AUTONAT_ENABLED": "0",
+        "OSIRIS_AUTO_RELAY": "0",
         # DCUtR otherwise races publication by upgrading the local circuit to
         # a direct connection, invalidating relay-only delivery evidence.
         "OSIRIS_HOLE_PUNCH_ENABLED": "0",
@@ -277,6 +290,10 @@ def run(binary_dir: Path | None, timeout: float, evidence: dict) -> None:
                     "recipient_exact_digest": True,
                     "no_plaintext_payload_in_logs": True,
                     "mdns_disabled": True,
+                    "upnp_disabled": True,
+                    "autonat_disabled": True,
+                    "auto_relay_disabled": True,
+                    "peer_cache_rejoin_disabled": True,
                     "hole_punch_disabled": True,
                 },
             })

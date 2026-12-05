@@ -811,6 +811,26 @@ mod tests {
     }
 
     #[test]
+    fn transport_process_defaults_are_the_laptop_mesh_not_default_deny() {
+        assert!(super::DEFAULT_MDNS_ENABLED);
+        assert!(super::DEFAULT_UPNP_ENABLED);
+        assert!(super::DEFAULT_HOLE_PUNCH_ENABLED);
+        assert!(super::DEFAULT_AUTONAT_ENABLED);
+        assert!(super::DEFAULT_AUTO_RELAY_ENABLED);
+        assert!(!super::DEFAULT_RELAY_SERVER_ENABLED);
+        assert!(!super::DEFAULT_E2EE_ENABLED);
+        assert!(!super::DEFAULT_DELIVERY_RECEIPTS_ENABLED);
+        assert_eq!(super::DEFAULT_MAX_CONNECTIONS_PER_PEER, 4);
+        assert_eq!(super::DEFAULT_LISTEN_ADDR, "/ip4/0.0.0.0/tcp/0");
+        assert!(super::EMBEDDED_BOOTSTRAP_SEEDS.is_empty());
+        assert!(super::parse_flag(None, "OSIRIS_AUTONAT_ENABLED", super::DEFAULT_AUTONAT_ENABLED).unwrap());
+        assert!(super::parse_flag(Some("0"), "OSIRIS_AUTONAT_ENABLED", super::DEFAULT_AUTONAT_ENABLED).unwrap() == false);
+        assert!(super::parse_flag(Some("maybe"), "OSIRIS_UPNP_ENABLED", true).is_err());
+        assert!(super::parse_mdns_enabled(Some("on")).is_err());
+        assert!(super::parse_mdns_enabled(None).unwrap());
+    }
+
+    #[test]
     fn discovery_dials_are_denied_before_transport_for_non_allowlisted_peers() {
         use libp2p::swarm::{ConnectionId, NetworkBehaviour};
         use libp2p::core::Endpoint;
@@ -840,7 +860,7 @@ struct Behaviour {
     // Every node can optionally serve as a relay for others. With many nodes
     // opted in, the mesh needs no dedicated relay VPS.
     relay_server: Toggle<relay::Behaviour>,
-    autonat: autonat::Behaviour,
+    autonat: Toggle<autonat::Behaviour>,
     // NAT-to-NAT direct connections via relayed signalling (DCUtR).
     dcutr: Toggle<dcutr::Behaviour>,
     // Ask the home router for a public port mapping so a laptop node becomes
@@ -1018,7 +1038,7 @@ fn parse_interval_secs(raw: Option<&str>, default: u64, min: u64, max: u64) -> u
 
 fn parse_per_peer_limit(raw: Option<&str>) -> Result<u32, Box<dyn Error>> {
     match raw {
-        None | Some("4") => Ok(4),
+        None | Some("4") => Ok(DEFAULT_MAX_CONNECTIONS_PER_PEER),
         Some("1") => Ok(1), Some("2") => Ok(2), Some("3") => Ok(3),
         _ => Err("OSIRIS_MAX_CONNECTIONS_PER_PEER must be 1, 2, 3 or 4".into()),
     }
@@ -1074,6 +1094,21 @@ const MAX_SEED_FILE_BYTES: u64 = 65_536;
 const MAX_SEED_PEERS: usize = 128;
 const DEFAULT_BOOTSTRAP_SEED_URL: &str =
     "https://raw.githubusercontent.com/Osiris6900/osiris-eye/main/deploy/p2p/bootstrap-peers.txt";
+
+/// Process defaults for the core node. These are the laptop-mesh defaults,
+/// not a default-deny posture. `docs/P2P_TRANSPORT_THREAT_MODEL.md` records
+/// the operator profile that turns the optional exposures off. Do not flip
+/// these constants without that document and a regression test.
+const DEFAULT_MDNS_ENABLED: bool = true;
+const DEFAULT_UPNP_ENABLED: bool = true;
+const DEFAULT_HOLE_PUNCH_ENABLED: bool = true;
+const DEFAULT_AUTONAT_ENABLED: bool = true;
+const DEFAULT_RELAY_SERVER_ENABLED: bool = false;
+const DEFAULT_AUTO_RELAY_ENABLED: bool = true;
+const DEFAULT_E2EE_ENABLED: bool = false;
+const DEFAULT_DELIVERY_RECEIPTS_ENABLED: bool = false;
+const DEFAULT_LISTEN_ADDR: &str = "/ip4/0.0.0.0/tcp/0";
+const DEFAULT_MAX_CONNECTIONS_PER_PEER: u32 = 4;
 
 /// A reservation endpoint must identify the relay, not an application recipient.
 /// Circuit recipient addresses belong in OSIRIS_BOOTSTRAP_PEERS instead.
@@ -1248,7 +1283,8 @@ async fn wait_shutdown(terminate: &mut TerminateSignal) -> &'static str {
 
 fn parse_mdns_enabled(raw: Option<&str>) -> Result<bool, Box<dyn Error>> {
     match raw {
-        None | Some("1") => Ok(true),
+        None => Ok(DEFAULT_MDNS_ENABLED),
+        Some("1") => Ok(true),
         Some("0") => Ok(false),
         _ => Err("OSIRIS_MDNS_ENABLED must be 0 or 1".into()),
     }
@@ -1546,12 +1582,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Ok(value) if value == "1" => true,
         Ok(value) if value == "0" => false,
         Ok(_) => return Err("OSIRIS_E2EE_ENABLED must be 0 or 1".into()),
-        Err(env::VarError::NotPresent) => false,
+        Err(env::VarError::NotPresent) => DEFAULT_E2EE_ENABLED,
         Err(error) => return Err(error.into()),
     };
     let delivery_receipts_enabled = parse_flag(
         read_peer_setting("OSIRIS_DELIVERY_RECEIPTS")?.as_deref(),
-        "OSIRIS_DELIVERY_RECEIPTS", false,
+        "OSIRIS_DELIVERY_RECEIPTS", DEFAULT_DELIVERY_RECEIPTS_ENABLED,
     )?;
     if delivery_receipts_enabled && !e2ee_enabled {
         return Err("OSIRIS_DELIVERY_RECEIPTS requires OSIRIS_E2EE_ENABLED=1".into());
@@ -1592,13 +1628,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // with no manual firewall work. AutoNAT observes the result. DCUtR
     // upgrades relayed connections to direct ones. All default on; set to 0
     // to disable.
-    let upnp_enabled = parse_flag(read_peer_setting("OSIRIS_UPNP_ENABLED")?.as_deref(), "OSIRIS_UPNP_ENABLED", true)?;
-    let hole_punch_enabled = parse_flag(read_peer_setting("OSIRIS_HOLE_PUNCH_ENABLED")?.as_deref(), "OSIRIS_HOLE_PUNCH_ENABLED", true)?;
+    let upnp_enabled = parse_flag(read_peer_setting("OSIRIS_UPNP_ENABLED")?.as_deref(), "OSIRIS_UPNP_ENABLED", DEFAULT_UPNP_ENABLED)?;
+    let hole_punch_enabled = parse_flag(read_peer_setting("OSIRIS_HOLE_PUNCH_ENABLED")?.as_deref(), "OSIRIS_HOLE_PUNCH_ENABLED", DEFAULT_HOLE_PUNCH_ENABLED)?;
+    // AutoNAT probes whether this node is publicly reachable. It does not
+    // open ports by itself. Unset stays on; OSIRIS_AUTONAT_ENABLED=0 disables it.
+    let autonat_enabled = parse_flag(read_peer_setting("OSIRIS_AUTONAT_ENABLED")?.as_deref(), "OSIRIS_AUTONAT_ENABLED", DEFAULT_AUTONAT_ENABLED)?;
     // Opt-in: also serve as a relay for other nodes. With enough nodes opted
     // in, the mesh needs no dedicated relay server at all.
-    let relay_server_enabled = parse_flag(read_peer_setting("OSIRIS_RELAY_SERVER")?.as_deref(), "OSIRIS_RELAY_SERVER", false)?;
+    let relay_server_enabled = parse_flag(read_peer_setting("OSIRIS_RELAY_SERVER")?.as_deref(), "OSIRIS_RELAY_SERVER", DEFAULT_RELAY_SERVER_ENABLED)?;
     // Without a configured relay, borrow reservations from connected peers.
-    let auto_relay_enabled = parse_flag(read_peer_setting("OSIRIS_AUTO_RELAY")?.as_deref(), "OSIRIS_AUTO_RELAY", true)?;
+    let auto_relay_enabled = parse_flag(read_peer_setting("OSIRIS_AUTO_RELAY")?.as_deref(), "OSIRIS_AUTO_RELAY", DEFAULT_AUTO_RELAY_ENABLED)?;
     let (relay_transport, relay_behaviour) = relay::client::new(peer_id);
     let mut behaviour = Behaviour {
         peer_allowlist: None.into(),
@@ -1619,7 +1658,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         relay_server: if relay_server_enabled {
             Some(relay::Behaviour::new(peer_id, embedded_relay_config()))
         } else { None }.into(),
-        autonat: autonat::Behaviour::new(peer_id, autonat::Config::default()),
+        autonat: if autonat_enabled {
+            Some(autonat::Behaviour::new(peer_id, autonat::Config::default()))
+        } else { None }.into(),
         dcutr: if hole_punch_enabled {
             Some(dcutr::Behaviour::new(peer_id))
         } else { None }.into(),
@@ -1667,7 +1708,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let listen: Multiaddr = env::var("OSIRIS_LISTEN_ADDR")
-        .unwrap_or_else(|_| "/ip4/0.0.0.0/tcp/0".to_owned())
+        .unwrap_or_else(|_| DEFAULT_LISTEN_ADDR.to_owned())
         .parse()?;
     swarm.listen_on(listen)?;
 
@@ -1931,7 +1972,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let binding_bytes = serde_json::to_vec(&local_key_binding)?;
     let _ = swarm.behaviour_mut().gossipsub.publish(key_binding_topic.clone(), binding_bytes);
     emit!("mdns_enabled={mdns_enabled}");
-    emit!("upnp_enabled={upnp_enabled} autonat=enabled hole_punch={}", if hole_punch_enabled { "enabled" } else { "disabled" });
+    emit!(
+        "upnp_enabled={upnp_enabled} autonat={} hole_punch={}",
+        if autonat_enabled { "enabled" } else { "disabled" },
+        if hole_punch_enabled { "enabled" } else { "disabled" },
+    );
     emit!("relay_server={} auto_relay={auto_relay_enabled}", if relay_server_enabled { "enabled" } else { "disabled" });
     emit!("connection_limits pending_incoming=32 pending_outgoing={MAX_PENDING_OUTGOING} established_total=256 established_per_peer={max_connections_per_peer}");
     emit!("bootstrap_peers={}", bootstrap_peers.len());
