@@ -224,6 +224,16 @@ def test_acceptance_child_preserves_instrument_gate_across_crash_and_recovery(fl
     assert result["replayed"] is True
     assert result["account"]["cash"] == "799"
     assert result["account"]["unrealized_pnl"] == "-1"
+    trace = result["intent_trace"]
+    assert trace["schema"] == "osiris.receipt-intent-trace.v1"
+    assert trace["order_state"] == "filled"
+    assert trace["intent_status"] == "PAPER_INTENT_APPROVED"
+    assert trace["live_execution"] is False
+    assert trace["broker_order_submitted"] is False
+    assert trace["paper_order_trace_id"] == result["trace_id"]
+    assert trace["event_id"] == result["receipt"]["event_id"]
+    assert len(trace["ledger_correlation_id"]) == 64
+    assert len(trace["paper_intent_id"]) == 64
     assert result["reconciliation"]["passed"] is True
     assert execution.snapshot()["fill_count"] == 1
     catalog = InstrumentMasterStore(instrument_db_path())
