@@ -4,7 +4,7 @@ JSON input: {orders:[{id,symbol,side,quantity}],fills:[{id,order_id,quantity,pri
 Detects duplicate IDs, orphan fills, overfills, and invalid economics.
 """
 import argparse
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, DecimalException, Inexact, InvalidOperation
 import json
 from pathlib import Path
 
@@ -15,18 +15,22 @@ def positive(value):
     except (InvalidOperation, TypeError):
         return None
 
-def reconcile(data):
+def reconcile(data, *, historical_replay=False):
     errors, orders, filled, fill_ids = [], {}, {}, set()
     if not isinstance(data, dict) or not isinstance(data.get("orders"), list) or not isinstance(data.get("fills"), list):
         return {"passed": False, "errors": ["orders and fills arrays required"]}
+    kill_switch_active = data.get("kill_switch_active", False)
+    market_data_fresh = data.get("market_data_fresh", True)
+    if type(kill_switch_active) is not bool or type(market_data_fresh) is not bool:
+        return {"passed": False, "errors": ["invalid execution gate configuration"]}
     # Global paper execution gates: a disabled feed or operator kill switch
     # blocks every new fill, regardless of the rest of the ledger's validity.
-    if data.get("kill_switch_active") is True and data["fills"]:
+    if not historical_replay and kill_switch_active and data["fills"]:
         return {"passed": False, "errors": ["kill switch active: paper fills blocked"]}
-    if data.get("market_data_fresh") is False and data["fills"]:
+    if not historical_replay and not market_data_fresh and data["fills"]:
         return {"passed": False, "errors": ["stale market data: paper fills blocked"]}
-    if data.get("kill_switch_active", False) not in (True, False) or data.get("market_data_fresh", True) not in (True, False):
-        return {"passed": False, "errors": ["invalid execution gate configuration"]}
+    accounting = Context(prec=28)
+    accounting.traps[Inexact] = True
     for order in data["orders"]:
         if not isinstance(order, dict):
             errors.append("invalid order object"); continue
@@ -48,11 +52,15 @@ def reconcile(data):
             errors.append("missing or duplicate fill id"); continue
         fill_ids.add(fid)
         qty, price = positive(fill.get("quantity")), positive(fill.get("price"))
-        if oid not in orders:
+        if not isinstance(oid, str) or oid not in orders:
             errors.append(f"{fid}: orphan fill"); continue
         if qty is None or price is None:
             errors.append(f"{fid}: invalid fill quantity or price"); continue
-        filled[oid] += qty
+        try:
+            filled[oid] = accounting.add(filled[oid], qty)
+        except DecimalException:
+            errors.append(f"{fid}: fill quantity outside accounting range")
+            continue
         if orders[oid] is not None and filled[oid] > orders[oid]:
             errors.append(f"{oid}: overfilled")
     # Deterministic cash/position replay in fill order; no broker or network access.
@@ -73,7 +81,7 @@ def reconcile(data):
         if not isinstance(fill, dict):
             continue
         fid, oid = fill.get("id"), fill.get("order_id")
-        if not isinstance(fid, str) or fid in seen:
+        if not isinstance(fid, str) or not fid or not isinstance(oid, str) or fid in seen:
             continue
         seen.add(fid)
         order = order_meta.get(oid)
@@ -82,18 +90,24 @@ def reconcile(data):
             continue
         symbol = order["symbol"]
         position = positions.get(symbol, Decimal("0"))
-        if order["side"] == "buy":
-            if cash < qty * price:
-                errors.append(f"{fid}: insufficient paper cash")
-                continue
-            cash -= qty * price
-            positions[symbol] = position + qty
-        else:
-            if position < qty:
-                errors.append(f"{fid}: insufficient paper position")
-                continue
-            cash += qty * price
-            positions[symbol] = position - qty
+        try:
+            notional = accounting.multiply(qty, price)
+            if order["side"] == "buy":
+                if cash < notional:
+                    errors.append(f"{fid}: insufficient paper cash")
+                    continue
+                new_cash = accounting.subtract(cash, notional)
+                new_position = accounting.add(position, qty)
+            else:
+                if position < qty:
+                    errors.append(f"{fid}: insufficient paper position")
+                    continue
+                new_cash = accounting.add(cash, notional)
+                new_position = accounting.subtract(position, qty)
+        except DecimalException:
+            errors.append(f"{fid}: fill outside accounting range")
+            continue
+        cash, positions[symbol] = new_cash, new_position
     return {"passed": not errors, "errors": errors,
             "filled_quantity": {k: str(v) for k,v in filled.items()},
             "cash": str(cash), "positions": {k: str(v) for k,v in sorted(positions.items())}}
