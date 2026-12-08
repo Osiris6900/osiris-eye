@@ -24,6 +24,9 @@ def apply_command(snapshot, command):
     history = snapshot.get("commands")
     if not isinstance(orders, list) or not isinstance(fills, list) or not isinstance(history, dict):
         raise ValueError("invalid journal schema")
+    # Validate the persisted projection and command log before the idempotency
+    # shortcut too; otherwise a duplicate request could mask a corrupted journal.
+    recover(snapshot)
     cid = command.get("command_id")
     if not isinstance(cid, str) or not cid:
         raise ValueError("command_id required")

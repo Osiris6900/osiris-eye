@@ -77,7 +77,7 @@ class PaperOrderJournalTests(unittest.TestCase):
         self.assertEqual(recover(restored)["positions"]["BTC"], "1")
         with self.assertRaises(ValueError):
             apply_command(restored, {"command_id": "c3", "type": "order",
-                                    "order": {"id": "o2", "symbol": "BTC", "side": "buy", "quantity": "1"}})
+                                     "order": {"id": "o2", "symbol": "BTC", "side": "buy", "quantity": "1"}})
 
     def test_injected_fill_rejected_during_recovery(self):
         state, _ = apply_command(self.initial(), self.order())
@@ -120,6 +120,21 @@ class PaperOrderJournalTests(unittest.TestCase):
         state["kill_switch"] = 0
         with self.assertRaisesRegex(ValueError, "invalid execution gate configuration"):
             recover(state)
+
+    def test_command_rejects_tampered_snapshot_before_appending(self):
+        state, _ = apply_command(self.initial(), self.order())
+        state["orders"][0]["quantity"] = "999"
+        next_order = {"command_id": "c2", "type": "order",
+                      "order": {"id": "o2", "symbol": "ETH", "side": "buy", "quantity": "1"}}
+        with self.assertRaisesRegex(ValueError, "differs from command journal"):
+            apply_command(state, next_order)
+        self.assertEqual(len(state["orders"]), 1)
+
+    def test_duplicate_command_does_not_mask_tampered_snapshot(self):
+        state, _ = apply_command(self.initial(), self.order())
+        state["orders"][0]["quantity"] = "999"
+        with self.assertRaisesRegex(ValueError, "differs from command journal"):
+            apply_command(state, self.order())
 
 
 if __name__ == "__main__":
