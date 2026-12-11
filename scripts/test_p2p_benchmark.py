@@ -55,6 +55,29 @@ class RunBenchmarkTests(unittest.TestCase):
         self.assertGreater(result["peak_memory_bytes"], 0)
 
 
+    def test_exception_stops_benchmark_owned_tracing(self):
+        import tracemalloc
+
+        if tracemalloc.is_tracing():
+            self.skipTest("caller already owns tracemalloc session")
+        with self.assertRaisesRegex(ValueError, "peers_out_of_bounds"):
+            run_benchmark(peers=1, fanout=3, messages=3)
+        self.assertFalse(tracemalloc.is_tracing())
+
+    def test_preserves_caller_owned_tracing(self):
+        import tracemalloc
+
+        if tracemalloc.is_tracing():
+            self.skipTest("caller already owns tracemalloc session")
+        tracemalloc.start()
+        try:
+            result = run_benchmark(peers=10, fanout=3, messages=3, seed=13)
+            self.assertTrue(tracemalloc.is_tracing())
+            self.assertIsNone(result["peak_memory_bytes"])
+        finally:
+            tracemalloc.stop()
+
+
 class CliTests(unittest.TestCase):
     def test_json_report_schema(self):
         import io
