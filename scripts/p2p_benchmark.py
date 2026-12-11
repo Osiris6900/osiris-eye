@@ -134,16 +134,28 @@ def run_benchmark(
     seed: int = 1,
 ) -> dict[str, object]:
     """Run one simulated configuration and attach resource measurements."""
-    tracemalloc.start()
-    wall_start = time.perf_counter()
-    cpu_start = time.process_time()
-    result = simulate_gossip(
-        peers=peers, fanout=fanout, messages=messages, churn_rate=churn_rate, seed=seed
-    )
-    cpu_seconds = time.process_time() - cpu_start
-    wall_seconds = time.perf_counter() - wall_start
-    _, peak_bytes = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
+    # Do not take ownership of a caller's tracing session. In particular,
+    # starting/stopping tracemalloc here must not reset or stop instrumentation
+    # that belongs to the embedding process.
+    tracing_owned = not tracemalloc.is_tracing()
+    if tracing_owned:
+        tracemalloc.start()
+
+    peak_bytes: int | None = None
+    try:
+        wall_start = time.perf_counter()
+        cpu_start = time.process_time()
+        result = simulate_gossip(
+            peers=peers, fanout=fanout, messages=messages, churn_rate=churn_rate, seed=seed
+        )
+        cpu_seconds = time.process_time() - cpu_start
+        wall_seconds = time.perf_counter() - wall_start
+        if tracing_owned:
+            _, peak_bytes = tracemalloc.get_traced_memory()
+    finally:
+        # Cleanup also runs when validation/simulation raises.
+        if tracing_owned and tracemalloc.is_tracing():
+            tracemalloc.stop()
 
     transmissions = int(result["total_transmissions"])
     return {
