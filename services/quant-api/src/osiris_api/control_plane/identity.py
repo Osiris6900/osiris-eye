@@ -286,14 +286,27 @@ class IdentityService:
                 (hashlib.sha256(token.encode()).hexdigest(),),
             ).fetchone()
             item = json.loads(row[0]) if row else None
-        # Commit the observed clock even for an expired/revoked session.
+        # Treat persisted session data as untrusted: corruption must deny access,
+        # not turn into a 500 or widen the role carried by the session.
+        if not isinstance(item, dict) or set(item) != {
+            "actor", "role", "expires", "config_digest", "revoked"
+        }:
+            raise ValueError("invalid_session")
         if (
-            not item
-            or item["expires"] <= now
+            not isinstance(item["actor"], str)
+            or not item["actor"]
+            or item["role"] not in KNOWN_ROLES
+            or type(item["expires"]) not in (int, float)
+            or not math.isfinite(item["expires"])
+            or not isinstance(item["config_digest"], str)
+            or type(item["revoked"]) is not bool
             or item["revoked"]
+            or item["expires"] <= now
+            or not isinstance(config_digest, str)
             or not hmac.compare_digest(item["config_digest"], config_digest)
         ):
             raise ValueError("invalid_session")
+        # Commit the observed clock even for an expired/revoked session.
         return item
 
     def logout(self, token: str, config_digest: str) -> None:
