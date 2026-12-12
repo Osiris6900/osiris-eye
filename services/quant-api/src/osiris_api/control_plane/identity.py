@@ -295,6 +295,7 @@ class IdentityService:
         if (
             not isinstance(item["actor"], str)
             or not item["actor"]
+            or not isinstance(item["role"], str)
             or item["role"] not in KNOWN_ROLES
             or type(item["expires"]) not in (int, float)
             or not math.isfinite(item["expires"])
