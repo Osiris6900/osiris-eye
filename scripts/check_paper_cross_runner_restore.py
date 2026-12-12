@@ -24,6 +24,9 @@ from scripts.verify_paper_dr_artifacts import verify as verify_source
 
 
 def restore_and_verify(source: Path, output: Path) -> dict:
+    from osiris_api.control_plane.clock import use_labelled_process_clock
+
+    use_labelled_process_clock()
     if os.getenv("OSIRIS_ENABLE_LIVE_EXECUTION"):
         raise RuntimeError("live_execution_environment_refused")
     problems = verify_source(source)

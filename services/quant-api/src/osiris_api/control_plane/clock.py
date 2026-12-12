@@ -497,6 +497,32 @@ def read_host_clock_health(
     return _unknown(limit)
 
 
+def labelled_process_clock(*, source_id: str = "osiris.labelled-process") -> dict:
+    """Health for a labelled local process. It is not a host synchronization reading.
+
+    Production leaves ``OSIRIS_CLOCK_HEALTH_JSON`` unset and reads the host.
+    ``live_trading_authorized`` stays false even if a caller tries to set it.
+    """
+    return {
+        "status": "healthy",
+        "reason": "synchronized",
+        "clock_source_id": source_id,
+        "offset_ms": 0.0,
+        "uncertainty_ms": 1.0,
+        "orders_fail_closed": False,
+        "live_trading_authorized": False,
+        "network_probe": False,
+    }
+
+
+def use_labelled_process_clock(*, source_id: str = "osiris.labelled-process") -> dict:
+    """Install the labelled clock for this process and for child processes."""
+    body = labelled_process_clock(source_id=source_id)
+    install_clock_health(body)
+    os.environ[CLOCK_HEALTH_ENV] = json.dumps(body)
+    return body
+
+
 def install_clock_health(result: dict | None) -> None:
     global _health_override
     if result is not None and not isinstance(result, dict):

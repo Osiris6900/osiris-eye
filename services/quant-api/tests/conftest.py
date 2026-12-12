@@ -7,27 +7,18 @@ import json
 
 import pytest
 
-_HEALTHY = {
-    "status": "healthy",
-    "reason": "synchronized",
-    "clock_source_id": "osiris.test-health",
-    "offset_ms": 0.0,
-    "uncertainty_ms": 1.0,
-    "orders_fail_closed": False,
-    "live_trading_authorized": False,
-    "network_probe": False,
-}
-
 
 @pytest.fixture(autouse=True)
 def _healthy_paper_clock(monkeypatch):
     from osiris_api.control_plane.clock import (
         CLOCK_HEALTH_ENV,
         install_clock_health,
+        labelled_process_clock,
         reset_clock_state,
     )
 
-    install_clock_health(_HEALTHY)
-    monkeypatch.setenv(CLOCK_HEALTH_ENV, json.dumps(_HEALTHY))
+    body = labelled_process_clock(source_id="osiris.test-health")
+    install_clock_health(body)
+    monkeypatch.setenv(CLOCK_HEALTH_ENV, json.dumps(body))
     yield
     reset_clock_state()

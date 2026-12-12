@@ -60,6 +60,9 @@ def check_paper_only(value: dict) -> None:
 
 
 def run_failure_matrix(output_dir: Path, *, commit_sha: str, ci_run_url: str) -> dict:
+    from osiris_api.control_plane.clock import use_labelled_process_clock
+
+    use_labelled_process_clock()
     if not isinstance(commit_sha, str) or not SHA40.fullmatch(commit_sha):
         raise ValueError("exact_commit_required")
     if not isinstance(ci_run_url, str) or not RUN_URL.fullmatch(ci_run_url):
