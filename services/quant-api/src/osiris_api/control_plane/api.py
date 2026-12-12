@@ -18,7 +18,7 @@ from .connections import Connections
 from .database import Database, canonical
 from .experiments import ExperimentRegistry
 from .features import FeatureStore
-from .identity import IdentityService
+from .identity import ROLE_DENIALS, IdentityService
 from .models import ModelService
 from .observability import Observability
 from .replication import Replicator
@@ -85,6 +85,8 @@ def run(function, *args, **kwargs):
     try:
         return function(*args, **kwargs)
     except (ValueError, TypeError, KeyError, OverflowError) as exc:
+        if type(exc) is ValueError and str(exc) in ROLE_DENIALS:
+            raise HTTPException(403, str(exc)) from None
         raise HTTPException(422, str(exc)) from None
     except OSError:
         raise HTTPException(503, "dependent_service_unavailable") from None
@@ -357,7 +359,7 @@ def enroll(request: Request, response: Response):
         or request.client.host not in {"127.0.0.1", "::1", "testclient"}
     ):
         raise HTTPException(400, "tls_required_for_mfa")
-    seed = run(identities(db).enroll, actor["actor"])
+    seed = run(identities(db).enroll, actor["actor"], roles=[actor["role"]])
     return {"secret": seed, "algorithm": "SHA1", "digits": 6, "period": 30, "expires_seconds": 600}
 
 
@@ -404,10 +406,11 @@ def login(request: Request, response: Response, payload: dict = Body(...)):
         or request.client.host not in {"127.0.0.1", "::1", "testclient"}
     ):
         raise HTTPException(400, "tls_required_for_sessions")
+    # A body role is a request. The stored enrollment grant is the authority.
     token = run(
         identities(db).login,
         actor["actor"],
-        actor["role"],
+        payload.get("role", actor["role"]),
         payload.get("code"),
         actor["config_digest"],
     )

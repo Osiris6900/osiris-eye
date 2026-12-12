@@ -1,4 +1,9 @@
-"""RFC 6238 TOTP enrollment, replay rejection, rate limiting and opaque sessions."""
+"""RFC 6238 TOTP enrollment, replay rejection, rate limiting and opaque sessions.
+
+Enrollment stores the roles an actor is allowed to hold. ``login`` treats
+``role`` as a request and refuses unknown, missing, or ungranted roles
+without minting a session.
+"""
 
 from __future__ import annotations
 
@@ -22,6 +27,93 @@ def totp(seed: str, counter: int, *, digits: int = 6) -> str:
     offset = raw[-1] & 15
     value = struct.unpack(">I", raw[offset : offset + 4])[0] & 0x7FFFFFFF
     return str(value % 10**digits).zfill(digits)
+
+
+# Control-plane roles. Login cannot invent a role that is not in this set,
+# and enrollment cannot store one. ``viewer`` is the only default.
+KNOWN_ROLES = frozenset({"viewer", "analyst", "risk_officer", "operator", "security_admin"})
+LEAST_PRIVILEGED_ROLE = "viewer"
+ROLE_GRANTS = "role-grants"
+IDENTITY_AUDIT = "identity-audit"
+UNKNOWN_ROLE = "unknown_role"
+ROLE_NOT_GRANTED = "role_not_granted"
+ROLE_GRANT_MISSING = "role_grant_missing"
+ROLE_DENIALS = frozenset({UNKNOWN_ROLE, ROLE_NOT_GRANTED, ROLE_GRANT_MISSING})
+
+
+def _enrollment_roles(roles: object) -> list[str]:
+    """Roles recorded for a new enrollment. Omitted roles grant viewer only."""
+    if roles is None:
+        if LEAST_PRIVILEGED_ROLE not in KNOWN_ROLES:
+            raise ValueError(ROLE_GRANT_MISSING)
+        return [LEAST_PRIVILEGED_ROLE]
+    if isinstance(roles, (str, bytes)) or not isinstance(roles, (list, tuple, set, frozenset)):
+        raise ValueError("invalid_role_grant")
+    chosen = list(roles)
+    if not chosen:
+        raise ValueError("role_grant_required")
+    granted: list[str] = []
+    for role in chosen:
+        if not isinstance(role, str) or role not in KNOWN_ROLES:
+            raise ValueError(UNKNOWN_ROLE)
+        if role not in granted:
+            granted.append(role)
+    return sorted(granted)
+
+
+def _parse_granted_roles(raw: object) -> list[str] | None:
+    try:
+        body = json.loads(raw) if isinstance(raw, str) else None
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return None
+    roles = body.get("roles") if isinstance(body, dict) else None
+    if (
+        not isinstance(roles, list)
+        or not roles
+        or any(not isinstance(role, str) or role not in KNOWN_ROLES for role in roles)
+    ):
+        return None
+    return list(roles)
+
+
+def _read_granted_roles(conn, actor: str) -> list[str] | None:
+    row = conn.execute(
+        "SELECT body FROM cp_documents WHERE collection=? AND id=?",
+        (ROLE_GRANTS, actor),
+    ).fetchone()
+    if row is None:
+        return None
+    return _parse_granted_roles(row["body"])
+
+
+def _role_denial(role: object, granted: list[str] | None) -> str | None:
+    if not isinstance(role, str) or role not in KNOWN_ROLES:
+        return UNKNOWN_ROLE
+    if not granted:
+        return ROLE_GRANT_MISSING
+    if role not in granted:
+        return ROLE_NOT_GRANTED
+    return None
+
+
+def _write_role_denial(
+    conn, actor: str, role: object, granted: list[str] | None, reason: str, observed_at: float
+) -> None:
+    requested = role if isinstance(role, str) and 0 < len(role) <= 64 else None
+    entry = {
+        "schema": "osiris.identity_audit.v1",
+        "action": "login",
+        "decision": "deny",
+        "actor": actor,
+        "requested_role": requested,
+        "granted_roles": list(granted) if granted else [],
+        "reason": reason,
+        "observed_at": observed_at,
+    }
+    conn.execute(
+        "INSERT INTO cp_documents VALUES (?,?,1,?)",
+        (IDENTITY_AUDIT, secrets.token_hex(16), canonical(entry).decode()),
+    )
 
 
 class IdentityService:
@@ -66,8 +158,10 @@ class IdentityService:
         if failure is not None:
             raise failure
 
-    def enroll(self, actor: str) -> str:
+    def enroll(self, actor: str, roles: object = None) -> str:
         actor = identifier(actor)
+        # Validate before sealing so a rejected grant writes nothing.
+        granted = _enrollment_roles(roles)
         seed = base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
         sealed = self.secrets.seal("totp:" + actor, seed)
         with self._timed_transaction() as (conn, now):
@@ -86,6 +180,7 @@ class IdentityService:
             for collection, key, value in (
                 ("secrets", "totp:" + actor, sealed),
                 ("mfa", actor, state),
+                (ROLE_GRANTS, actor, {"roles": granted}),
             ):
                 conn.execute(
                     "INSERT INTO cp_documents VALUES (?,?,1,?) ON CONFLICT(collection,id) "
@@ -146,20 +241,40 @@ class IdentityService:
         return now
 
     def login(self, actor: str, role: str, code: str, config_digest: str) -> str:
-        now = self.verify(actor, code)
-        token = secrets.token_urlsafe(32)
-        key = hashlib.sha256(token.encode()).hexdigest()
-        self.db.put(
-            "sessions",
-            key,
-            {
-                "actor": actor,
-                "role": role,
-                "expires": now + 900,
-                "config_digest": config_digest,
-                "revoked": False,
-            },
-        )
+        actor = identifier(actor)
+        authenticated_at = self.verify(actor, code)
+        denial: str | None = None
+        token: str | None = None
+        with self._timed_transaction() as (conn, _observed):
+            granted = _read_granted_roles(conn, actor)
+            reason = _role_denial(role, granted)
+            if reason is not None:
+                # The caller-supplied role is not authority. Record the refusal
+                # and leave the session store untouched.
+                _write_role_denial(conn, actor, role, granted, reason, authenticated_at)
+                denial = reason
+            else:
+                token = secrets.token_urlsafe(32)
+                conn.execute(
+                    "INSERT INTO cp_documents VALUES (?,?,1,?)",
+                    (
+                        "sessions",
+                        hashlib.sha256(token.encode()).hexdigest(),
+                        canonical(
+                            {
+                                "actor": actor,
+                                "role": role,
+                                "expires": authenticated_at + 900,
+                                "config_digest": config_digest,
+                                "revoked": False,
+                            }
+                        ).decode(),
+                    ),
+                )
+        if denial is not None:
+            raise ValueError(denial)
+        if token is None:
+            raise ValueError(ROLE_GRANT_MISSING)
         return token
 
     def session(self, token: str, config_digest: str) -> dict:
