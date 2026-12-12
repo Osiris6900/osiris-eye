@@ -6,6 +6,7 @@ off. A code change here is not release acceptance.
 
 import base64
 import json
+import os
 import sqlite3
 import time
 
@@ -343,7 +344,9 @@ def test_corrupt_head_fails_closed(tmp_path):
 
 def client_for(tmp_path, monkeypatch):
     monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.db"))
-    monkeypatch.setenv("OSIRIS_CONTROL_MASTER_KEY", base64.b64encode(b"k" * 32).decode())
+    monkeypatch.setenv("OSIRIS_CONTROL_MASTER_KEY", base64.b64encode(os.urandom(32)).decode())
+    monkeypatch.setenv("OSIRIS_CONTROL_MASTER_KEY_ID", "identity-master-1")
+    monkeypatch.setenv("OSIRIS_CONTROL_MASTER_KEY_VERSION", "1")
     monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps(TOKENS))
     app = FastAPI()
     app.include_router(router)
