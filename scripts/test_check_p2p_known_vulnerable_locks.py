@@ -36,6 +36,7 @@ class VulnerableLockRatchetTests(unittest.TestCase):
             ("libsqlite3-sys", "0.38.2"),
             ("snow", "0.10.0"),
             ("curve25519-dalek", "5.0.0"),
+            ("serde_json", "1.0.154"),
             ("paste", "1.0.15"),
         ])
         self.assertEqual(
@@ -50,6 +51,7 @@ class VulnerableLockRatchetTests(unittest.TestCase):
                 ("libsqlite3-sys", "0.38.2"),
                 ("snow", "0.10.0"),
                 ("curve25519-dalek", "5.0.0"),
+                ("serde_json", "1.0.154"),
             ],
         )
         self.assertEqual(maintenance, [
@@ -67,6 +69,7 @@ class VulnerableLockRatchetTests(unittest.TestCase):
             ("libsqlite3-sys", "0.39.1"),
             ("snow", "0.10.2"),
             ("curve25519-dalek", "5.1.0"),
+            ("serde_json", "1.0.157"),
             ("paste", "1.0.15"),
         ])
         self.assertEqual(blocked, [])
