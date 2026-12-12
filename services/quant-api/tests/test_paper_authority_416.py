@@ -186,11 +186,16 @@ def test_pipeline_record_uses_the_same_fence(book):
 
 
 def test_http_body_cannot_choose_the_writer(book, monkeypatch):
+    from datetime import datetime
+
+    from osiris_api.control_plane.clock import TrustedClock, install_runtime_clock
+
+    install_runtime_clock(TrustedClock(lambda: datetime.fromisoformat(NOW), source_id="osiris.test"))
     monkeypatch.setenv("OSIRIS_PAPER_WRITER_TOKEN", "alpha")
     response = TestClient(app).post("/paper/execution/orders", json={
         "client_order_id": "http-1", "symbol": "BTC", "side": "BUY",
         "quantity": "1", "price": "100", "fee": "0",
-        "observed_at": FRESH, "now": NOW, "writer": "beta",
+        "observed_at": FRESH, "writer": "beta",
         "risk_service_available": True, "kill_switch_active": False,
     })
     assert response.status_code == 200

@@ -73,10 +73,15 @@ def test_invalid_strategy_is_rejected(book, strategy_id):
 
 
 def test_http_stores_the_strategy_tag(book):
+    from datetime import datetime
+
+    from osiris_api.control_plane.clock import TrustedClock, install_runtime_clock
+
+    install_runtime_clock(TrustedClock(lambda: datetime.fromisoformat(NOW), source_id="osiris.test"))
     response = TestClient(app).post("/paper/execution/orders", json={
         "client_order_id": "btc", "symbol": "BTC", "side": "BUY",
         "quantity": "1", "price": "100", "fee": "0",
-        "observed_at": FRESH, "now": NOW, "strategy_id": "momentum-v1",
+        "observed_at": FRESH, "strategy_id": "momentum-v1",
     })
     assert response.status_code == 200
     assert response.json()["strategy_id"] == "momentum-v1"
