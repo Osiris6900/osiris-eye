@@ -1,8 +1,14 @@
 """Paper-only stress scenario and signal conflict advisory foundations.
 
 No order execution, broker connections, automatic approvals or predictions.
+
+``resolve_signals`` blocks opposing directions. Paper decisions that carry
+provenance, confidence, horizon and expiry go through
+``resolve_paper_signal_conflicts``. That helper refuses conflicts and cannot
+authorize a live order.
 """
 from __future__ import annotations
+
 import math
 
 
@@ -74,3 +80,70 @@ def resolve_signals(signals: object) -> dict:
                            "has_conflict": len(actionable) > 1}
     return {"status": "advisory_only", "instruments": results,
             "orders_placed": 0, "live_trading_authorized": False}
+
+
+def _closed_refusal(code: str) -> dict:
+    return {
+        "schema": "osiris.paper-signal-conflict.v1",
+        "policy_version": "paper-signal-conflict-fail-closed-v1",
+        "resolution_outcome": "refused",
+        "resolution": None,
+        "refusal_reasons": [{"code": code}],
+        "elected_strategy_ids": [],
+        "live_execution_authorized": False,
+        "live_execution_enabled": False,
+        "orders_placed": 0,
+        "paper_only": True,
+    }
+
+
+def _load_signal_resolver():
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    entry = str(root / "services" / "quant-api" / "src")
+    if entry not in sys.path:
+        sys.path.insert(0, entry)
+    from osiris_api.signal_conflict_resolver import resolve_signal_conflicts
+
+    return resolve_signal_conflicts
+
+
+def _trusted_paper_decision(decision: object) -> bool:
+    if not isinstance(decision, dict):
+        return False
+    if decision.get("live_execution_authorized") is not False:
+        return False
+    if decision.get("live_execution_enabled") is not False:
+        return False
+    if decision.get("paper_only") is not True:
+        return False
+    if decision.get("orders_placed") != 0:
+        return False
+    outcome = decision.get("resolution_outcome")
+    resolution = decision.get("resolution")
+    if outcome == "refused":
+        return resolution is None
+    if outcome == "resolved":
+        return resolution in ("buy", "sell", "hold")
+    return False
+
+
+def resolve_paper_signal_conflicts(request: object) -> dict:
+    """Offline paper decision for one instrument. Never authorizes a live order.
+
+    The resolver may refuse a conflict, a stale book, or a weak consensus.
+    A result that claims live execution is discarded and replaced with a refusal.
+    """
+    try:
+        decision = _load_signal_resolver()(request)
+    except Exception:  # noqa: BLE001 — a broken resolver refuses; it cannot place an order
+        return _closed_refusal("resolver_unavailable")
+    if not _trusted_paper_decision(decision):
+        return _closed_refusal("live_authorization_forbidden")
+    decision["live_execution_authorized"] = False
+    decision["live_execution_enabled"] = False
+    decision["orders_placed"] = 0
+    decision["paper_only"] = True
+    return decision
