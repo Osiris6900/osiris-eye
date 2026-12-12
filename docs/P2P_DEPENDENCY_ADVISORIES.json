@@ -97,26 +97,26 @@
   "query": {
     "batch_size": 100,
     "batches": 7,
-    "queried_at": "2026-12-04T23:26:42Z",
+    "queried_at": "2026-12-12T01:24:54Z",
     "querybatch_url": "https://api.osv.dev/v1/querybatch",
     "service": "OSV",
     "vulnerability_url_template": "https://api.osv.dev/v1/vulns/{id}"
   },
   "schema": "osiris.dependency-advisory-report.v1",
   "source": {
-    "commit": "452c9d4c8bb7a1d391bbe7406c9477476d1e11c8",
+    "commit": "c6649a79c8d20a13332b11d112b1f243ca38bf95",
     "inputs": {
       "apps/web/package-lock.json": {
         "sha256": "5445c44f5be68dfcc5e2d9cf64685ca4cfddb3245af53fab9038807aa2d8ac87"
       },
       "crates/native-feed/Cargo.lock": {
-        "sha256": "a3245172f873236cbe927b02085f8c02c1b07a6a1d66166c54e8370524eec938"
+        "sha256": "f6be9b896c451e27c18de30e33263d9e7e6e256ef222eab608ad133d20e72880"
       },
       "crates/risk-kernel/Cargo.lock": {
         "sha256": "4323ac3971f58ff86b58615597d6fb3522b0adcd9d34368bf434d7fe4d065f0c"
       },
       "services/p2p-node/Cargo.lock": {
-        "sha256": "548831c445a195ed8ad80e76269652bc1e51a2e536adf518c6230fbb907211e1"
+        "sha256": "1ada43f3ea5871192b558d28fcab9f7efd7f58c8a22f50a313026ba56451852c"
       },
       "services/quant-api/pyproject.toml": {
         "sha256": "512fc54ed77e6e2ffcda0c5d40a3b342272cdae2792f90e51b5d159c63b98711"
