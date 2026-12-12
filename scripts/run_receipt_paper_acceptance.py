@@ -107,6 +107,9 @@ def find_binary():
 
 
 def run() -> dict:
+    from osiris_api.control_plane.clock import use_labelled_process_clock
+
+    use_labelled_process_clock()
     if os.getenv("OSIRIS_ENABLE_LIVE_EXECUTION"):
         raise RuntimeError("live_execution_environment_refused")
     before = source_snapshot()

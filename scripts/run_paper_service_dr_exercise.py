@@ -28,6 +28,10 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "services/quant-api/src"))
 sys.path.insert(0, str(ROOT))
+from osiris_api.control_plane.clock import (  # noqa: E402
+    CLOCK_HEALTH_ENV,
+    labelled_process_clock,
+)
 from scripts.run_paper_dr_exercise import digest, verify_sqlite  # noqa: E402
 
 SCHEMA = "osiris.local-paper-service-dr.v1"
@@ -128,6 +132,8 @@ class Service:
             "OSIRIS_PUBLIC_KRAKEN_ENABLED": "false",
             "OSIRIS_PUBLIC_BINANCE_ENABLED": "false",
             "OSIRIS_PUBLIC_STOOQ_ENABLED": "false",
+            # The runner may have no chrony. This fixture cannot authorize live trading.
+            CLOCK_HEALTH_ENV: json.dumps(labelled_process_clock()),
         })
         with socket.socket() as listener:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -229,11 +235,11 @@ def run(output: Path) -> dict:
             now = datetime.now(timezone.utc).isoformat()
             order = {"client_order_id": "service-dr-order", "symbol": "BTC", "side": "BUY",
                      "quantity": "2", "price": "100", "fee": "1", "working": True,
-                     "observed_at": now, "now": now}
+                     "observed_at": now}
             require(primary.call("POST", "/paper/execution/orders", order)["state"] == "accepted",
                     "working_order_not_accepted")
             first = {"client_fill_id": "service-dr-backed-up", "quantity": "1",
-                     "observed_at": now, "now": now}
+                     "observed_at": now}
             path = "/paper/execution/orders/service-dr-order/fills"
             primary.call("POST", path, first)
             expected = primary.call("GET", "/paper/execution/snapshot")
@@ -245,7 +251,7 @@ def run(output: Path) -> dict:
             backup_completed = time.monotonic()
             backup_sha = digest(backup)
             last = {"client_fill_id": "service-dr-after-backup", "quantity": "1",
-                    "observed_at": now, "now": now}
+                    "observed_at": now}
             require(primary.call("POST", path, last)["state"] == "filled", "post_backup_write_failed")
             last_acknowledged = time.monotonic()
             acknowledged = primary.call("GET", "/paper/execution/snapshot")

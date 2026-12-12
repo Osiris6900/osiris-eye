@@ -48,6 +48,9 @@ def assert_paper_only(payload: dict) -> None:
 
 
 def run(output: Path) -> dict:
+    from osiris_api.control_plane.clock import use_labelled_process_clock
+
+    use_labelled_process_clock()
     if os.getenv("OSIRIS_ENABLE_LIVE_EXECUTION"):
         raise RuntimeError("live_execution_environment_refused")
     output.mkdir(parents=True, exist_ok=True)

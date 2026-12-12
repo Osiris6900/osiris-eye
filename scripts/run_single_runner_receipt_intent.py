@@ -90,6 +90,10 @@ def _read_child(spec: Path) -> dict:
 def run(directory: Path) -> dict:
     if os.getenv("OSIRIS_ENABLE_LIVE_EXECUTION"):
         raise RuntimeError("live_execution_environment_refused")
+    from osiris_api.control_plane.clock import use_labelled_process_clock
+
+    # This process is a labelled single-runner fixture. It does not read host NTP.
+    use_labelled_process_clock()
     paper = directory / "paper.db"
     ledger_path = directory / "receipts.db"
     environment = {

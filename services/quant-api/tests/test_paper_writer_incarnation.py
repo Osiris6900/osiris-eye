@@ -149,12 +149,17 @@ def test_legacy_authority_row_rejects_a_new_incarnation(tmp_path):
 
 
 def test_http_body_cannot_choose_the_incarnation(book, monkeypatch):
+    from datetime import datetime
+
+    from osiris_api.control_plane.clock import TrustedClock, install_runtime_clock
+
+    install_runtime_clock(TrustedClock(lambda: datetime.fromisoformat(NOW), source_id="osiris.test"))
     monkeypatch.setenv("OSIRIS_PAPER_WRITER_TOKEN", "alpha")
     monkeypatch.setenv("OSIRIS_PAPER_WRITER_INCARNATION", "inc-a")
     response = TestClient(app).post("/paper/execution/orders", json={
         "client_order_id": "http-1", "symbol": "BTC", "side": "BUY",
         "quantity": "1", "price": "100", "fee": "0",
-        "observed_at": FRESH, "now": NOW, "writer": "beta", "incarnation": "inc-b",
+        "observed_at": FRESH, "writer": "beta", "incarnation": "inc-b",
         "risk_service_available": True, "kill_switch_active": False,
     })
     assert response.status_code == 200

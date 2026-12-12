@@ -204,6 +204,10 @@ def provenance() -> dict:
 
 
 def main() -> int:
+    from osiris_api.control_plane.clock import use_labelled_process_clock
+
+    # Offline acceptance is a labelled local process, not a host clock reading.
+    use_labelled_process_clock()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--live-data", action="store_true")
