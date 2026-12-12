@@ -1962,6 +1962,12 @@
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/serde_json/1.0.154"
     },
+    "serde_json@1.0.157": {
+      "checksum": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "source": "https://crates.io/api/v1/crates/serde_json/1.0.157"
+    },
     "sha1@0.10.7": {
       "checksum": "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8",
       "license": "MIT OR Apache-2.0",

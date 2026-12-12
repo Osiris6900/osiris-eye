@@ -22,6 +22,7 @@ FLOORS = (
     ("libsqlite3-sys", "0.39.0", "RUSTSEC-2026-0459 / CVE-2026-119375"),
     ("snow", "0.10.2", "RUSTSEC-2026-0626"),
     ("curve25519-dalek", "5.1.0", "RUSTSEC-2026-0620"),
+    ("serde_json", "1.0.157", "RUSTSEC-2026-0649 / RUSTSEC-2026-0650 / RUSTSEC-2026-0659"),
 )
 # RUSTSEC-2024-0436 covers every paste release and names no fixed version.
 MAINTENANCE = {"paste": "RUSTSEC-2024-0436 (unmaintained; no fixed crates.io release)"}
