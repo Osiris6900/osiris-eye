@@ -23,3 +23,7 @@ the paper book (open PRs #479 and #486), not to this function.
 `paper_position_adjusted`, `vendor_rights_verified` and `live_orders_enabled`
 are false. This is process-local arithmetic on stored rows. It is not T08
 acceptance and it is not a corporate-action feed from a vendor.
+
+`StreamSymbolNormalizer.replay` calls this function after resolving the
+provider symbol at the print's event time. The live stream cursor is a
+separate path and stays unadjusted.
