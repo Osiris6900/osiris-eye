@@ -5,6 +5,7 @@ Injected clocks only. Independent operator acceptance is not claimed.
 
 import base64
 import json
+import os
 import time
 from pathlib import Path
 
@@ -159,7 +160,9 @@ def test_corrupt_incident_head_fails_closed(tmp_path):
 
 def session(monkeypatch, tmp_path):
     monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.db"))
-    monkeypatch.setenv("OSIRIS_CONTROL_MASTER_KEY", base64.b64encode(b"k" * 32).decode())
+    monkeypatch.setenv("OSIRIS_CONTROL_MASTER_KEY", base64.b64encode(os.urandom(32)).decode())
+    monkeypatch.setenv("OSIRIS_CONTROL_MASTER_KEY_ID", "identity-master-1")
+    monkeypatch.setenv("OSIRIS_CONTROL_MASTER_KEY_VERSION", "1")
     monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps({
         "operator": "fixture-operator-token",
         "viewer": "fixture-viewer-token",
