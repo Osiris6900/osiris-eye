@@ -48,6 +48,20 @@ class NetworkIntelligenceTests(unittest.TestCase):
         data["peers"][0]["latency_ms"] = True
         self.assertIn("invalid_metric", advise(data)["errors"])
 
+    def test_ranking_does_not_grant_admission(self):
+        data = {"schema": "osiris.p2p_network_intelligence.v1",
+                "peers": [peer("healthy", 1), peer("costly", 4000)]}
+        result = advise(data)
+        self.assertEqual(result["status"], "advisory_only")
+        self.assertFalse(result["automatic_routing_enabled"])
+        self.assertFalse(result["peer_metrics_independently_verified"])
+        self.assertFalse(result["live_trading_authorized"])
+        self.assertNotIn("admit", result)
+        self.assertLess(result["ranked_peers"][0]["advisory_cost"], result["ranked_peers"][1]["advisory_cost"])
+        for ranked in result["ranked_peers"]:
+            self.assertNotIn("admit", ranked)
+            self.assertNotIn("allowlisted", ranked)
+
 
 if __name__ == "__main__":
     unittest.main()

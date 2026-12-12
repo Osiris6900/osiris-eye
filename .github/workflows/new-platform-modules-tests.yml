@@ -31,7 +31,7 @@ jobs:
           import unittest
 
           required = (
-              "p2p_network_intelligence", "p2p_intelligence_five",
+              "p2p_network_intelligence", "p2p_peer_quarantine", "p2p_intelligence_five",
               "p2p_health_intelligence_bridge", "p2p_decision_audit_chain",
               "p2p_health_audit_pipeline", "check_nine_workstreams_evidence",
           )
