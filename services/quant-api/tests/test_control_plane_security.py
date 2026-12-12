@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 import time
@@ -590,3 +591,46 @@ def test_api_login_rejects_unknown_role(api, tmp_path):
     db = Database(str(tmp_path / "control.db"))
     assert db.list("sessions") == []
     assert _audit_entry(db)["requested_role"] == "root"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("actor", None),
+        ("role", ["analyst"]),
+        ("role", "root"),
+        ("expires", "never"),
+        ("config_digest", []),
+        ("revoked", "false"),
+    ],
+)
+def test_corrupt_persisted_session_records_fail_closed(tmp_path, field, value):
+    now = [1_800_000_000.0]
+    db = Database(str(tmp_path / "identity.db"))
+    identity = IdentityService(EncryptedSecrets(db, b"a" * 32), clock=lambda: now[0])
+    seed = identity.enroll("alice", roles=["analyst"])
+    token = identity.login("alice", "analyst", totp(seed, int(now[0] // 30)), "config")
+    key = hashlib.sha256(token.encode()).hexdigest()
+    stored = db.get("sessions", key)
+    record = dict(stored["value"])
+    record[field] = value
+    db.put("sessions", key, record, expected_version=stored["version"])
+
+    with pytest.raises(ValueError, match="^invalid_session$"):
+        identity.session(token, "config")
+
+
+def test_persisted_session_requires_exact_record_shape(tmp_path):
+    now = [1_800_000_000.0]
+    db = Database(str(tmp_path / "identity.db"))
+    identity = IdentityService(EncryptedSecrets(db, b"a" * 32), clock=lambda: now[0])
+    seed = identity.enroll("alice", roles=["analyst"])
+    token = identity.login("alice", "analyst", totp(seed, int(now[0] // 30)), "config")
+    key = hashlib.sha256(token.encode()).hexdigest()
+    stored = db.get("sessions", key)
+    record = dict(stored["value"])
+    del record["actor"]
+    db.put("sessions", key, record, expected_version=stored["version"])
+
+    with pytest.raises(ValueError, match="^invalid_session$"):
+        identity.session(token, "config")
