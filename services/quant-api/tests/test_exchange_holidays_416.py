@@ -183,7 +183,7 @@ def test_pretrade_gate_uses_the_early_close():
         quantity=1, price=100, current_position_notional=0, daily_pnl=0,
         observation_time_ms=morning - 1000, decision_time_ms=morning,
         model_approved=True, feed_authenticated=True, feed_entitled=True,
-        kill_switch_active=False, symbol="AAPL",
+        kill_switch_active=False, symbol="AAPL", current_gross_exposure=0,
     )
     assert authorize_paper_order(open_session)[0] is True
 

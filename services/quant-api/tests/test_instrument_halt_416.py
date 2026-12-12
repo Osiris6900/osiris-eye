@@ -122,6 +122,6 @@ def test_pretrade_gate_uses_the_halt_window(book):
         quantity=1, price=100, current_position_notional=0, daily_pnl=0,
         observation_time_ms=opened - 1000, decision_time_ms=opened,
         model_approved=True, feed_authenticated=True, feed_entitled=True,
-        kill_switch_active=False, symbol="HALTWIN",
+        kill_switch_active=False, symbol="HALTWIN", current_gross_exposure=0,
     )
     assert authorize_paper_order(clear)[0] is True
