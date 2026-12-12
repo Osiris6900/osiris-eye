@@ -81,5 +81,116 @@ class CliTests(unittest.TestCase):
         self.assertEqual(exit_code, 2)
 
 
+class RunBenchmarkTracingRegressionTests(unittest.TestCase):
+    """Issue #538: tracing ownership and cleanup. Existing tests stay unchanged."""
+
+    def _stop_tracing_if_active(self):
+        import tracemalloc
+
+        if tracemalloc.is_tracing():
+            tracemalloc.stop()
+
+    def test_invalid_peer_count_stops_benchmark_owned_tracing(self):
+        import tracemalloc
+
+        self._stop_tracing_if_active()
+        self.assertFalse(tracemalloc.is_tracing())
+        for peers in (1, 10_000):
+            with self.assertRaises(ValueError) as caught:
+                run_benchmark(peers=peers, fanout=3, messages=1, seed=1)
+            self.assertEqual(str(caught.exception), "peers_out_of_bounds")
+            self.assertFalse(tracemalloc.is_tracing())
+
+    def test_benchmark_owned_tracing_stops_when_simulation_raises(self):
+        import tracemalloc
+        from unittest.mock import patch
+
+        self._stop_tracing_if_active()
+        with patch("p2p_benchmark.simulate_gossip", side_effect=RuntimeError("injected")):
+            with self.assertRaises(RuntimeError) as caught:
+                run_benchmark(peers=10, fanout=3, messages=1, seed=1)
+        self.assertEqual(str(caught.exception), "injected")
+        self.assertFalse(tracemalloc.is_tracing())
+
+    def test_benchmark_owned_success_stops_tracing(self):
+        import tracemalloc
+
+        self._stop_tracing_if_active()
+        result = run_benchmark(peers=10, fanout=3, messages=2, seed=3)
+        self.assertGreater(result["peak_memory_bytes"], 0)
+        self.assertFalse(tracemalloc.is_tracing())
+
+    def test_caller_owned_tracing_reports_none_and_preserves_peak(self):
+        import tracemalloc
+
+        self._stop_tracing_if_active()
+        tracemalloc.start()
+        try:
+            sentinel = bytearray(8 * 1024 * 1024)
+            _, peak_before = tracemalloc.get_traced_memory()
+            del sentinel
+            self.assertGreater(peak_before, 1024 * 1024)
+            result = run_benchmark(peers=10, fanout=3, messages=2, seed=3)
+            self.assertIsNone(result["peak_memory_bytes"])
+            for key in ("wall_seconds", "cpu_seconds", "peak_memory_bytes",
+                        "transmissions_per_second"):
+                self.assertIn(key, result)
+            self.assertGreaterEqual(result["wall_seconds"], 0.0)
+            self.assertGreaterEqual(result["cpu_seconds"], 0.0)
+            self.assertTrue(tracemalloc.is_tracing())
+            _, peak_after = tracemalloc.get_traced_memory()
+            self.assertGreaterEqual(peak_after, peak_before)
+        finally:
+            self._stop_tracing_if_active()
+
+    def test_caller_owned_tracing_survives_invalid_peer_count(self):
+        import tracemalloc
+
+        self._stop_tracing_if_active()
+        tracemalloc.start()
+        try:
+            sentinel = bytearray(8 * 1024 * 1024)
+            _, peak_before = tracemalloc.get_traced_memory()
+            del sentinel
+            with self.assertRaises(ValueError) as caught:
+                run_benchmark(peers=1, fanout=3, messages=1, seed=1)
+            self.assertEqual(str(caught.exception), "peers_out_of_bounds")
+            self.assertTrue(tracemalloc.is_tracing())
+            _, peak_after = tracemalloc.get_traced_memory()
+            self.assertGreaterEqual(peak_after, peak_before)
+        finally:
+            self._stop_tracing_if_active()
+
+    def test_cli_invalid_peer_count_stops_benchmark_owned_tracing(self):
+        import io
+        import tracemalloc
+        from contextlib import redirect_stderr
+
+        self._stop_tracing_if_active()
+        buffer = io.StringIO()
+        with redirect_stderr(buffer):
+            exit_code = main(["--peers", "1", "--fanout", "3", "--messages", "1"])
+        self.assertEqual(exit_code, 2)
+        self.assertIn("peers_out_of_bounds", buffer.getvalue())
+        self.assertFalse(tracemalloc.is_tracing())
+
+    def test_cli_success_keeps_simulated_classification_and_stops_tracing(self):
+        import io
+        import tracemalloc
+        from contextlib import redirect_stdout
+
+        self._stop_tracing_if_active()
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            exit_code = main(["--peers", "10", "--fanout", "3", "--messages", "1"])
+        self.assertEqual(exit_code, 0)
+        report = json.loads(buffer.getvalue())
+        self.assertEqual(report["result_class"], "simulated_process_local")
+        self.assertFalse(report["multi_host_evidence"])
+        self.assertFalse(report["production_readiness_evidence"])
+        self.assertGreater(report["runs"][0]["peak_memory_bytes"], 0)
+        self.assertFalse(tracemalloc.is_tracing())
+
+
 if __name__ == "__main__":
     unittest.main()

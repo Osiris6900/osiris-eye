@@ -133,17 +133,30 @@ def run_benchmark(
     churn_rate: float = 0.0,
     seed: int = 1,
 ) -> dict[str, object]:
-    """Run one simulated configuration and attach resource measurements."""
-    tracemalloc.start()
-    wall_start = time.perf_counter()
-    cpu_start = time.process_time()
-    result = simulate_gossip(
-        peers=peers, fanout=fanout, messages=messages, churn_rate=churn_rate, seed=seed
-    )
-    cpu_seconds = time.process_time() - cpu_start
-    wall_seconds = time.perf_counter() - wall_start
-    _, peak_bytes = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
+    """Run one simulated configuration and attach resource measurements.
+
+    A caller that is already tracing allocations keeps that session and its
+    peak. In that case ``peak_memory_bytes`` is None. Otherwise this function
+    starts tracing and stops it on every exit, including validation errors.
+    """
+    caller_owns_tracing = tracemalloc.is_tracing()
+    if not caller_owns_tracing:
+        tracemalloc.start()
+    try:
+        wall_start = time.perf_counter()
+        cpu_start = time.process_time()
+        result = simulate_gossip(
+            peers=peers, fanout=fanout, messages=messages, churn_rate=churn_rate, seed=seed
+        )
+        cpu_seconds = time.process_time() - cpu_start
+        wall_seconds = time.perf_counter() - wall_start
+        if caller_owns_tracing:
+            peak_bytes = None
+        else:
+            _, peak_bytes = tracemalloc.get_traced_memory()
+    finally:
+        if not caller_owns_tracing:
+            tracemalloc.stop()
 
     transmissions = int(result["total_transmissions"])
     return {
