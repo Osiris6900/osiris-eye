@@ -63,23 +63,25 @@ impl PeerMetrics {
         }
     }
     pub fn verified_receipt(&mut self, peer: &str, message_id: &str, now: Instant) {
-        if let Some(sent) = self.pending.remove(&(peer.to_owned(), message_id.to_owned())) {
-            let Some(latency) = now.checked_duration_since(sent) else { return; };
-            let elapsed = now.saturating_duration_since(self.started).as_millis() as u64;
-            if let Some(metric) = self.peer(peer) {
-                metric.cryptographically_verified_receipts = metric.cryptographically_verified_receipts.saturating_add(1);
-                if metric.latency_history.len() == 60 { metric.latency_history.pop_front(); }
-                metric.latency_history.push_back(LatencySample { elapsed_ms: elapsed, receipt_latency_ms: latency.as_millis() as u64 });
-            }
+        let key = (peer.to_owned(), message_id.to_owned());
+        let Some(latency) = self.pending.get(&key).and_then(|sent| now.checked_duration_since(*sent)) else {
+            return;
+        };
+        self.pending.remove(&key);
+        let elapsed = now.saturating_duration_since(self.started).as_millis() as u64;
+        if let Some(metric) = self.peers.get_mut(peer) {
+            metric.cryptographically_verified_receipts = metric.cryptographically_verified_receipts.saturating_add(1);
+            if metric.latency_history.len() == 60 { metric.latency_history.pop_front(); }
+            metric.latency_history.push_back(LatencySample { elapsed_ms: elapsed, receipt_latency_ms: latency.as_millis() as u64 });
         }
     }
     pub fn timeout(&mut self, peer: &str, message_id: &str) {
         if self.pending.remove(&(peer.to_owned(), message_id.to_owned())).is_some() {
-            if let Some(metric) = self.peer(peer) { metric.unconfirmed_timeouts = metric.unconfirmed_timeouts.saturating_add(1); }
+            if let Some(metric) = self.peers.get_mut(peer) { metric.unconfirmed_timeouts = metric.unconfirmed_timeouts.saturating_add(1); }
         }
     }
     pub fn snapshot(&self) -> Vec<PeerMetric> {
-        let mut result = self.peers.values().cloned().collect::<Vec<_>>();
+        let mut result: Vec<PeerMetric> = self.peers.values().cloned().collect();
         result.sort_by(|a, b| a.peer_id.cmp(&b.peer_id)); result
     }
 }
@@ -88,9 +90,30 @@ impl PeerMetrics {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn test_repeated_connection_events() {
+        let mut metrics = PeerMetrics::default();
+        metrics.connected("peer-a");
+        assert!(metrics.peers["peer-a"].connected);
+        assert_eq!(metrics.peers["peer-a"].connections, 1);
+
+        metrics.disconnected("peer-a");
+        assert!(!metrics.peers["peer-a"].connected);
+        assert_eq!(metrics.peers["peer-a"].disconnects, 1);
+
+        metrics.connected("peer-a");
+        assert!(metrics.peers["peer-a"].connected);
+        assert_eq!(metrics.peers["peer-a"].connections, 2);
+
+        let peer = metrics.snapshot().pop().unwrap();
+        assert_eq!(peer.disconnects, 1);
+        assert_eq!(peer.connections, 2);
+    }
     #[test]
     fn receipts_require_a_pending_send_and_do_not_double_count() {
-        let mut metrics = PeerMetrics::default(); let now = Instant::now();
+        let mut metrics = PeerMetrics::default();
+        let now = Instant::now();
         metrics.connected("peer-a");
         metrics.verified_receipt("peer-a", "unsolicited", now);
         metrics.sent("peer-a", "one", now);
@@ -109,5 +132,47 @@ mod tests {
         assert_eq!(metrics.snapshot()[0].latency_history.len(), 60);
         for i in 0..3000 { metrics.sent("a", &format!("pending-{i}"), now); }
         assert_eq!(metrics.pending.len(), 2048);
+    }
+
+    #[test]
+    fn test_duplicate_timeouts() {
+        let mut metrics = PeerMetrics::default();
+        let now = Instant::now();
+        metrics.connected("peer-a");
+        metrics.timeout("peer-a", "one");
+        assert_eq!(metrics.peers["peer-a"].unconfirmed_timeouts, 0);
+        metrics.sent("peer-a", "one", now);
+        metrics.timeout("peer-a", "one");
+        assert_eq!(metrics.peers["peer-a"].unconfirmed_timeouts, 1);
+        metrics.timeout("peer-a", "one");
+        assert_eq!(metrics.peers["peer-a"].unconfirmed_timeouts, 1);
+    }
+
+    #[test]
+    fn test_late_receipts() {
+        let mut metrics = PeerMetrics::default();
+        let now = Instant::now();
+        metrics.connected("peer-a");
+        metrics.sent("peer-a", "one", now);
+        assert_eq!(metrics.peers["peer-a"].published_messages, 1);
+        metrics.verified_receipt("peer-a", "one", now + Duration::from_secs(60));
+        let peer = metrics.snapshot().pop().unwrap();
+        assert_eq!(peer.cryptographically_verified_receipts, 1);
+        assert_eq!(peer.latency_history[0].receipt_latency_ms, 60_000);
+    }
+
+    #[test]
+    fn out_of_order_receipt_leaves_send_pending() {
+        let mut metrics = PeerMetrics::default();
+        let now = Instant::now();
+        metrics.connected("peer-a");
+        metrics.sent("peer-a", "one", now + Duration::from_millis(10));
+        metrics.verified_receipt("peer-a", "one", now);
+        assert_eq!(metrics.peers["peer-a"].cryptographically_verified_receipts, 0);
+        assert!(metrics.peers["peer-a"].latency_history.is_empty());
+        metrics.verified_receipt("peer-a", "one", now + Duration::from_millis(20));
+        let peer = metrics.snapshot().pop().unwrap();
+        assert_eq!(peer.cryptographically_verified_receipts, 1);
+        assert_eq!(peer.latency_history[0].receipt_latency_ms, 10);
     }
 }
