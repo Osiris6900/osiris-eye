@@ -6,11 +6,17 @@ No live hostname, automatic order activation or general-purpose broker proxy.
 from __future__ import annotations
 
 import json
+import os
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from urllib.parse import quote, urlencode
 
-from ..paper_execution import authorize_paper_submission
+from ..paper_broker_reservations import broker_binding, synchronize_broker_reservation
+from ..paper_execution import (
+    authorize_paper_submission,
+    broker_reservations_match,
+    recover_broker_intent,
+)
 from ..risk import RiskLimits
 from .database import Database, digest, identifier
 from .vendors import HttpJson
@@ -25,6 +31,9 @@ BROKER_STATES = frozenset({
 # not reopen it or accept a later fill. A genuine correction stays a break.
 TERMINAL_BROKER_STATES = frozenset({
     "filled", "canceled", "expired", "rejected", "done_for_day",
+})
+_ORDER_FIELDS = frozenset({
+    "client_order_id", "symbol", "side", "quantity", "limit_price",
 })
 
 
@@ -118,6 +127,37 @@ def money(value: object, *, positive: bool = True) -> Decimal:
     return amount
 
 
+def _saved_broker_order(state: object, client_id: str) -> dict:
+    """Require an intact saved intent belonging to the database's client key."""
+    order = state.get("order") if isinstance(state, dict) else None
+    try:
+        if not (
+            isinstance(order, dict) and set(order) == _ORDER_FIELDS
+            and identifier(order["client_order_id"]) == client_id
+            and identifier(order["symbol"]) == order["symbol"]
+            and isinstance(order["side"], str) and order["side"].upper() in {"BUY", "SELL"}
+            and digest(order) == state.get("fingerprint")
+        ):
+            raise ValueError("invalid_saved_intent")
+        money(order["quantity"])
+        money(order["limit_price"])
+    except (ValueError, TypeError):
+        raise ValueError("broker_order_contract_required") from None
+    return order
+
+
+def _retained_response(state: dict, order: dict) -> dict:
+    _saved_broker_order(state, order["client_order_id"])
+    if state["fingerprint"] != digest(order):
+        raise ValueError("order_id_conflict")
+    if state["order"] != order:
+        raise ValueError("broker_order_contract_required")
+    if state["status"] != "acknowledged":
+        raise ValueError("order_outcome_unknown_reconcile_first")
+    validate_broker_snapshot(order, state.get("response"))
+    return state["response"]
+
+
 class AlpacaPaperBroker:
     ORIGIN = "https://paper-api.alpaca.markets"
 
@@ -146,9 +186,7 @@ class AlpacaPaperBroker:
         kill_switch: bool = True,
         fresh: bool = False,
     ):
-        if not isinstance(order, dict) or set(order) != {
-            "client_order_id", "symbol", "side", "quantity", "limit_price",
-        }:
+        if not isinstance(order, dict) or set(order) != _ORDER_FIELDS:
             raise ValueError("invalid_order_shape")
         # Use the same detached intent for risk, transport and reconciliation.
         order = dict(order)
@@ -162,18 +200,12 @@ class AlpacaPaperBroker:
         # Exposure, P&L, limits, kill switch, and freshness come from the paper
         # ledger. These arguments cannot approve an order.
         _ = (limits, position, gross, daily_pnl, kill_switch, fresh)
-        try:
-            decision = authorize_paper_submission(
-                client_order_id=client_id, symbol=symbol, side=order["side"],
-                quantity=quantity, price=price,
-            )
-        except Exception:  # noqa: BLE001 - a gateway fault must not submit
-            raise ValueError("risk_service_unavailable") from None
-        if decision.get("approved") is not True:
-            raise ValueError(decision.get("reason") or "risk_service_unavailable")
         if not self.enabled:
             raise ValueError("paper_broker_not_enabled")
         fingerprint = digest(order)
+        binding = broker_binding(self.db.path, order)
+        replay_response = None
+        intents = []
         with self.db.transaction() as conn:
             row = conn.execute(
                 "SELECT body FROM cp_documents WHERE collection='broker-orders' AND id=?",
@@ -181,20 +213,69 @@ class AlpacaPaperBroker:
             ).fetchone()
             if row:
                 state = json.loads(row[0])
-                if state["fingerprint"] != fingerprint:
-                    raise ValueError("order_id_conflict")
-                if state.get("order") != order:
-                    raise ValueError("broker_order_contract_required")
-                if state["status"] != "acknowledged":
-                    raise ValueError("order_outcome_unknown_reconcile_first")
-                validate_broker_snapshot(order, state.get("response"))
-                return state["response"]
-            conn.execute(
-                "INSERT INTO cp_documents VALUES ('broker-orders',?,1,?)",
-                (client_id, json.dumps({
-                    "fingerprint": fingerprint, "status": "submitting", "order": order,
-                })),
+                replay_response = _retained_response(state, order)
+            else:
+                for retained in conn.execute(
+                    "SELECT id, body FROM cp_documents WHERE collection='broker-orders'"
+                ):
+                    try:
+                        saved = json.loads(retained["body"])
+                        intent = _saved_broker_order(saved, retained["id"])
+                        if saved.get("status") not in ("submitting", "acknowledged"):
+                            raise ValueError("invalid_saved_outcome")
+                        if saved["status"] == "acknowledged" or "response" in saved:
+                            validate_broker_snapshot(intent, saved.get("response"))
+                    except (ValueError, TypeError, RecursionError):
+                        raise ValueError("broker_order_contract_required") from None
+                    intents.append((broker_binding(self.db.path, intent), intent, saved.get("response")))
+        if replay_response is not None:
+            if os.getenv("OSIRIS_PAPER_EXECUTION_DB") and not broker_reservations_match(
+                [(binding, order, replay_response)]
+            ):
+                # Retained transport JSON is not fresh broker evidence and
+                # cannot release canonical capacity on an idempotent retry.
+                raise ValueError("order_outcome_unknown_reconcile_first")
+            return replay_response
+        # Do not nest control-DB and ledger transactions: both may share a
+        # SQLite file. The canonical commit precedes the durable send claim.
+        # A crash in between leaves capacity held, never permission to resend.
+        try:
+            if intents and not broker_reservations_match(intents):
+                raise ValueError("broker_reservation_required_reconcile_first")
+            decision = authorize_paper_submission(
+                client_order_id=client_id, symbol=symbol, side=order["side"],
+                quantity=quantity, price=price,
+                reservation_binding=binding, broker_order=order,
             )
+        except ValueError:
+            raise
+        except Exception:  # noqa: BLE001 - a gateway fault must not submit
+            raise ValueError("risk_service_unavailable") from None
+        if decision.get("approved") is not True:
+            raise ValueError(decision.get("reason") or "risk_service_unavailable")
+        reservation_replay = decision.get("reservation_replay") is True
+        if reservation_replay:
+            # A retry must not claim transport ownership from the process that
+            # just reserved capacity. Explicit reconciliation recovers orphans.
+            raise ValueError("order_outcome_unknown_reconcile_first")
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT body FROM cp_documents WHERE collection='broker-orders' AND id=?",
+                (client_id,),
+            ).fetchone()
+            if row:
+                replay_response = _retained_response(json.loads(row[0]), order)
+            else:
+                conn.execute(
+                    "INSERT INTO cp_documents VALUES ('broker-orders',?,1,?)",
+                    (client_id, json.dumps({
+                        "fingerprint": fingerprint, "status": "submitting", "order": order,
+                    })),
+                )
+        if replay_response is not None:
+            if not broker_reservations_match([(binding, order, replay_response)]):
+                raise ValueError("order_outcome_unknown_reconcile_first")
+            return replay_response
         body = {
             "client_order_id": client_id,
             "symbol": symbol,
@@ -216,30 +297,118 @@ class AlpacaPaperBroker:
              "order": order, "response": response},
             expected_version=1,
         )
+        synchronize_broker_reservation(binding, order, response)
         return response
 
     def reconcile(self, client_id: str):
+        """Verify retained identity and progress before fetching a newer snapshot."""
         client_id = identifier(client_id)
-        prior = self.db.get("broker-orders", client_id)
-        if not prior:
-            raise ValueError("unknown_client_order")
-        order = prior["value"].get("order")
-        if not isinstance(order, dict) or digest(order) != prior["value"].get("fingerprint"):
-            raise ValueError("broker_order_contract_required")
+        try:
+            prior = self.db.get("broker-orders", client_id)
+        except (ValueError, RecursionError):
+            raise ValueError("broker_order_contract_required") from None
+        if prior is None:
+            order = (recover_broker_intent(self.db.path, client_id)
+                     if os.getenv("OSIRIS_PAPER_EXECUTION_DB") else None)
+            if order is None:
+                raise ValueError("unknown_client_order")
+            try:
+                self.db.put("broker-orders", client_id, {
+                    "fingerprint": digest(order), "status": "submitting", "order": order,
+                })
+            except ValueError as exc:
+                if str(exc) != "version_conflict":
+                    raise
+            prior = self.db.get("broker-orders", client_id)
+            if prior is None:
+                raise ValueError("order_outcome_unknown_reconcile_first")
+        state = prior["value"]
+        order = _saved_broker_order(state, client_id)
+        if state.get("status") not in ("acknowledged", "submitting"):
+            raise ValueError("order_outcome_unknown_reconcile_first")
+        previous = state.get("response")
+        if state["status"] == "acknowledged" or "response" in state:
+            # Never use an absent or corrupt acknowledged snapshot as a new
+            # baseline. A genuine uncertain send has no response to validate.
+            validate_broker_snapshot(order, previous)
         response = self._request(
             "GET", "/v2/orders:by_client_order_id?" + urlencode({"client_order_id": client_id})
         )
-        validate_broker_snapshot(order, response, previous=prior["value"].get("response"))
+        validate_broker_snapshot(order, response, previous=previous)
         self.db.put(
             "broker-orders",
             client_id,
-            {**prior["value"], "status": "acknowledged", "response": response},
+            {**state, "status": "acknowledged", "response": response},
             expected_version=prior["version"],
         )
+        if os.getenv("OSIRIS_PAPER_EXECUTION_DB"):
+            synchronize_broker_reservation(broker_binding(self.db.path, order), order, response)
         return response
 
+    def fetch_execution_evidence(self, client_id: str, *, page_size: int = 100, max_pages: int = 10):
+        """Fetch actual PAPER activities; final fees and accounting remain unknown.
+
+        Only fresh provider responses reach the canonical evidence writer. A
+        control-store version conflict or failed collection cannot partially
+        replace canonical evidence or release a filled commitment.
+        """
+        from ..paper_broker_execution_evidence import collect
+        from ..paper_broker_execution_store import _persist_verified_execution_evidence
+
+        bundle = collect(self, client_id, page_size=page_size, max_pages=max_pages)
+        retained = self.db.get("broker-orders", bundle["client_order_id"])
+        if retained is None or retained["version"] != bundle["control_version"]:
+            raise ValueError("version_conflict")
+        state = retained["value"]
+        if _saved_broker_order(state, bundle["client_order_id"]) != bundle["order"]:
+            raise ValueError("broker_order_contract_required")
+        self.db.put("broker-orders", bundle["client_order_id"], {
+            **state, "status": "acknowledged", "response": bundle["after_snapshot"],
+        }, expected_version=bundle["control_version"])
+        return _persist_verified_execution_evidence(self.db.path, bundle)
+
     def cancel(self, broker_order_id: str):
-        return self._request("DELETE", "/v2/orders/" + quote(identifier(broker_order_id), safe=""))
+        """Request cancellation only for a bound, verified nonterminal order.
+
+        A DELETE result is not a terminal snapshot. Reconciliation must still
+        establish the outcome, including fills that race this request. No
+        snapshot or ledger reservation is changed here, even on transport error.
+        """
+        broker_order_id = identifier(broker_order_id)
+        if not self.enabled:
+            raise ValueError("paper_broker_not_enabled")
+        target = None
+        with self.db.transaction() as conn:
+            # Database.list is paginated; cancellation must not miss a known
+            # order beyond that page or pick one of several ambiguous bindings.
+            for row in conn.execute(
+                "SELECT id, body FROM cp_documents WHERE collection='broker-orders'"
+            ):
+                try:
+                    state = json.loads(row["body"])
+                except (ValueError, TypeError, RecursionError):
+                    continue
+                response = state.get("response") if isinstance(state, dict) else None
+                if not isinstance(response, dict) or response.get("id") != broker_order_id:
+                    continue
+                if target is not None:
+                    raise ValueError("ambiguous_broker_order")
+                target = (row["id"], state)
+        if target is None:
+            raise ValueError("unknown_broker_order")
+        client_id, state = target
+        order = _saved_broker_order(state, client_id)
+        response = state["response"]
+        if state.get("status") != "acknowledged":
+            raise ValueError("order_outcome_unknown_reconcile_first")
+        validate_broker_snapshot(order, response)
+        if response["status"] in TERMINAL_BROKER_STATES:
+            raise ValueError("broker_order_terminal")
+        if response["status"] == "pending_cancel":
+            raise ValueError("order_outcome_unknown_reconcile_first")
+        # Release the local transaction before HTTP. A newer local or remote
+        # snapshot can race the request; only reconciliation decides finality.
+        return self._request("DELETE", "/v2/orders/" + quote(response["id"], safe=""))
 
 
 def encode_fix(fields: list[tuple[int, str]]) -> bytes:
