@@ -924,3 +924,8 @@ app.include_router(ultra_fast_market_router)
 
 from .paper_pipeline import router as paper_pipeline_router
 app.include_router(paper_pipeline_router)
+
+
+# research-lab primitives (synthetic, fail-closed; no live execution)
+from .research_lab.router import router as _research_lab_router
+app.include_router(_research_lab_router)
