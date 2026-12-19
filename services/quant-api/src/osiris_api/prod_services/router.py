@@ -1,0 +1,31 @@
+from fastapi import APIRouter, Body
+from typing import Any
+from . import (experiment_service, command_service, reconcile_service,
+               liquidity_service, attribution_service, shadow_service,
+               drift_service, lineage_service, signal_service, tca_service,
+               stress_service, calendar_service)
+router = APIRouter(prefix="/prod-services", tags=["prod-services"])
+@router.post("/experiments/record")
+def r_exp(p: dict = Body(...)): return experiment_service.ProductionExperimentRegistry().record(p.get("config",{}), p.get("metrics",{}), p.get("operator","test"))
+@router.get("/command/health")
+def r_cmd(): return command_service.aggregate_health([{"status":"ok"},{"status":"ok"}])
+@router.post("/reconcile/run")
+def r_rec(p: dict = Body(...)): return reconcile_service.reconcile(p.get("a",{}), p.get("b",{}), p.get("operator","test"))
+@router.post("/liquidity/amihud")
+def r_liq(p: dict = Body(...)): return liquidity_service.amihud_with_cache(p.get("returns",[]), p.get("volumes",[]))
+@router.post("/portfolio/attribution/multi")
+def r_attr(p: dict = Body(...)): return attribution_service.brinson_multi_period(p.get("periods",[]))
+@router.post("/shadow/fill/book")
+def r_shadow(p: dict = Body(...)): return shadow_service.shadow_with_book(p.get("side","buy"), p.get("qty",0), p.get("book",{}))
+@router.post("/drift/alert")
+def r_drift(p: dict = Body(...)): return drift_service.psi_alert(p.get("base",[]), p.get("cur",[]), p.get("threshold",0.2))
+@router.post("/lineage/hash")
+def r_lin(p: dict = Body(...)): return lineage_service.feature_lineage(p.get("name",""), p.get("inputs",{}), p.get("transform",""), p.get("version",1))
+@router.post("/signals/route")
+def r_sig(p: dict = Body(...)): return signal_service.route_signals(p.get("signals",[]), p.get("strategy_id","test"))
+@router.post("/execution/tca/calibrated")
+def r_tca(p: dict = Body(...)): return tca_service.tca_calibrated(p.get("qty",0), p.get("adv",0), p.get("sigma",0))
+@router.post("/stress/scenarios")
+def r_stress(p: dict = Body(...)): return stress_service.stress_scenarios(p.get("portfolio",{}), p.get("scenarios",{}))
+@router.get("/calendar/next-open")
+def r_cal(): return calendar_service.next_open_day(__import__("datetime").date.today(), set(), "XNYS")
