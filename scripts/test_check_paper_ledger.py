@@ -71,8 +71,24 @@ class LedgerTests(unittest.TestCase):
         self.assertIn("stale market data", reconcile(d)["errors"][0])
 
     def test_invalid_gate_configuration_fails_closed(self):
+        for key in ("kill_switch_active", "market_data_fresh"):
+            for value in ("false", 0, 1, None):
+                with self.subTest(key=key, value=value):
+                    d = self.data()
+                    d[key] = value
+                    self.assertFalse(reconcile(d)["passed"])
+                    self.assertFalse(reconcile(d, historical_replay=True)["passed"])
+
+    def test_malformed_fill_order_id_fails_closed(self):
         d = self.data()
-        d["kill_switch_active"] = "false"
-        self.assertFalse(reconcile(d)["passed"])
+        d["fills"][0]["order_id"] = []
+        self.assertEqual(reconcile(d)["errors"], ["f1: orphan fill"])
+
+    def test_unrepresentable_accounting_amounts_fail_closed(self):
+        for price in ("1e1000000", "1e-1000000", "0.0000000000000000000000001"):
+            with self.subTest(price=price):
+                d = self.data()
+                d["fills"][0]["price"] = price
+                self.assertEqual(reconcile(d)["errors"], ["f1: fill outside accounting range"])
 
 if __name__=="__main__": unittest.main()
