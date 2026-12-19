@@ -1,4 +1,5 @@
 //! Deterministic risk gate. Does not submit or route orders.
+pub mod platform;
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub max_order_notional: f64,
