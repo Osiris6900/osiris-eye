@@ -929,3 +929,7 @@ app.include_router(paper_pipeline_router)
 # research-lab primitives (synthetic, fail-closed; no live execution)
 from .research_lab.router import router as _research_lab_router
 app.include_router(_research_lab_router)
+
+
+from .prod_services.router import router as _prod_router
+app.include_router(_prod_router)
