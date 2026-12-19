@@ -1,6 +1,5 @@
 //! #382 #381 #378 #377 #374 #373 #384 #383 #397 #388 #395 #396 #393 #391 #389 #392 #386
 //! Deterministic platform-hardening primitives in Rust. std-only, fail-closed.
-//! Does NOT submit or route orders; live execution stays disabled.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub fn historical_var(returns: &[f64], confidence: f64) -> Option<f64> {
