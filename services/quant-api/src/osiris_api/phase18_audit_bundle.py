@@ -1,7 +1,7 @@
 """Portable, offline-verifiable audit evidence bundles.
 
 The bundle hash covers the journal. An Ed25519 signature over that hash is
-attached when ``OSIRIS_AUDIT_SIGNING_KEY_FILE`` is set. With no key, the bundle
+attached when ``OSIRIS_AUDIT_SIGNING_KEY`` is set (env only). With no key, the bundle
 is marked unsigned and is not reported as signed. ``status`` remains the hash
 result (``valid`` or ``invalid``). ``evidence_status`` is the fail-closed
 result: ``ok``, ``tampered``, or ``unverifiable``.

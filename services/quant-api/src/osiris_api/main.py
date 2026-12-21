@@ -45,12 +45,37 @@ from .risk import check_order
 from .paper_integration import router as signed_paper_signal_router
 from .advanced_intelligence import router as intelligence_router
 
+from .secret_redaction import install_log_redaction, redact_obj, redact_text
+
+# Scrub configured env secrets from every log line (root + uvicorn/fastapi).
+install_log_redaction()
+
 app = FastAPI(
     title="OSIRIS EYE Quant API",
     version="0.2.0",
     description="Shared research API and point-in-time data store; no live execution.",
 )
 store = ResearchStore()
+
+
+@app.exception_handler(HTTPException)
+async def _redacted_http_exception(request: Request, exc: HTTPException):
+    """Error details never carry a configured secret or credential shape."""
+    detail = exc.detail
+    if isinstance(detail, str):
+        detail = redact_text(detail)
+    elif isinstance(detail, (dict, list)):
+        detail = redact_obj(detail)
+    return JSONResponse(
+        status_code=exc.status_code, content={"detail": detail},
+        headers=getattr(exc, "headers", None),
+    )
+
+
+@app.exception_handler(Exception)
+async def _redacted_unhandled_exception(request: Request, exc: Exception):
+    """Unhandled errors return a stable code, never exception text."""
+    return JSONResponse(status_code=500, content={"detail": "internal_error"})
 app.include_router(verified_paper_gate_router)
 app.include_router(signed_paper_signal_router)
 app.include_router(intelligence_router)

@@ -36,6 +36,7 @@ from osiris_api.control_plane.secrets import (
     active_secret,
     load_key_ring,
     open_identity_store,
+    open_identity_store,
     parse_key_ring,
     recognize_secret,
     rotate_purpose,
@@ -142,44 +143,41 @@ def test_strong_legacy_key_reports_its_id_and_hides_the_bytes():
     assert base64.b64encode(key).decode() not in json.dumps(described)
 
 
-def test_key_file_permissions_symlink_and_source_agreement(tmp_path):
+def test_key_files_are_refused_and_env_source_loads(tmp_path):
+    """Env-only custody: every file source is refused, whatever its mode."""
     material = os.urandom(32)
     document = _document([
         _row("identity-master", "identity-master-1", 1, "active", material),
     ])
     marker = base64.b64encode(material).decode()
-    world = tmp_path / "world.json"
-    world.write_text(document)
-    world.chmod(0o644)
-    with pytest.raises(KeyConfigurationError, match="^key_file_world_readable$") as caught:
-        load_key_ring("file:" + str(world))
-    assert marker not in str(caught.value)
-    writable = tmp_path / "writable.json"
-    writable.write_text(document)
-    writable.chmod(0o602)
-    with pytest.raises(KeyConfigurationError, match="^key_file_world_writable$"):
-        load_key_ring("file:" + str(writable))
-    grouped = tmp_path / "group.json"
-    grouped.write_text(document)
-    grouped.chmod(0o640)
-    loaded = load_key_ring("file:" + str(grouped))
-    assert loaded.active("identity-master").key_id == "identity-master-1"
-    private = tmp_path / "private.json"
-    private.write_text(document)
-    private.chmod(0o600)
+    for name, mode in (("world.json", 0o644), ("group.json", 0o640),
+                       ("private.json", 0o600)):
+        path = tmp_path / name
+        path.write_text(document)
+        path.chmod(mode)
+        with pytest.raises(KeyConfigurationError, match="^key_file_refused$") as caught:
+            load_key_ring("file:" + str(path))
+        assert marker not in str(caught.value)
+        with pytest.raises(KeyConfigurationError, match="^key_file_refused$"):
+            validate_startup_keys({"OSIRIS_KEY_RING_FILE": str(path)})
     link = tmp_path / "link.json"
-    link.symlink_to(private)
-    with pytest.raises(KeyConfigurationError, match="^key_file_symlink$"):
+    link.symlink_to(tmp_path / "private.json")
+    with pytest.raises(KeyConfigurationError, match="^key_file_refused$"):
         load_key_ring("file:" + str(link))
     from_env = load_key_ring("env:OSIRIS_KEY_RING", environ={"OSIRIS_KEY_RING": document})
-    from_file = load_key_ring("file:" + str(private))
-    assert from_env.active("identity-master").material == from_file.active("identity-master").material
+    assert from_env.active("identity-master").material == material
+    with pytest.raises(KeyConfigurationError, match="^key_file_refused$"):
+        validate_startup_keys({
+            "OSIRIS_KEY_RING": document,
+            "OSIRIS_KEY_RING_FILE": str(tmp_path / "private.json"),
+        })
     with pytest.raises(KeyConfigurationError, match="^ambiguous_key_source$"):
         validate_startup_keys({
             "OSIRIS_KEY_RING": document,
-            "OSIRIS_KEY_RING_FILE": str(private),
+            "OSIRIS_CONTROL_MASTER_KEY": marker,
+            "OSIRIS_CONTROL_MASTER_KEY_ID": "identity-master-1",
+            "OSIRIS_CONTROL_MASTER_KEY_VERSION": "1",
         })
-
 
 def test_absent_keys_do_not_fail_and_paper_mode_ignores_a_bad_ring(tmp_path):
     assert validate_startup_keys({}) == {"configured": False, "keys": []}
@@ -201,9 +199,9 @@ def test_absent_keys_do_not_fail_and_paper_mode_ignores_a_bad_ring(tmp_path):
         env=env, check=False, capture_output=True, text=True, timeout=60,
     )
     assert completed.returncode == 0, completed.stderr
-    with pytest.raises(KeyConfigurationError, match="^key_file_world_readable$"):
+    # The control plane refuses the legacy file source fail-closed.
+    with pytest.raises(KeyConfigurationError, match="^key_file_refused$"):
         validate_startup_keys({"OSIRIS_KEY_RING_FILE": str(bad)})
-
 
 def test_retired_master_key_decrypts_and_only_the_active_key_seals(tmp_path):
     db = Database(str(tmp_path / "secrets.db"))
@@ -351,43 +349,46 @@ def test_disabled_kms_refuses_without_opening_a_socket(monkeypatch):
         ExternalKmsAdapter("https://kms.example.invalid", "not-a-real-key")
 
 
-def test_keys_cli_rotates_without_printing_material(tmp_path, capsys, monkeypatch):
+def test_keys_cli_refuses_file_provisioning_and_reencrypts_from_env(
+        tmp_path, capsys, monkeypatch):
+    """Provisioning/rotation is external; the CLI never writes key files."""
     monkeypatch.delenv("OSIRIS_KEY_RING", raising=False)
     monkeypatch.delenv("OSIRIS_KEY_RING_FILE", raising=False)
     monkeypatch.delenv("OSIRIS_CONTROL_MASTER_KEY", raising=False)
-    first, second = tmp_path / "ring.json", tmp_path / "rotated.json"
+    output = tmp_path / "ring.json"
+    with pytest.raises(SystemExit) as caught:
+        main([
+            "keys", "--action", "init", "--purpose", "identity-master",
+            "--key-id", "identity-master-1", "--output", str(output),
+        ])
+    assert caught.value.code == 2
+    assert not output.exists()
+    with pytest.raises(SystemExit):
+        main([
+            "keys", "--action", "rotate", "--purpose", "identity-master",
+            "--key-id", "identity-master-2",
+        ])
+    # Re-encrypt still works from the env-injected ring, printing no material.
+    first, second = os.urandom(32), os.urandom(32)
     database = tmp_path / "control.sqlite3"
-    main([
-        "keys", "--action", "init", "--purpose", "identity-master",
-        "--key-id", "identity-master-1", "--output", str(first),
-    ])
-    init_out = capsys.readouterr().out
-    ring = load_key_ring("file:" + str(first))
-    secret = base64.b64encode(ring.active("identity-master").material).decode()
-    assert secret not in init_out
-    assert stat.S_IMODE(first.stat().st_mode) & 0o077 == 0
-    main([
-        "keys", "--action", "rotate", "--purpose", "identity-master",
-        "--key-id", "identity-master-2", "--from-ring", str(first),
-        "--output", str(second),
-    ])
-    rotate_out = capsys.readouterr().out
-    rotated = load_key_ring("file:" + str(second))
-    active = base64.b64encode(rotated.active("identity-master").material).decode()
-    assert secret not in rotate_out
-    assert active not in rotate_out
-    assert rotated.active("identity-master").key_id == "identity-master-2"
-    assert any(item.status == "retired" for item in rotated.versions("identity-master"))
-    assert stat.S_IMODE(second.stat().st_mode) & 0o077 == 0
-    monkeypatch.setenv("OSIRIS_KEY_RING_FILE", str(second))
+    monkeypatch.setenv("OSIRIS_KEY_RING", _document([
+        _row("identity-master", "identity-master-1", 1, "active", first),
+    ]))
     open_identity_store(Database(str(database))).put("provider-a", "CLI-SECRET-VALUE")
+    monkeypatch.setenv("OSIRIS_KEY_RING", _document([
+        _row("identity-master", "identity-master-1", 1, "retired", first),
+        _row("identity-master", "identity-master-2", 2, "active", second),
+    ]))
     main(["keys", "--action", "reencrypt", "--database", str(database)])
     reencrypted = capsys.readouterr().out
     assert "CLI-SECRET-VALUE" not in reencrypted
-    assert secret not in reencrypted
-    assert active not in reencrypted
+    assert base64.b64encode(first).decode() not in reencrypted
+    assert base64.b64encode(second).decode() not in reencrypted
     assert json.loads(reencrypted)["reencrypted"] == 1
-
+    main(["keys", "--action", "validate"])
+    validated = capsys.readouterr().out
+    assert base64.b64encode(second).decode() not in validated
+    assert json.loads(validated)["configured"] is True
 
 def test_other_commands_still_require_a_database(monkeypatch):
     monkeypatch.delenv("OSIRIS_CONTROL_DB", raising=False)

@@ -4,7 +4,6 @@ A key counts as present only when its value is a non-blank string that is
 not a known placeholder. Blank/placeholder values are reported as
 ``invalid`` (fail-closed) instead of silently counting as configured.
 """
-import re
 from typing import Dict
 
 _PLACEHOLDERS = frozenset({
@@ -15,12 +14,6 @@ _PLACEHOLDERS = frozenset({
 _PLACEHOLDER_PREFIXES = ("changeme", "placeholder", "replace", "your-",
                          "example-", "sample-", "dummy-", "test-secret",
                          "test-key", "insert-")
-# key=value / key: value / Bearer <token> shapes that must never reach logs.
-_INLINE_SECRET = re.compile(
-    r"(?i)[\"']?\b(api[_-]?key|access[_-]?token|auth[_-]?token|password|passwd|"
-    r"secret|private[_-]?key|client[_-]?secret)\b[\"']?(\s*[:=]\s*)"
-    r"[\"']?([^\s\"',}\]]+)")
-_BEARER = re.compile(r"(?i)\bBearer\s+\S+")
 
 
 def _is_placeholder(value: str) -> bool:
@@ -61,18 +54,12 @@ def audit(env, required) -> Dict:
 def redact(text: str, secret_values=()) -> str:
     """Strip known secret values and common inline-secret shapes from text.
 
-    Intended for log lines. Unknown secrets cannot be detected, so this is
-    a second line of defence, not a licence to log credentials.
+    Delegates to the central implementation (osiris_api.secret_redaction),
+    which also covers configured environment secrets. Intended for log
+    lines; a second line of defence, not a licence to log credentials.
     """
+    from ..secret_redaction import redact_text
+
     if not isinstance(text, str):
         return "[redacted:non-text]"
-    out = text
-    if isinstance(secret_values, (str, bytes)):
-        # A bare string is one secret, not an iterable of characters.
-        secret_values = (secret_values,)
-    for value in secret_values or ():
-        if isinstance(value, str) and len(value) >= 4:
-            out = out.replace(value, "[redacted]")
-    out = _INLINE_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}[redacted]",
-                             out)
-    return _BEARER.sub("Bearer [redacted]", out)
+    return redact_text(text, secret_values)
