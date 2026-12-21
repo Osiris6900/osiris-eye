@@ -278,7 +278,23 @@ def r_attr(p: dict[str, Any] = Body(...)):
 
 @router.get("/command/snapshot")
 def r_cmd():
-    return command.snapshot({"p2p": "ok", "risk": "foundation", "api": "ok"})
+    # No live module registry is wired here; this used to snapshot three
+    # hardcoded statuses (p2p/api "ok") and always report healthy.
+    # Fail closed as unknown; POST aggregates caller-supplied statuses.
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=503, content={
+        "overall_status": "unknown",
+        "reason": "module_health_registry_not_configured",
+        "healthy": None, "degraded": None, "total": None,
+        "live_trading_authorized": False, "research_primitive": True})
+
+
+@router.post("/command/snapshot")
+def r_cmd_aggregate(p: dict[str, Any] = Body(...)):
+    _require(p, "modules")
+    result = _guarded(command.snapshot, p["modules"])
+    return {**result, "source": "caller_supplied",
+            "independently_verified": False}
 
 
 @router.post("/capital/risk-budget")
@@ -765,10 +781,14 @@ def r_replay_admit(p: dict[str, Any] = Body(...)):
 @router.post("/gated/experiments/get", dependencies=_GATED)
 def r_exp_get(p: dict[str, Any] = Body(...)):
     _fields(p, ("experiment_id",))
+    # Record returns the full 64-char SHA-256 id (v2); the 16-char
+    # legacy prefix is still accepted when unambiguous. This route used
+    # to accept only 16 chars, rejecting every id record had just issued.
     if not isinstance(p["experiment_id"], str) \
-            or not re.fullmatch(r"[0-9a-f]{16}", p["experiment_id"]):
-        _bad("experiment_id must be a 16-char hex id")
-    record = _reg.get(p["experiment_id"])
+            or not re.fullmatch(r"[0-9a-f]{16}|[0-9a-f]{64}",
+                                p["experiment_id"]):
+        _bad("experiment_id must be a 16- or 64-char hex id")
+    record = _guarded(_reg.get, p["experiment_id"])
     if record is None:
         raise HTTPException(status_code=404, detail="experiment_not_found")
     return {"experiment_id": p["experiment_id"], **record, **_FLAGS}

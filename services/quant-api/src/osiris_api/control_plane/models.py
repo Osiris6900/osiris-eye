@@ -112,32 +112,53 @@ class ModelService:
     @staticmethod
     def verified_artifact(db: Database, model_id: str) -> dict:
         item = db.get("models", identifier(model_id))
-        if not item:
+        if not item or not isinstance(item.get("value"), dict):
             raise ValueError("model_not_found")
         artifact = dict(item["value"])
-        expected = artifact.pop("artifact_sha256")
-        if digest(artifact) != expected:
+        expected = artifact.pop("artifact_sha256", None)
+        if not isinstance(expected, str) or digest(artifact) != expected:
             raise ValueError("model_artifact_tampered")
         artifact["artifact_sha256"] = expected
         return artifact
 
     @staticmethod
     def predict_artifact(artifact: dict, features: list[float]) -> float:
-        """Pure prediction for monitoring; callers must supply a verified artifact."""
+        """Pure prediction for monitoring; callers must supply a verified artifact.
+
+        The artifact self-hash proves integrity, not shape: a crafted or
+        corrupt artifact with mismatched coefficient/mean/scale lengths
+        used to zip-truncate silently, and a zero scale raised
+        ZeroDivisionError (a 500 at the API). Validate the shape here so
+        every caller fails closed with ValueError.
+        """
+        if not isinstance(artifact, dict):
+            raise ValueError("invalid_model_artifact")
+        mean, scale = artifact.get("mean"), artifact.get("scale")
+        coefficients = artifact.get("coefficients")
+        if (
+            not isinstance(mean, list) or not isinstance(scale, list)
+            or not isinstance(coefficients, list)
+            or not 1 <= len(mean) <= 50
+            or len(scale) != len(mean)
+            or len(coefficients) != len(mean) + 1
+            or any(type(x) not in (int, float) or not math.isfinite(x)
+                   for x in (*coefficients, *mean, *scale))
+            or any(s <= 0 for s in scale)
+        ):
+            raise ValueError("invalid_model_artifact")
         if (
             not isinstance(features, list)
-            or len(features) != len(artifact["mean"])
+            or len(features) != len(mean)
             or any(
                 type(x) not in (int, float) or not math.isfinite(x) or abs(x) > 1e12
                 for x in features
             )
         ):
             raise ValueError("invalid_prediction_features")
-        value = artifact["coefficients"][0] + sum(
-            coef * (x - mean) / scale
-            for coef, x, mean, scale in zip(
-                artifact["coefficients"][1:], features, artifact["mean"], artifact["scale"]
-            )
+        value = coefficients[0] + sum(
+            coef * (x - m) / s
+            for coef, x, m, s in zip(
+                coefficients[1:], features, mean, scale, strict=True)
         )
         if not math.isfinite(value):
             raise ValueError("nonfinite_prediction")

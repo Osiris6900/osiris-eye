@@ -206,7 +206,7 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setenv("OSIRIS_CONTROL_MASTER_KEY", base64.b64encode(os.urandom(32)).decode())
     monkeypatch.setenv("OSIRIS_CONTROL_MASTER_KEY_ID", "identity-master-1")
     monkeypatch.setenv("OSIRIS_CONTROL_MASTER_KEY_VERSION", "1")
-    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps({role: "fixture-" + role for role in ("operator", "viewer")}))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps({role: "fixture-" + role + "-token" for role in ("operator", "viewer")}))
     for name in ENV:
         monkeypatch.delenv(name, raising=False)
     app = FastAPI()
@@ -215,7 +215,7 @@ def api(tmp_path, monkeypatch):
 
 
 def session(api, role):
-    headers = {"Authorization": "Bearer fixture-" + role}
+    headers = {"Authorization": "Bearer fixture-" + role + "-token"}
     seed = api.post("/control-plane/auth/enroll", headers=headers).json()["secret"]
     login = api.post("/control-plane/auth/login", headers=headers, json={"code": totp(seed, int(time.time() // 30))})
     return {"Authorization": "Session " + login.json()["session_token"]}
@@ -223,13 +223,13 @@ def session(api, role):
 
 def test_api_read_and_write_authorization_and_no_store(api):
     assert api.get("/control-plane/connections").status_code == 401
-    viewer = {"Authorization": "Bearer fixture-viewer"}
+    viewer = {"Authorization": "Bearer fixture-viewer-token"}
     response = api.get("/control-plane/connections", headers=viewer)
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     payload = {"preferences": BROKER, "expected_version": 0}
     assert api.put("/control-plane/connections", headers=viewer, json=payload).status_code == 403
-    assert api.put("/control-plane/connections", headers={"Authorization": "Bearer fixture-operator"}, json=payload).status_code == 403
+    assert api.put("/control-plane/connections", headers={"Authorization": "Bearer fixture-operator-token"}, json=payload).status_code == 403
     viewer_session = session(api, "viewer")
     assert api.put("/control-plane/connections", headers=viewer_session, json=payload).status_code == 403
     operator = session(api, "operator")

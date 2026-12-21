@@ -122,11 +122,15 @@ def offline_rl_evaluation(episodes, max_importance_weight=10.0):
 def trade_surveillance(events, cancel_ratio_threshold=0.8, burst_window_seconds=1.0):
     if not isinstance(events, list) or not events:
         raise ValueError("events must be a non-empty list")
-    if not 0 < cancel_ratio_threshold <= 1 or burst_window_seconds <= 0:
+    if isinstance(cancel_ratio_threshold, (bool, str)) \
+            or isinstance(burst_window_seconds, (bool, str)) \
+            or not 0 < cancel_ratio_threshold <= 1 or burst_window_seconds <= 0:
         raise ValueError("invalid surveillance thresholds")
     by_order = {}
     flags = []
     for i, e in enumerate(events):
+        if not isinstance(e, dict):
+            raise ValueError(f"invalid surveillance event at index {i}")
         order_id = str(e.get("order_id", "")).strip()
         action = str(e.get("action", "")).lower()
         ts = float(e.get("timestamp_seconds", float("nan")))

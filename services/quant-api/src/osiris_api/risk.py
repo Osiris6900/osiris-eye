@@ -185,6 +185,10 @@ def check_execution(
         return False, "invalid_order_or_position", True
     if not isinstance(side, str) or side.upper() not in ("BUY", "SELL"):
         return False, "invalid_order_or_position", True
+    if float(current_gross_exposure) < float(current_position_notional):
+        # Gross exposure includes this position; a smaller gross figure is
+        # inconsistent input that would bypass the gross cap (kernel mirror).
+        return False, "invalid_order_or_position", True
 
     try:
         notional = float(quantity) * float(price)

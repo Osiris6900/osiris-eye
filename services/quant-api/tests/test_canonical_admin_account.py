@@ -29,7 +29,7 @@ def account(tmp_path, monkeypatch):
     path = tmp_path / "canonical.sqlite3"
     monkeypatch.setenv("OSIRIS_PAPER_EXECUTION_DB", str(path))
     monkeypatch.setenv("OSIRIS_PAPER_LEDGER_DB", str(tmp_path / "legacy.sqlite3"))
-    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps({"analyst": "fixture-analyst"}))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps({"analyst": "fixture-analyst-token"}))
     monkeypatch.delenv("OSIRIS_ENABLE_LIVE_EXECUTION", raising=False)
     monkeypatch.delenv("OSIRIS_API_TOKEN", raising=False)
     monkeypatch.setattr(paper_pipeline_status, "_latest", None)
@@ -173,7 +173,7 @@ def test_authenticated_admin_http_account_matches_the_execution_status(account):
     order()
     with TestClient(app) as client:
         assert client.get("/admin/paper/status").status_code == 401
-        response = client.get("/admin/paper/status", headers={"Authorization": "Bearer fixture-analyst"})
+        response = client.get("/admin/paper/status", headers={"Authorization": "Bearer fixture-analyst-token"})
     assert response.status_code == 200
     body = response.json()
     canonical = execution_status()["account"]
@@ -181,4 +181,4 @@ def test_authenticated_admin_http_account_matches_the_execution_status(account):
     assert body["positions"] == canonical["positions"]
     assert body["orders"] == canonical["orders"]
     assert Decimal(body["cost_basis_gross"]) == 202
-    assert "fixture-analyst" not in response.text
+    assert "fixture-analyst-token" not in response.text

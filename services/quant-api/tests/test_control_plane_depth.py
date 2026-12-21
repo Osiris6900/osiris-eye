@@ -410,7 +410,7 @@ def api(depth, monkeypatch):
 
     monkeypatch.setenv("OSIRIS_CONTROL_DB", db.path)
     monkeypatch.setenv(
-        "OSIRIS_ADMIN_TOKENS", json.dumps({"analyst": "test-analyst", "viewer": "test-viewer"})
+        "OSIRIS_ADMIN_TOKENS", json.dumps({"analyst": "test-analyst-token", "viewer": "test-viewer-token"})
     )
     monkeypatch.setenv("OSIRIS_L2_ENTITLEMENT_REFERENCE", "fixture-only")
     service.capture("BTC-USD")
@@ -423,7 +423,7 @@ def api(depth, monkeypatch):
 def test_http_limit_reaches_actual_sweep(api):
     response = api.post(
         "/control-plane/depth/BTC-USD/impact",
-        headers={"Authorization": "Bearer test-analyst"},
+        headers={"Authorization": "Bearer test-analyst-token"},
         json={"side": "buy", "quantity": "3", "limit_price": "101"},
     )
     assert response.status_code == 200, response.text
@@ -446,13 +446,13 @@ def test_http_limit_reaches_actual_sweep(api):
 def test_http_bad_economics_are_validation_errors(api, payload):
     response = api.post(
         "/control-plane/depth/BTC-USD/impact",
-        headers={"Authorization": "Bearer test-analyst"},
+        headers={"Authorization": "Bearer test-analyst-token"},
         json=payload,
     )
     assert response.status_code == 422
 
 
-@pytest.mark.parametrize("token,status", [(None, 401), ("test-viewer", 403)])
+@pytest.mark.parametrize("token,status", [(None, 401), ("test-viewer-token", 403)])
 def test_http_impact_still_requires_research_permission(api, token, status):
     headers = {} if token is None else {"Authorization": "Bearer " + token}
     response = api.post(
@@ -466,7 +466,7 @@ def test_http_impact_still_requires_research_permission(api, token, status):
 def test_http_capture_still_requires_mfa(api, depth):
     response = api.post(
         "/control-plane/depth/BTC-USD/capture",
-        headers={"Authorization": "Bearer test-analyst"},
+        headers={"Authorization": "Bearer test-analyst-token"},
     )
     assert response.status_code == 403
     assert response.json()["detail"] == "mfa_session_required"

@@ -217,11 +217,11 @@ def test_performance_route_fail_closed_without_claiming_live_trading(monkeypatch
     monkeypatch.delenv("OSIRIS_API_TOKEN", raising=False)
     assert TestClient(app).get("/api/v1/market-data/performance").status_code == 503
 
-    monkeypatch.setenv("OSIRIS_API_TOKEN", "paper-token")
+    monkeypatch.setenv("OSIRIS_API_TOKEN", "paper-token-fixture")
     assert TestClient(app).get("/api/v1/market-data/performance").status_code == 401
     allowed = TestClient(app).get(
         "/api/v1/market-data/performance",
-        headers={"authorization": "Bearer paper-token"},
+        headers={"authorization": "Bearer paper-token-fixture"},
     )
     assert allowed.status_code == 200
     body = allowed.json()
@@ -243,11 +243,11 @@ def test_tick_websocket_rejects_missing_token_and_bad_symbol(monkeypatch):
     except WebSocketDisconnect as exc:
         assert exc.code == 1008
 
-    monkeypatch.setenv("OSIRIS_API_TOKEN", "paper-token")
+    monkeypatch.setenv("OSIRIS_API_TOKEN", "paper-token-fixture")
     try:
         with client.websocket_connect(
             "/ws/market-data/ticks/bad symbol",
-            headers={"authorization": "Bearer paper-token"},
+            headers={"authorization": "Bearer paper-token-fixture"},
         ):
             assert False, "invalid symbol accepted"
     except WebSocketDisconnect as exc:

@@ -17,8 +17,19 @@ import hashlib
 import json
 import math
 import os
+import threading
 import time
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # non-POSIX: thread lock only, see _locked
+    fcntl = None
+
+_PATH_LOCKS: dict[str, threading.RLock] = {}
+_PATH_LOCKS_GUARD = threading.Lock()
 
 
 def _canonical(value, _depth=0):
@@ -71,24 +82,69 @@ def _resolve_key(store: dict, eid):
 class ProductionExperimentRegistry:
     def __init__(self, path: str = None):
         self.path = Path(path or os.getenv("OSIRIS_EXPERIMENT_DB", "./experiments.json"))
-        if self.path.exists():
+        self.store = self._load()
+
+    def _load(self) -> dict:
+        if not self.path.exists():
+            return {}
+        try:
+            loaded = json.loads(self.path.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            # No filesystem path in the message: it reaches HTTP clients
+            # through the router's 422 detail.
+            raise ValueError("experiment store unreadable/corrupt") from exc
+        if not isinstance(loaded, dict):
+            raise ValueError("experiment store must contain a JSON object")
+        return loaded
+
+    @contextmanager
+    def _locked(self):
+        """Serialize read-modify-write across threads and processes.
+
+        The router builds a fresh registry per request, so without this
+        two concurrent records each loaded the old store, and the second
+        persist silently dropped the first (or overwrote an immutable
+        record with different metrics). The fixed tmp name also let
+        writers clobber each other's staging file.
+        """
+        key = str(self.path.resolve())
+        with _PATH_LOCKS_GUARD:
+            lock = _PATH_LOCKS.setdefault(key, threading.RLock())
+        with lock:
+            handle = None
+            if fcntl is not None:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                handle = open(self.path.with_suffix(
+                    self.path.suffix + ".lock"), "a+")
+                fcntl.flock(handle, fcntl.LOCK_EX)
             try:
-                loaded = json.loads(self.path.read_text())
-            except (OSError, json.JSONDecodeError) as exc:
-                raise ValueError(f"experiment store unreadable/corrupt: {self.path}") from exc
-            if not isinstance(loaded, dict):
-                raise ValueError("experiment store must contain a JSON object")
-            self.store = loaded
-        else:
-            self.store = {}
+                yield
+            finally:
+                if handle is not None:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+                    handle.close()
 
     def _persist(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp.write_text(json.dumps(self.store, indent=2, sort_keys=True))
-        os.replace(tmp, self.path)
+        tmp = self.path.with_suffix(
+            self.path.suffix + f".{os.getpid()}.{uuid.uuid4().hex}.tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(self.store, indent=2, sort_keys=True))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, self.path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def record(self, cfg: dict, metrics: dict, operator: str) -> dict:
+        with self._locked():
+            # Re-read under the lock: another writer may have recorded
+            # since this instance was constructed.
+            self.store = self._load()
+            return self._record_locked(cfg, metrics, operator)
+
+    def _record_locked(self, cfg: dict, metrics: dict, operator: str) -> dict:
         if not isinstance(cfg, dict) or not cfg:
             raise ValueError("config must be a non-empty dict")
         if not isinstance(metrics, dict):

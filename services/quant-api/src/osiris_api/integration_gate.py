@@ -31,7 +31,7 @@ from math import isfinite
 from typing import Literal
 
 from fastapi import APIRouter
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 router = APIRouter(prefix="/platform/integration", tags=["paper-integration"])
 
@@ -52,6 +52,24 @@ _COARSE_REASON = {
 _HEX64 = r"^[0-9a-f]{64}$"
 
 
+def _reject_separator(value):
+    # '|' is the canonical-message separator: an actor/subject/source/
+    # model_id containing it makes signed field boundaries ambiguous
+    # (actor "a|b" + subject "c" signs identically to "a" + "b|c").
+    if isinstance(value, str) and (
+            "|" in value or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+        raise ValueError("identifier must not contain '|' or control characters")
+    return value
+
+
+def _reject_coerced_number(value):
+    # bool/string must not coerce to a signed numeric field (price=true
+    # became 1.0); the paper-signal contract rejects the same coercions.
+    if isinstance(value, (bool, str)):
+        raise ValueError("numeric field must be a JSON number")
+    return value
+
+
 class Attestation(BaseModel):
     role: Literal["observation", "license", "model_approval", "risk_approval"]
     actor: str = Field(min_length=1, max_length=128)
@@ -60,6 +78,11 @@ class Attestation(BaseModel):
     issued_at: datetime
     expires_at: datetime
     signature: str = Field(pattern=_HEX64)
+
+    @field_validator("actor", "subject", mode="before")
+    @classmethod
+    def _check_ids(cls, value):
+        return _reject_separator(value)
 
 
 class VerifiedObservation(BaseModel):
@@ -70,12 +93,32 @@ class VerifiedObservation(BaseModel):
     evidence: Attestation | None = None
     license_evidence: Attestation | None = None
 
+    @field_validator("source", mode="before")
+    @classmethod
+    def _check_source(cls, value):
+        return _reject_separator(value)
+
+    @field_validator("price", mode="before")
+    @classmethod
+    def _check_price(cls, value):
+        return _reject_coerced_number(value)
+
 
 class ResearchIntent(BaseModel):
     model_id: str = Field(min_length=1, max_length=256)
     quantity: float = Field(gt=0, allow_inf_nan=False)
     max_notional: float = Field(gt=0, allow_inf_nan=False)
     model_evidence: Attestation | None = None
+
+    @field_validator("model_id", mode="before")
+    @classmethod
+    def _check_model(cls, value):
+        return _reject_separator(value)
+
+    @field_validator("quantity", "max_notional", mode="before")
+    @classmethod
+    def _check_numbers(cls, value):
+        return _reject_coerced_number(value)
 
 
 class PaperGateRequest(BaseModel):
@@ -87,6 +130,18 @@ class PaperGateRequest(BaseModel):
                                    allow_inf_nan=False)
     # Caller may only *engage* the kill switch; disengaging is server-side.
     kill_switch: bool = True
+
+    @field_validator("max_age_seconds", mode="before")
+    @classmethod
+    def _check_age(cls, value):
+        return _reject_coerced_number(value)
+
+    @field_validator("kill_switch", mode="before")
+    @classmethod
+    def _check_kill_switch(cls, value):
+        if not isinstance(value, bool):
+            raise ValueError("kill_switch must be a boolean")
+        return value
 
 
 def _server_now() -> datetime:
