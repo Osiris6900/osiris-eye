@@ -102,6 +102,11 @@ export function validatePaperSignalFields(fields: PaperSignalFields): void {
       !ID_PATTERN.test(fields.instrument)) throw new Error('invalid_instrument');
   if (!Number.isInteger(fields.observed_at) || fields.observed_at < 0 ||
       fields.observed_at > MAX_OBSERVED_AT) throw new Error('invalid_observed_at');
+  // Optional fields may be omitted, never null: Python/Rust reject
+  // null, and silently canonicalizing it as 0 would drift the contract.
+  if (fields.current_position_notional === null || fields.daily_pnl === null) {
+    throw new Error('invalid_numeric_field');
+  }
   const position = fields.current_position_notional ?? 0;
   const dailyPnl = fields.daily_pnl ?? 0;
   const numbers = [fields.price, fields.signal, fields.quantity, position, dailyPnl];

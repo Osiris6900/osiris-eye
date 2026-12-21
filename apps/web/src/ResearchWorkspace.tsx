@@ -31,7 +31,7 @@ export function ResearchWorkspace({ page, authorization, onAuthorization }: {
     setLoading(true); setError('');
     try {
       const response = await fetch(`/api${path}`, {
-        method: body === undefined ? 'GET' : 'POST', signal: controller.signal,
+        method: body === undefined ? 'GET' : 'POST', signal: controller.signal, cache: 'no-store',
         headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
           ...(authorization.trim() ? { Authorization: /^(Bearer|Session) /.test(authorization.trim()) ? authorization.trim() : `Bearer ${authorization.trim()}` } : {}) },
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -98,10 +98,10 @@ export function ResearchWorkspace({ page, authorization, onAuthorization }: {
     </label>
     <p>Authorization stays in memory for this browser tab. Configure an MFA session in Settings for reviewed research jobs.</p>
     {page !== 'Reports' ? <form onSubmit={event => { event.preventDefault(); void submit(); }}>
-      {page === 'Strategy Lab' && <label htmlFor="experiment-id">Experiment ID<input id="experiment-id" value={experiment} maxLength={128} onChange={event => setExperiment(event.target.value)} /></label>}
-      <label htmlFor="research-signals">Target exposures (JSON array)<textarea id="research-signals" value={signals} onChange={event => setSignals(event.target.value)} /></label>
-      <label htmlFor="research-returns">Asset returns (JSON array)<textarea id="research-returns" value={returns} onChange={event => setReturns(event.target.value)} /></label>
-      <label htmlFor="research-cost">Turnover cost (basis points)<input id="research-cost" type="number" min="0" step="any" value={cost} onChange={event => setCost(event.target.value)} /></label>
+      {page === 'Strategy Lab' && <label htmlFor="experiment-id">Experiment ID<input id="experiment-id" value={experiment} maxLength={128} onChange={event => { setExperiment(event.target.value); setResult(null); }} /></label>}
+      <label htmlFor="research-signals">Target exposures (JSON array)<textarea id="research-signals" value={signals} onChange={event => { setSignals(event.target.value); setResult(null); }} /></label>
+      <label htmlFor="research-returns">Asset returns (JSON array)<textarea id="research-returns" value={returns} onChange={event => { setReturns(event.target.value); setResult(null); }} /></label>
+      <label htmlFor="research-cost">Turnover cost (basis points)<input id="research-cost" type="number" min="0" step="any" value={cost} onChange={event => { setCost(event.target.value); setResult(null); }} /></label>
       <p>Signals apply to the next period. This simulator excludes market impact, funding and borrow costs.</p>
       <button disabled={loading} type="submit">{page === 'Strategy Lab' ? 'Submit for independent review' : 'Run backtest'}</button>
     </form> : <>

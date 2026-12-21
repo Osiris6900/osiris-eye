@@ -7,6 +7,7 @@ import { ResearchWorkspace } from './ResearchWorkspace';
 import { SecuritySetup } from './SecuritySetup';
 import { DashboardWorkspace } from './DashboardWorkspace';
 import MarketMechanics from './MarketMechanics';
+import { ErrorBoundary } from './ErrorBoundary';
 
 const nav = ['Dashboard', 'Live Markets', 'Options Chain', 'AI Signals', 'Strategy Lab', 'Backtesting', 'Paper Trading', 'Live Trading', 'Risk Management', 'Market Regime', 'Global Markets', 'News & Sentiment', 'Reports', 'Settings'];
 const icons = ['▦', '⌁', '▤', '✧', '⌘', '◷', '▣', '⇄', '⚖', '◉', '◎', '▧', '▤', '⚙'];
@@ -45,4 +46,4 @@ export function App() {
   </div>;
 }
 const root = document.getElementById('root');
-if (root) createRoot(root).render(<React.StrictMode><App/></React.StrictMode>);
+if (root) createRoot(root).render(<React.StrictMode><ErrorBoundary><App/></ErrorBoundary></React.StrictMode>);

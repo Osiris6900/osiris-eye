@@ -81,6 +81,8 @@ describe('osiris.paper-signal.v2 contract', () => {
       ...base, signature: vectorsDoc.vectors[0].signature,
     })).resolves.toBe(false);
     for (const bad of [
+      { ...base, current_position_notional: null } as unknown as PaperSignalFields,
+      { ...base, daily_pnl: null } as unknown as PaperSignalFields,
       { ...base, peer_id: 'peer-a|BTC-USD' },
       { ...base, instrument: 'BTC|USD' },
       { ...base, price: 1e16 },

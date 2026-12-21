@@ -24,7 +24,7 @@ export function useIntelligenceData() {
     const load = async () => {
       try {
         const response = await fetch('/api/v1/intelligence/dashboard/intelligence-overview', {
-          signal: controller.signal, credentials: 'same-origin',
+          signal: controller.signal, credentials: 'same-origin', cache: 'no-store',
         });
         if (!response.ok) throw new Error('Intelligence API unavailable');
         const result: IntelligenceOverview = await response.json();
