@@ -328,3 +328,24 @@ def test_main_app_gated_rbac_and_original_token_contract(monkeypatch):
         "/research-lab/clock/evaluate", json={"offset_ms": 10},
         headers={"Authorization": "Bearer fixture-api-token"}
     ).status_code == 200
+
+
+def test_gated_experiment_get_accepts_canonical_and_legacy_ids(client):
+    recorded = client.post(
+        "/research-lab/experiments/record",
+        json={"config": {"run": f"ids-{_SUFFIX}"},
+              "metrics": {"sharpe": 2.0}})
+    assert recorded.status_code == 200, recorded.text
+    body = recorded.json()
+    # Canonical v2 ID is the full SHA-256; gated get must accept the ID
+    # record returns, plus the unambiguous 16-char legacy prefix.
+    assert len(body["experiment_id"]) == 64
+    for eid in (body["experiment_id"], body["legacy_experiment_id"]):
+        response = client.post("/research-lab/gated/experiments/get",
+                               json={"experiment_id": eid}, headers=ANALYST)
+        assert response.status_code == 200, (eid, response.text)
+        assert response.json()["metrics"] == {"sharpe": 2.0}
+    for eid in ("0" * 15, "0" * 17, "0" * 63, "0" * 65, "Z" * 64, 123):
+        response = client.post("/research-lab/gated/experiments/get",
+                               json={"experiment_id": eid}, headers=ANALYST)
+        assert response.status_code == 422, (eid, response.text)

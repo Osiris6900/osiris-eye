@@ -1,4 +1,6 @@
 //! Deterministic risk gate. Does not submit or route orders.
+pub mod identity_session;
+pub mod network_recovery;
 pub mod platform;
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -57,7 +59,9 @@ pub fn check_order(
 
     let notional = qty * price;
     let projected_position = position + notional;
-    if !notional.is_finite() || !projected_position.is_finite() {
+    // Underflow to 0.0 (qty,price > 0 but product below the smallest
+    // subnormal) must not approve a zero-notional order.
+    if !notional.is_finite() || notional == 0.0 || !projected_position.is_finite() {
         return Err(RejectReason::NonFiniteInput);
     }
     if notional > limits.max_order_notional {
@@ -137,6 +141,11 @@ pub fn check_execution(
         || price <= 0.0
         || position < 0.0
         || gross < 0.0
+        // Gross exposure includes this position by definition. A caller
+        // reporting gross < position is stale/inconsistent; trusting it
+        // would understate projected gross and bypass the exposure
+        // budget (e.g. position=9000, gross=0, max_gross=5000).
+        || gross < position
         || limits.max_order_notional <= 0.0
         || limits.max_position_notional <= 0.0
         || limits.max_daily_loss < 0.0
@@ -145,7 +154,7 @@ pub fn check_execution(
         return Err(RejectReason::InvalidOrder);
     }
     let notional = qty * price;
-    if !notional.is_finite() {
+    if !notional.is_finite() || notional == 0.0 {
         return Err(RejectReason::NonFiniteInput);
     }
     if notional > limits.max_order_notional {
@@ -274,6 +283,33 @@ mod tests {
             cases += 1;
         }
         assert!(cases >= 15, "execution conformance fixture unexpectedly incomplete");
+    }
+
+    #[test]
+    fn gross_below_position_is_inconsistent_and_rejected() {
+        // Exposure-budget bypass: position already exceeds max_gross, but
+        // a stale gross=0 would project to only the new notional.
+        let limits = Limits { max_order_notional: 1000.0, max_position_notional: 10000.0, max_daily_loss: 100.0 };
+        let controls = ExecutionControls { kill_switch_active: false, market_data_fresh: true };
+        assert_eq!(
+            check_execution(OrderSide::Buy, 1.0, 100.0, 9000.0, 0.0, 0.0, limits, 5000.0, controls, true),
+            Err(RejectReason::InvalidOrder)
+        );
+        assert_eq!(
+            check_execution(OrderSide::Sell, 1.0, 100.0, 9000.0, 0.0, 0.0, limits, 5000.0, controls, true),
+            Err(RejectReason::InvalidOrder)
+        );
+    }
+
+    #[test]
+    fn notional_underflow_to_zero_is_rejected() {
+        let limits = Limits { max_order_notional: 1000.0, max_position_notional: 2000.0, max_daily_loss: 100.0 };
+        assert_eq!(check_order(1e-320, 1e-320, 0.0, 0.0, limits), Err(RejectReason::NonFiniteInput));
+        let controls = ExecutionControls { kill_switch_active: false, market_data_fresh: true };
+        assert_eq!(
+            check_execution(OrderSide::Buy, 1e-320, 1e-320, 0.0, 0.0, 0.0, limits, 5000.0, controls, true),
+            Err(RejectReason::NonFiniteInput)
+        );
     }
 
     #[test]
