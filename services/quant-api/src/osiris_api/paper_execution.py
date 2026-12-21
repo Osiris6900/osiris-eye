@@ -623,7 +623,8 @@ def _timestamp_verdict(provenance, account, observed_at, now) -> str | None:
     if not isinstance(provenance, dict) or provenance.get("trusted") is True:
         return None
     causes = set(provenance.get("causes") or [])
-    if "implausible_latency" in causes:
+    if causes & {"implausible_latency", "clock_offset_exceeded",
+                 "clock_uncertainty_exceeded"}:
         return "timestamp_untrusted"
     if _fresh(account, observed_at, now) and causes & {"future_event", "event_regression"}:
         return "timestamp_untrusted"

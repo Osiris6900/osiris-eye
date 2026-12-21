@@ -815,14 +815,27 @@ def peers(request: Request):
 
 @router.post("/clock/measure")
 def measure_clock(request: Request):
+    import time
+
     from .clock import probe
+    from .clock_ordering import ClockOrderGate, sample_from_measurement
 
     db = database()
     principal(request, db, "operations")
     host = os.getenv("OSIRIS_NTP_HOST", "")
     if not host:
         raise HTTPException(503, "clock_source_not_configured")
-    return run(probe, host)
+    measurement = run(probe, host)
+    # Record the measurement in the drift gate: a probe whose result is only
+    # returned leaves the gate (and drift-incident path) with no sample, so
+    # excessive drift would never latch. The decision stays fail-closed and
+    # unauthenticated; recording it is not independent-host evidence.
+    sampled_at = time.time()
+    decision = run(
+        ClockOrderGate(db).record_sample,
+        sample_from_measurement(measurement, sampled_at),
+    )
+    return {**measurement, "sampled_at": sampled_at, "decision": decision}
 
 
 @router.get("/incidents/status")
