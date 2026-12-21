@@ -1,14 +1,64 @@
-"""#400 Production experiment registry with persistence."""
-import json, hashlib, os, time
+"""#400 Experiment registry with JSON persistence.
+
+Immutable like the control-plane registry: same config + same metrics is
+idempotent, different metrics raise. Writes are atomic (tmp + replace) and a
+corrupt store fails closed instead of being silently overwritten.
+"""
+import copy
+import hashlib
+import json
+import os
+import time
 from pathlib import Path
+
+
 class ProductionExperimentRegistry:
     def __init__(self, path: str = None):
         self.path = Path(path or os.getenv("OSIRIS_EXPERIMENT_DB", "./experiments.json"))
-        self.store = json.loads(self.path.read_text()) if self.path.exists() else {}
+        if self.path.exists():
+            try:
+                loaded = json.loads(self.path.read_text())
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ValueError(f"experiment store unreadable/corrupt: {self.path}") from exc
+            if not isinstance(loaded, dict):
+                raise ValueError("experiment store must contain a JSON object")
+            self.store = loaded
+        else:
+            self.store = {}
+
+    def _persist(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.write_text(json.dumps(self.store, indent=2, sort_keys=True))
+        os.replace(tmp, self.path)
+
     def record(self, cfg: dict, metrics: dict, operator: str) -> dict:
-        eid = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:16]
-        self.store[eid] = {"config": cfg, "metrics": metrics, "operator": operator, "recorded_at": time.time()}
-        self.path.write_text(json.dumps(self.store, indent=2))
-        return {"experiment_id": eid, "reproducible": True, "persisted": True}
-    def get(self, eid: str): return self.store.get(eid)
-    def list(self): return list(self.store.keys())
+        if not isinstance(cfg, dict) or not cfg:
+            raise ValueError("config must be a non-empty dict")
+        if not isinstance(metrics, dict):
+            raise ValueError("metrics must be a dict")
+        if not isinstance(operator, str) or not operator.strip():
+            raise ValueError("operator required")
+        eid = hashlib.sha256(
+            json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:16]
+        existing = self.store.get(eid)
+        if existing is not None:
+            if existing.get("metrics") != metrics:
+                raise ValueError(
+                    "experiment already recorded with different metrics (immutable)")
+            return {"experiment_id": eid, "reproducible": True, "persisted": True,
+                    "already_recorded": True,
+                    "live_trading_authorized": False}
+        self.store[eid] = {"config": copy.deepcopy(cfg),
+                           "metrics": copy.deepcopy(metrics),
+                           "operator": operator, "recorded_at": time.time()}
+        self._persist()
+        return {"experiment_id": eid, "reproducible": True, "persisted": True,
+                "already_recorded": False, "live_trading_authorized": False}
+
+    def get(self, eid: str):
+        record = self.store.get(eid)
+        return copy.deepcopy(record) if record is not None else None
+
+    def list(self):
+        return sorted(self.store.keys())

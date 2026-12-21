@@ -1,7 +1,21 @@
 """#399 operator health snapshot (read-only, no live path)."""
 from typing import Dict
+
+_HEALTHY = ("ok", "foundation", "primitive", "healthy")
+
+
 def snapshot(modules: Dict[str, str]) -> Dict:
+    if not isinstance(modules, dict) or not modules:
+        raise ValueError("modules required (empty snapshot fails closed)")
+    if any(not isinstance(v, str) for v in modules.values()):
+        raise ValueError("module statuses must be strings")
     total = len(modules)
-    ok = sum(1 for v in modules.values() if v in ("ok","foundation","primitive","healthy"))
-    return {"total": total, "healthy": ok, "degraded": total-ok,
+    healthy_names = sorted(k for k, v in modules.items() if v.lower() in _HEALTHY)
+    degraded_names = sorted(k for k in modules if k not in healthy_names)
+    overall = ("healthy" if not degraded_names
+               else "down" if not healthy_names else "degraded")
+    return {"total": total, "healthy": len(healthy_names),
+            "degraded": len(degraded_names),
+            "healthy_modules": healthy_names, "degraded_modules": degraded_names,
+            "overall_status": overall,
             "live_trading_authorized": False, "research_primitive": True}

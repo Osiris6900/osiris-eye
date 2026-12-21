@@ -26,6 +26,6 @@ def r_sig(p: dict = Body(...)): return signal_service.route_signals(p.get("signa
 @router.post("/execution/tca/calibrated")
 def r_tca(p: dict = Body(...)): return tca_service.tca_calibrated(p.get("qty",0), p.get("adv",0), p.get("sigma",0))
 @router.post("/stress/scenarios")
-def r_stress(p: dict = Body(...)): return stress_service.stress_scenarios(p.get("portfolio",{}), p.get("scenarios",{}))
+def r_stress(p: dict = Body(...)): return stress_service.stress_scenarios(p.get("portfolio",{}), p.get("scenarios",{}), p.get("loss_limit"))
 @router.get("/calendar/next-open")
 def r_cal(): return calendar_service.next_open_day(__import__("datetime").date.today(), set(), "XNYS")
