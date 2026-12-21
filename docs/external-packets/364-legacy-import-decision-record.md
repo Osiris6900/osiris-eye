@@ -52,3 +52,18 @@
 
 #364's independent-acceptance remainder stays open until this decision is
 signed and, for B/C, the §3 evidence is retained and reviewed.
+
+## 5. Mechanism (implemented; decision above is still blank)
+
+Both import options are implemented behind the no-import default in
+`osiris_api.legacy_paper_import` with operator CLI
+`scripts/legacy_paper_import.py` (dry-run plan by default; see
+`docs/workstreams/CANONICAL_PAPER_ACCOUNT.md`). Signing B or C above is one
+flip: record the §1 inventory hash, set `OSIRIS_LEGACY_IMPORT_DECISION` to the
+decision id, and run the CLI with `--apply`, that id, `--expected-sha256` and
+the confirmation literal. The §3 evidence items are enforced by the tool
+(dry-run, idempotency, exact reconciliation, permanent `legacy_import`
+labelling, single-transaction rollback) except the independent reviewer,
+who must still review the dry-run plan before `--apply`. Signing A or D
+requires no code change: the legacy ledger is already frozen archive once the
+canonical ledger is configured.

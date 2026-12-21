@@ -2,13 +2,21 @@
 
 Paper-only accounting uses Decimal and a single serialized write transaction.
 Long-only, fully funded BUY/SELL; mark-to-market is explicitly unrealized.
+
+This is the *legacy* synthetic ledger (#364). Once the canonical execution
+ledger is configured it is retained separately and frozen: writes refuse, and
+reads are read-only and replay-verified. No historical fill is ever merged
+into the canonical account from here; that requires the explicit, separately
+authorized migration in ``legacy_paper_import``.
 """
 from __future__ import annotations
 
 import os
 import re
 import sqlite3
-from decimal import Decimal
+from datetime import datetime, timezone
+from decimal import Context, Decimal, localcontext
+from fractions import Fraction
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -16,6 +24,14 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException
 
 from .decimal_safety import bounded_decimal
+from .paper_ledger_paths import (
+    CANONICAL_TABLES,
+    LEGACY_TABLES,
+    assert_ledgers_distinct,
+    execution_database_path,
+    legacy_database_path,
+    table_names,
+)
 
 router = APIRouter()
 _lock = Lock()
@@ -29,23 +45,39 @@ def _number(value: Any, *, positive: bool = False) -> Decimal:
 
 
 def _database() -> str:
-    path = os.getenv("OSIRIS_PAPER_LEDGER_DB") or os.getenv(
-        "OSIRIS_DB_PATH", "data/osiris_research.sqlite3"
-    )
+    path = legacy_database_path()
     if path == ":memory:":
         raise ValueError("paper_ledger_requires_durable_file")
+    assert_ledgers_distinct()
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _assert_not_frozen() -> None:
+    """Legacy history is archive-only once the canonical ledger is configured.
+
+    Allowing new synthetic fills after the transition would silently diverge
+    the retained history from any inventory taken for the #364 import
+    decision, and would let a second funded account keep trading on paper
+    beside the canonical one.
+    """
+    if execution_database_path().strip():
+        raise ValueError("legacy_ledger_frozen_canonical_configured")
 
 
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(_database(), timeout=15)
     conn.row_factory = sqlite3.Row
+    if table_names(conn) & CANONICAL_TABLES:
+        conn.close()
+        raise ValueError("canonical_ledger_file_refused")
     conn.execute("""CREATE TABLE IF NOT EXISTS paper_account (
         id INTEGER PRIMARY KEY CHECK(id=1), cash TEXT NOT NULL,
         realized_pnl TEXT NOT NULL)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS paper_positions (
         symbol TEXT PRIMARY KEY, quantity TEXT NOT NULL, average_cost TEXT NOT NULL)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS paper_legacy_origin (
+        id INTEGER PRIMARY KEY CHECK(id=1), initial_cash TEXT NOT NULL)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS paper_fills (
         key TEXT PRIMARY KEY, symbol TEXT NOT NULL, side TEXT NOT NULL,
         quantity TEXT NOT NULL, price TEXT NOT NULL, fee TEXT NOT NULL,
@@ -56,11 +88,17 @@ def _connect() -> sqlite3.Connection:
 
 def initialize_account(initial_cash: Any) -> dict:
     cash = _number(initial_cash, positive=True)
+    _assert_not_frozen()
     with _lock, _connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         if conn.execute("SELECT 1 FROM paper_account WHERE id=1").fetchone():
             raise ValueError("account_already_initialized")
         conn.execute("INSERT INTO paper_account VALUES (1, ?, '0')", (str(cash),))
+        # Record the origin so later replay can authenticate cash, not just
+        # derive an implied initial that would absorb a cash tamper (#364).
+        conn.execute(
+            "INSERT INTO paper_legacy_origin VALUES (1, ?) "
+            "ON CONFLICT(id) DO NOTHING", (str(cash),))
     return {"cash": str(cash), "mode": "synthetic-paper-only"}
 
 
@@ -78,6 +116,7 @@ def synthetic_fill(key: str, symbol: str, side: str, quantity: Any, price: Any,
     qty, px, cost = _number(quantity, positive=True), _number(price, positive=True), _number(fee)
     if not symbol.isascii() or any(ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-" for ch in symbol):
         raise ValueError("invalid_symbol")
+    _assert_not_frozen()
     with _lock, _connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         prior = conn.execute("SELECT * FROM paper_fills WHERE key=?", (key,)).fetchone()
@@ -126,77 +165,265 @@ def synthetic_fill(key: str, symbol: str, side: str, quantity: Any, price: Any,
     return {"key": key, "status": "synthetic_fill", "realized_pnl": str(delta)}
 
 
-_FILL_AMOUNT = re.compile(r"^-?\d+(?:\.\d+)?$")
 _FILL_TIME = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 _RECENT_FILL_LIMIT = 20
+_SYMBOL_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-"
+# Legacy arithmetic ran under the default Decimal context; replay uses the
+# same context so stored average costs reproduce exactly.
+_LEGACY_CONTEXT = Context(prec=28)
+_EXPECTED_COLUMNS = {
+    "paper_account": ["id", "cash", "realized_pnl"],
+    "paper_positions": ["symbol", "quantity", "average_cost"],
+    "paper_fills": ["key", "symbol", "side", "quantity", "price", "fee",
+                    "realized_pnl", "created_at"],
+}
 
 
-def _recent_fills(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """Newest synthetic fills. Idempotency keys are omitted on purpose."""
-    rows = conn.execute(
-        """SELECT symbol, side, quantity, price, fee, realized_pnl, created_at
-           FROM paper_fills ORDER BY rowid DESC LIMIT ?""",
-        (_RECENT_FILL_LIMIT,),
+def _corrupt(break_name: str) -> ValueError:
+    return ValueError(f"legacy_ledger_corrupt:{break_name}")
+
+
+def _stored_decimal(value: Any, break_name: str) -> Decimal:
+    if not isinstance(value, str):
+        raise _corrupt(break_name)
+    try:
+        return bounded_decimal(value)
+    except ValueError:
+        raise _corrupt(break_name) from None
+
+
+def _valid_symbol(symbol: Any) -> bool:
+    return (
+        isinstance(symbol, str)
+        and 1 <= len(symbol) <= 64
+        and symbol == symbol.strip().upper()
+        and symbol.isascii()
+        and all(ch in _SYMBOL_CHARS for ch in symbol)
     )
-    fills: list[dict[str, Any]] = []
-    for row in rows:
-        symbol, side = str(row["symbol"]), str(row["side"])
-        amounts = (row["quantity"], row["price"], row["fee"], row["realized_pnl"])
-        if side not in {"BUY", "SELL"}:
-            continue
-        if not symbol.isascii() or any(
-            ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-" for ch in symbol
-        ):
-            continue
-        if any(
-            not isinstance(value, str) or _FILL_AMOUNT.fullmatch(value) is None
-            for value in amounts
-        ):
-            continue
+
+
+def verify_legacy_connection(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    """Replay-verify one legacy ledger; ``None`` when uninitialized.
+
+    Every stored figure must be reproduced from the fill history: positions,
+    average costs, realized P&L, each fill's realized delta, and cash (via
+    the implied initial cash, which must be positive and fund every buy in
+    order). Anything else is corruption and raises ``legacy_ledger_corrupt:*``
+    so callers withhold the balances instead of displaying unverified ones.
+    """
+    tables = table_names(conn)
+    if tables & CANONICAL_TABLES:
+        raise ValueError("canonical_ledger_file_refused")
+    present = tables & LEGACY_TABLES
+    if not present:
+        return None
+    if present != LEGACY_TABLES:
+        raise _corrupt("partial_schema")
+    for table, columns in _EXPECTED_COLUMNS.items():
+        actual = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+        if actual != columns:
+            raise _corrupt(f"schema:{table}")
+    accounts = conn.execute("SELECT * FROM paper_account").fetchall()
+    fills = conn.execute("SELECT rowid, * FROM paper_fills ORDER BY rowid").fetchall()
+    stored_positions = conn.execute(
+        "SELECT * FROM paper_positions ORDER BY symbol"
+    ).fetchall()
+    if not accounts:
+        if fills or stored_positions:
+            raise _corrupt("history_without_account")
+        return None
+    if len(accounts) != 1 or accounts[0]["id"] != 1:
+        raise _corrupt("account_inventory")
+    account = accounts[0]
+    cash = _stored_decimal(account["cash"], "cash")
+    realized = _stored_decimal(account["realized_pnl"], "realized_pnl")
+    if cash < 0:
+        raise _corrupt("cash")
+    parsed_fills: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for row in fills:
+        key, symbol, side = row["key"], row["symbol"], row["side"]
+        if not isinstance(key, str) or not 1 <= len(key.strip()) <= 128 or key in seen_keys:
+            raise _corrupt("fill_key")
+        seen_keys.add(key)
+        if not _valid_symbol(symbol) or side not in ("BUY", "SELL"):
+            raise _corrupt("fill_identity")
+        qty = _stored_decimal(row["quantity"], "fill_quantity")
+        price = _stored_decimal(row["price"], "fill_price")
+        fee = _stored_decimal(row["fee"], "fill_fee")
+        delta = _stored_decimal(row["realized_pnl"], "fill_realized_pnl")
+        if qty <= 0 or price <= 0 or fee < 0:
+            raise _corrupt("fill_economics")
         created = row["created_at"]
-        fills.append({
-            "symbol": symbol,
-            "side": side,
-            "quantity": row["quantity"],
-            "price": row["price"],
-            "fee": row["fee"],
-            "realized_pnl": row["realized_pnl"],
-            "created_at": (
-                created.replace(" ", "T") + "Z"
-                if isinstance(created, str) and _FILL_TIME.fullmatch(created) else None
-            ),
+        if not isinstance(created, str) or _FILL_TIME.fullmatch(created) is None:
+            raise _corrupt("fill_created_at")
+        try:
+            datetime.strptime(created, "%Y-%m-%d %H:%M:%S").replace(
+                tzinfo=timezone.utc
+            )
+        except ValueError:
+            raise _corrupt("fill_created_at") from None
+        parsed_fills.append({
+            "key": key, "symbol": symbol, "side": side, "quantity": qty,
+            "price": price, "fee": fee, "realized_pnl": delta,
+            "created_at": created,
         })
-    return fills
+    # Implied initial cash from exact cash flows; the legacy account was
+    # initialized with a positive amount and every buy was fully funded.
+    implied = Fraction(cash)
+    for fill in parsed_fills:
+        notional = Fraction(fill["quantity"]) * Fraction(fill["price"])
+        if fill["side"] == "BUY":
+            implied += notional + Fraction(fill["fee"])
+        else:
+            implied -= notional - Fraction(fill["fee"])
+    if implied <= 0:
+        raise _corrupt("implied_initial_cash")
+    with localcontext(_LEGACY_CONTEXT):
+        initial = Decimal(implied.numerator) / Decimal(implied.denominator)
+        replay_cash, replay_realized = initial, Decimal("0")
+        positions: dict[str, tuple[Decimal, Decimal]] = {}
+        for fill in parsed_fills:
+            held, avg = positions.get(fill["symbol"], (Decimal("0"), Decimal("0")))
+            qty, price, fee = fill["quantity"], fill["price"], fill["fee"]
+            if fill["side"] == "BUY":
+                total = qty * price + fee
+                if total > replay_cash:
+                    raise _corrupt("unfunded_buy")
+                new_qty = held + qty
+                new_avg = (held * avg + qty * price + fee) / new_qty
+                replay_cash -= total
+                delta = Decimal("0")
+            else:
+                if qty > held:
+                    raise _corrupt("oversell")
+                proceeds = qty * price - fee
+                if proceeds < 0:
+                    raise _corrupt("fee_exceeds_sell_proceeds")
+                replay_cash += proceeds
+                delta = qty * (price - avg) - fee
+                replay_realized += delta
+                new_qty, new_avg = held - qty, avg
+            if delta != fill["realized_pnl"]:
+                raise _corrupt("fill_realized_pnl")
+            if new_qty:
+                positions[fill["symbol"]] = (new_qty, new_avg)
+            else:
+                positions.pop(fill["symbol"], None)
+    if replay_cash != cash:
+        raise _corrupt("cash")
+    warnings: list[str] = []
+    if "paper_legacy_origin" in tables:
+        origin_columns = [
+            row[1] for row in conn.execute("PRAGMA table_info(paper_legacy_origin)")
+        ]
+        if origin_columns != ["id", "initial_cash"]:
+            raise _corrupt("schema:paper_legacy_origin")
+        origins = conn.execute("SELECT * FROM paper_legacy_origin").fetchall()
+    else:
+        origins = []
+    if len(origins) == 1 and origins[0]["id"] == 1:
+        recorded = _stored_decimal(origins[0]["initial_cash"], "initial_cash")
+        if recorded != initial:
+            raise _corrupt("cash")
+    elif origins:
+        raise _corrupt("origin_inventory")
+    else:
+        # Pre-origin history: positions/realized/fills replay exactly, but
+        # cash rests on the implied initial and cannot be authenticated.
+        warnings.append("initial_cash_unrecorded")
+    if replay_realized != realized:
+        raise _corrupt("realized_pnl")
+    stored: dict[str, tuple[Decimal, Decimal]] = {}
+    for row in stored_positions:
+        if not _valid_symbol(row["symbol"]) or row["symbol"] in stored:
+            raise _corrupt("position_identity")
+        qty = _stored_decimal(row["quantity"], "position_quantity")
+        avg = _stored_decimal(row["average_cost"], "position_average_cost")
+        if qty <= 0 or avg <= 0:
+            raise _corrupt("position_economics")
+        stored[row["symbol"]] = (qty, avg)
+    if stored != positions:
+        raise _corrupt("positions")
+    return {
+        "cash": cash,
+        "realized_pnl": realized,
+        "implied_initial_cash": initial,
+        "positions": [
+            {"symbol": symbol, "quantity": qty, "average_cost": avg}
+            for symbol, (qty, avg) in sorted(positions.items())
+        ],
+        "fills": parsed_fills,
+        "warnings": warnings,
+    }
+
+
+def read_verified_legacy(path: str) -> dict[str, Any] | None:
+    """Read-only, replay-verified legacy state from an explicit file path.
+
+    Never creates the file or any table. Used by the snapshot view and by the
+    gated legacy-import planner.
+    """
+    target = Path(path).expanduser()
+    if not target.is_file():
+        return None
+    conn = sqlite3.connect(
+        target.resolve().as_uri() + "?mode=ro", uri=True, timeout=15,
+        isolation_level=None,
+    )
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("BEGIN")
+        return verify_legacy_connection(conn)
+    except sqlite3.Error as exc:
+        raise _corrupt("unreadable") from exc
+    finally:
+        conn.close()
 
 
 def snapshot(marks: dict[str, Any] | None = None) -> dict:
+    """Read-only verified snapshot; creates no file, table or account."""
     marks = marks or {}
-    with _connect() as conn:
-        recent = _recent_fills(conn)
-        account = conn.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
-        if not account:
-            return {
-                "initialized": False, "mode": "synthetic-paper-only", "positions": [],
-                "cash": None, "pnl": None, "recent_fills": recent, "market_value": None,
-            }
-        positions, unrealized, market_value = [], Decimal("0"), Decimal("0")
-        for row in conn.execute("SELECT * FROM paper_positions ORDER BY symbol"):
-            qty, avg = Decimal(row["quantity"]), Decimal(row["average_cost"])
-            mark = _number(marks[row["symbol"]], positive=True) if row["symbol"] in marks else None
-            if mark is not None:
-                unrealized += qty * (mark - avg)
-                market_value += qty * mark
-            positions.append({"symbol": row["symbol"], "quantity": str(qty),
-                              "average_cost": str(avg), "mark": str(mark) if mark is not None else None})
-        count = conn.execute("SELECT COUNT(*) FROM paper_fills").fetchone()[0]
-        marks_complete = all(position["mark"] is not None for position in positions)
-        return {"initialized": True, "mode": "synthetic-paper-only", "cash": account["cash"],
-                "positions": positions, "fill_count": count, "recent_fills": recent,
-                "market_value": str(market_value) if marks_complete else None,
-                "pnl": {"realized": account["realized_pnl"],
-                        "unrealized": str(unrealized) if marks_complete else None,
-                        "equity": str(Decimal(account["cash"]) + market_value)
-                                  if marks_complete else None}}
+    path = legacy_database_path()
+    if path == ":memory:":
+        raise ValueError("paper_ledger_requires_durable_file")
+    assert_ledgers_distinct()
+    state = read_verified_legacy(path)
+    if state is None:
+        return {
+            "initialized": False, "mode": "synthetic-paper-only", "positions": [],
+            "cash": None, "pnl": None, "recent_fills": [], "fill_count": 0,
+            "market_value": None,
+            "reconciliation": {"passed": False, "breaks": ["account_not_initialized"]},
+        }
+    positions, unrealized, market_value = [], Decimal("0"), Decimal("0")
+    for row in state["positions"]:
+        qty, avg = row["quantity"], row["average_cost"]
+        mark = _number(marks[row["symbol"]], positive=True) if row["symbol"] in marks else None
+        if mark is not None:
+            unrealized += qty * (mark - avg)
+            market_value += qty * mark
+        positions.append({"symbol": row["symbol"], "quantity": str(qty),
+                          "average_cost": str(avg),
+                          "mark": str(mark) if mark is not None else None})
+    recent = [{
+        "symbol": fill["symbol"], "side": fill["side"],
+        "quantity": str(fill["quantity"]), "price": str(fill["price"]),
+        "fee": str(fill["fee"]), "realized_pnl": str(fill["realized_pnl"]),
+        "created_at": fill["created_at"].replace(" ", "T") + "Z",
+    } for fill in reversed(state["fills"][-_RECENT_FILL_LIMIT:])]
+    marks_complete = all(position["mark"] is not None for position in positions)
+    return {"initialized": True, "mode": "synthetic-paper-only",
+            "cash": str(state["cash"]),
+            "positions": positions, "fill_count": len(state["fills"]),
+            "recent_fills": recent,
+            "market_value": str(market_value) if marks_complete else None,
+            "reconciliation": {"passed": True, "breaks": [],
+                               "warnings": state["warnings"]},
+            "pnl": {"realized": str(state["realized_pnl"]),
+                    "unrealized": str(unrealized) if marks_complete else None,
+                    "equity": str(state["cash"] + market_value)
+                              if marks_complete else None}}
 
 
 def _guard(fn, *args, **kwargs):
@@ -208,6 +435,11 @@ def _guard(fn, *args, **kwargs):
 
 @router.post("/paper/ledger/initialize")
 def api_initialize(p: dict = Body(...)):
+    # Creating a legacy account over HTTP is a synthetic-history write, so it
+    # carries the same explicit enablement as synthetic fills. Without it an
+    # API caller could fabricate the very history the #364 decision reviews.
+    if os.getenv("OSIRIS_ENABLE_SYNTHETIC_FILLS") != "1":
+        raise HTTPException(status_code=403, detail="synthetic_fills_disabled")
     return _guard(initialize_account, p.get("initial_cash"))
 
 

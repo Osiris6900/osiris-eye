@@ -47,3 +47,33 @@ stored open-order counts and withholding unverified accounting.
 
 These tests establish the local integration contract. Independent acceptance and
 broader release gates remain open. Live trading remains disabled.
+
+## Legacy import enforcement (#364)
+
+The no-import default is enforced in code, not only recorded here:
+
+- The two ledgers must never share one SQLite file (symlink/hard-link aliases
+  included), and the canonical ledger refuses to provision execution tables
+  inside a legacy file, or vice versa.
+- Once `OSIRIS_PAPER_EXECUTION_DB` is configured, the legacy ledger is frozen
+  archive: synthetic fills and legacy initialization refuse, so retained
+  history cannot diverge from a decision-record inventory.
+- Legacy reads are read-only (no file/table creation) and replay-verified:
+  positions, average costs, realized P&L and every fill delta must reproduce
+  from the fill history or balances are withheld with a critical
+  reconciliation flag. New legacy accounts record their initial cash so cash
+  is authenticated too; pre-existing history without that record reports an
+  `initial_cash_unrecorded` warning because its cash rests on an implied
+  initial balance.
+- `scripts/legacy_paper_import.py` is the only import path and defaults to a
+  read-only dry-run plan (source SHA-256 pinned, quarantine on any exact
+  canonical-replay mismatch). Applying requires a signed decision:
+  `OSIRIS_LEGACY_IMPORT_DECISION` set to the decision id, `--decision-id`
+  repeating it, `--expected-sha256` matching the inventoried file, and the
+  confirmation literal. Import only initializes an uninitialized canonical
+  ledger in one reconciled transaction, never merges into a live account, is
+  idempotent for the same source/option/decision, and permanently labels
+  imported orders `legacy_import` with `limits_evaluated=false`. Opening
+  balances (option B) carry cash/positions at average cost and reset realized
+  P&L to zero, labelled discontinuous; full history (option C) replays every
+  fill. There is no HTTP route for import.
