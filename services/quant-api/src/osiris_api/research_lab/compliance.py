@@ -1,4 +1,5 @@
 """#383 Compliance & surveillance — rule eval on caller events (report-only)."""
+from typing import Dict
 def review(events, cancel_ratio_threshold: float = 0.8, burst_window_s: float = 1.0) -> Dict:
     flags = []
     cancels = sum(1 for e in events if e.get("type") == "cancel")
