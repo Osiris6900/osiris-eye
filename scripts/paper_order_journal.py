@@ -10,7 +10,7 @@ from check_paper_ledger import reconcile
 def _positive(value):
     try:
         number = Decimal(str(value))
-        return number if number.is_finite() and number > 0
+        return number.is_finite() and number > 0
     except (InvalidOperation, TypeError, ValueError):
         return False
 
@@ -74,7 +74,9 @@ def recover(snapshot):
         if not isinstance(cid, str) or not cid or not isinstance(item, dict) or not isinstance(item.get("command"), dict) or item["command"].get("command_id") != cid:
             raise ValueError("corrupt command journal")
     # Validate the same controls after a process restart.
-    # Historical fills remain valid when a kill switch is activated later.\n    # Execution gates apply to new commands, not to accounting replay.\n    # Verify that every persisted order and fill is backed by the command log.
+    # Historical fills remain valid when a kill switch is activated later.
+    # Execution gates apply to new commands, not to accounting replay.
+    # Verify that every persisted order and fill is backed by the command log.
     # This rejects injected or modified ledger entries on restart.
     logged_orders, logged_fills = [], []
     for item in snapshot["commands"].values():
@@ -87,7 +89,17 @@ def recover(snapshot):
             raise ValueError("corrupt command type or payload")
     if logged_orders != snapshot.get("orders") or logged_fills != snapshot.get("fills"):
         raise ValueError("persisted ledger differs from command journal")
-    result = reconcile(snapshot)
+    # Gate fields must be well-formed booleans (fail closed on corruption),
+    # but their current values do not invalidate already-recorded fills:
+    # reconcile() would reject the whole ledger for a stale feed / active
+    # kill switch, so replay accounting with the execution gates lifted.
+    # apply_command() still enforces both gates for every new command.
+    if not isinstance(snapshot.get("kill_switch", False), bool) or not isinstance(
+        snapshot.get("market_data_fresh", True), bool
+    ):
+        raise ValueError("corrupt execution gate configuration")
+    replay = {**snapshot, "kill_switch_active": False, "market_data_fresh": True}
+    result = reconcile(replay)
     if not result["passed"]:
         raise ValueError("; ".join(result["errors"]))
     return result

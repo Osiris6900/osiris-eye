@@ -240,6 +240,11 @@ sys.stdout.buffer.write(sock.recv(32))
 def test_listener_rejects_relative_symlink_and_occupied_paths(tmp_path):
     with pytest.raises(ValueError, match="invalid_receipt_socket_path"):
         bind_verified_receipt_listener("relative.sock")
+    # Longer than sun_path (107 bytes): domain error, not raw OSError,
+    # and no parent directories created as a side effect.
+    long_path = "/" + "a" * 120 + "/receipt.sock"
+    with pytest.raises(ValueError, match="invalid_receipt_socket_path"):
+        bind_verified_receipt_listener(long_path)
     real = tmp_path / "real"
     real.mkdir()
     link = tmp_path / "link"
