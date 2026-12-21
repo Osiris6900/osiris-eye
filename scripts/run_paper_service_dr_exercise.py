@@ -146,7 +146,15 @@ class Service:
                 cwd=self.directory, env=environment, stdin=subprocess.DEVNULL,
                 stdout=self.log, stderr=self.log, pass_fds=(listener.fileno(),),
             )
-        deadline = time.monotonic() + 30
+        # Slow drill hosts (laptop/phone) may need longer for the app to
+        # import; the bound keeps a hung service failing closed.
+        try:
+            start_timeout = float(os.environ.get(
+                "OSIRIS_DR_SERVICE_START_TIMEOUT_S", "30"))
+        except ValueError:
+            start_timeout = -1.0
+        require(30 <= start_timeout <= 600, "invalid_service_start_timeout")
+        deadline = time.monotonic() + start_timeout
         while time.monotonic() < deadline:
             require(self.proc.poll() is None, "service_exited_before_ready")
             try:
