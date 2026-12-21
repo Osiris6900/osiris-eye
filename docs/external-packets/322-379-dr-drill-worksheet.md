@@ -32,13 +32,23 @@ PYTHONPATH=services/quant-api/src python3 scripts/run_paper_dr_exercise.py \
 python3 scripts/verify_paper_dr_artifacts.py /tmp/osiris-paper-dr
 ```
 
-`--output-dir` is required on both DR exercise scripts. They import
-`osiris_api`, so run with the quant-api package installed or `PYTHONPATH`
-set as above (CI installs it). A pass proves the fixture backup/restore
-path works; it says nothing about independent-host recovery.
-`scripts/dr_recovery_evidence.sh` is a same-directory copy/hash check —
-likewise not a drill. The `deploy-recovery-dry-run` workflow validates a
-plan/example JSON and executes no recovery; a green dispatch is not T18.
+`--output-dir` is required on both DR exercise scripts and must be a
+fresh directory outside the checkout (a reused directory is refused).
+They import `osiris_api`, so run with the quant-api package installed or
+`PYTHONPATH` set as above (CI installs it). The ledger exercise now
+acknowledges one fill after the backup, so its report measures a local
+RTO/RPO with exactly one acknowledged fill missing at restore, then
+reapplies that intent once and proves the retry idempotent. Verify a
+retained service-level bundle offline with
+`python3 scripts/verify_paper_service_dr_artifacts.py <dir> --commit <sha40>`
+(slow hosts may set `OSIRIS_DR_SERVICE_START_TIMEOUT_S`, 30–600). A pass
+proves the fixture backup/restore path works; it says nothing about
+independent-host recovery. `scripts/dr_recovery_evidence.sh` is a
+same-directory copy/hash check — likewise not a drill. The
+`deploy-recovery-dry-run` workflow validates a plan/example JSON and, on
+`scenario=full`, additionally runs the synthetic single-runner ledger
+exercise and a cross-job restore of its artifact; neither is production
+or independent-host DR, and a green dispatch is not T18.
 
 ## 2. Timed drill (record wall-clock UTC for every row; one clock source: __________)
 

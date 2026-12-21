@@ -27,6 +27,8 @@ Run from the checkout with the API/development environment installed:
 ```bash
 python scripts/run_paper_service_dr_exercise.py \
   --output-dir /tmp/osiris-paper-service-dr-unique
+python scripts/verify_paper_service_dr_artifacts.py \
+  /tmp/osiris-paper-service-dr-unique --commit "$(git rev-parse HEAD)"
 python -m pytest -q services/quant-api/tests/test_paper_service_dr_acceptance.py
 ```
 
