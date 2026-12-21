@@ -1,0 +1,225 @@
+"""Conservative paper-execution assumption profiles and scenario evaluation (#370).
+
+These are explicitly UNCALIBRATED conservative defaults, not venue data, not a
+broker fee schedule and not evidence of real execution quality. They exist so
+paper scenarios cannot silently assume zero spread, zero impact, zero fees,
+unlimited displayed depth, margin borrowing or short-sale borrow. Venue/queue/
+impact calibration and authorized paper-broker comparison remain external
+(see docs/external-packets/370-paper-broker-reconciliation-worksheet.md).
+
+Margin/borrow model is cash-only, matching paper_collateral: margin_loan is
+always zero, borrow is unavailable, and any scenario that would need either
+(or would drive cash/position negative) is rejected, never financed.
+Live trading is never authorized by this module.
+"""
+from __future__ import annotations
+
+from decimal import Decimal, InvalidOperation, ROUND_UP
+from fractions import Fraction
+from math import isqrt
+from typing import Any
+
+MODEL = "conservative-paper-realism-v1"
+CALIBRATION_STATUS = "uncalibrated_conservative_default"
+
+# participation/impact are in basis points of displayed depth. Impact uses a
+# square-root participation law: impact_bps = coeff * sqrt(fill / depth).
+PROFILES: dict[str, dict[str, Any]] = {
+    "crypto": {
+        "half_spread_floor_bps": "15",
+        "impact_coefficient_bps": "50",
+        "participation_cap_bps": 1000,
+        "fee_bps": "60",
+        "min_fee": "0",
+        "min_latency_ms": 250,
+        "max_book_age_ms": 5000,
+    },
+    "equity": {
+        "half_spread_floor_bps": "10",
+        "impact_coefficient_bps": "30",
+        "participation_cap_bps": 1000,
+        "fee_bps": "5",
+        "min_fee": "1",
+        "min_latency_ms": 100,
+        "max_book_age_ms": 5000,
+    },
+}
+
+_FEE_QUANTUM = Decimal("0.00000001")
+
+
+def _decimal(value: Any, field: str, *, positive: bool = False) -> Decimal:
+    if isinstance(value, bool) or not isinstance(value, (str, int, Decimal)):
+        raise ValueError(f"invalid_{field}")
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation as exc:
+        raise ValueError(f"invalid_{field}") from exc
+    if not number.is_finite() or number < 0 or (positive and number == 0):
+        raise ValueError(f"invalid_{field}")
+    if abs(number.as_tuple().exponent) > 1000 or number > Decimal("1e15"):
+        raise ValueError(f"invalid_{field}")
+    return number
+
+
+def profile_for(asset_class: Any) -> dict[str, Any]:
+    """Unknown asset classes fail closed; there is no optimistic default."""
+    if not isinstance(asset_class, str) or asset_class not in PROFILES:
+        raise ValueError("unknown_asset_class_no_realism_profile")
+    return {
+        **PROFILES[asset_class],
+        "asset_class": asset_class,
+        "model": MODEL,
+        "calibration_status": CALIBRATION_STATUS,
+        "margin_model": "cash_fully_funded",
+        "margin_loan": "0",
+        "borrow_available": False,
+        "live_trading_authorized": False,
+    }
+
+
+def _sqrt_fraction(value: Fraction) -> Fraction:
+    """Floor sqrt of a non-negative Fraction at 1e-9 resolution (never overstates fill quality less)."""
+    scaled = value * 10**18
+    return Fraction(isqrt(scaled.numerator // scaled.denominator), 10**9)
+
+
+def _fee(profile: dict[str, Any], notional: Fraction) -> Decimal:
+    raw = notional * Fraction(Decimal(profile["fee_bps"])) / 10_000
+    fee = Decimal(raw.numerator) / Decimal(raw.denominator)
+    fee = max(fee, Decimal(profile["min_fee"]))
+    # Fees round UP: a scenario may never understate its own costs.
+    return fee.quantize(_FEE_QUANTUM, rounding=ROUND_UP)
+
+
+def evaluate_scenario(
+    *, asset_class: Any, side: Any, quantity: Any, reference_price: Any,
+    displayed_depth_quantity: Any = None, available_cash: Any = "0",
+    held_quantity: Any = "0", allow_partial: bool = False,
+) -> dict[str, Any]:
+    """Evaluate one paper order against the conservative profile.
+
+    Returns a filled/partially_filled/rejected scenario. Rejection is the
+    outcome whenever depth is unknown, participation would exceed the cap
+    without partial fills, cash (including fees) is insufficient, a sell
+    exceeds holdings (no borrow), or fees would consume sell proceeds.
+    Resulting cash and position are never negative.
+    """
+    profile = profile_for(asset_class)
+    if side not in ("BUY", "SELL"):
+        raise ValueError("invalid_side")
+    if type(allow_partial) is not bool:
+        raise ValueError("invalid_allow_partial")
+    qty = _decimal(quantity, "quantity", positive=True)
+    price = _decimal(reference_price, "reference_price", positive=True)
+    cash = _decimal(available_cash, "available_cash")
+    held = _decimal(held_quantity, "held_quantity")
+
+    base: dict[str, Any] = {
+        "model": MODEL,
+        "asset_class": asset_class,
+        "side": side,
+        "calibration_status": CALIBRATION_STATUS,
+        "margin_model": "cash_fully_funded",
+        "margin_loan": "0",
+        "borrow_available": False,
+        "live_execution": False,
+        "live_trading_authorized": False,
+        "broker_order_submitted": False,
+    }
+
+    def rejected(reason: str) -> dict[str, Any]:
+        return {**base, "outcome": "rejected", "reason": reason,
+                "filled_quantity": "0", "unfilled_quantity": format(qty.normalize(), "f"),
+                "execution_price": None, "fee": "0",
+                "cash_after": format(cash.normalize(), "f"),
+                "position_after": format(held.normalize(), "f")}
+
+    if displayed_depth_quantity is None:
+        return rejected("displayed_depth_unknown_fail_closed")
+    depth = _decimal(displayed_depth_quantity, "displayed_depth_quantity", positive=True)
+
+    cap_qty = Fraction(depth) * profile["participation_cap_bps"] / 10_000
+    fill = min(Fraction(qty), cap_qty)
+    if fill <= 0:
+        return rejected("no_executable_depth_at_participation_cap")
+    if fill < Fraction(qty) and not allow_partial:
+        return rejected("participation_cap_exceeded_partial_not_allowed")
+
+    participation = fill / Fraction(depth)
+    adverse_bps = (
+        Fraction(Decimal(profile["half_spread_floor_bps"]))
+        + Fraction(Decimal(profile["impact_coefficient_bps"])) * _sqrt_fraction(participation)
+    )
+    sign = 1 if side == "BUY" else -1
+    exec_price = Fraction(price) * (1 + sign * adverse_bps / 10_000)
+    if exec_price <= 0:
+        return rejected("adverse_price_non_positive")
+    notional = fill * exec_price
+    fee = _fee(profile, notional)
+
+    if side == "BUY":
+        total = notional + Fraction(fee)
+        if total > Fraction(cash):
+            return rejected("insufficient_cash_including_fees_no_margin")
+        cash_after = Fraction(cash) - total
+        position_after = Fraction(held) + fill
+    else:
+        if fill > Fraction(held):
+            return rejected("insufficient_position_borrow_unavailable")
+        if Fraction(fee) >= notional:
+            return rejected("fee_exceeds_sell_proceeds")
+        cash_after = Fraction(cash) + notional - Fraction(fee)
+        position_after = Fraction(held) - fill
+    if cash_after < 0 or position_after < 0:  # defensive; checks above preclude it
+        return rejected("negative_balance_prevented")
+
+    def dec(value: Fraction) -> str:
+        return format((Decimal(value.numerator) / Decimal(value.denominator)).normalize(), "f")
+
+    return {
+        **base,
+        "outcome": "filled" if fill == Fraction(qty) else "partially_filled",
+        "reason": None,
+        "filled_quantity": dec(fill),
+        "unfilled_quantity": dec(Fraction(qty) - fill),
+        "reference_price": format(price.normalize(), "f"),
+        "execution_price": dec(exec_price),
+        "adverse_bps": dec(adverse_bps),
+        "participation_bps": dec(participation * 10_000),
+        "fee": format(fee.normalize(), "f"),
+        "notional": dec(notional),
+        "cash_after": dec(cash_after),
+        "position_after": dec(position_after),
+    }
+
+
+def assumption_floor_check(
+    *, asset_class: Any, fee: Any, notional: Any, slippage_bps: Any,
+) -> dict[str, Any]:
+    """Flag caller assumptions that are more optimistic than the profile floor.
+
+    Disclosure only: it never rewrites an order. Callers that need binding
+    economics use evaluate_scenario.
+    """
+    profile = profile_for(asset_class)
+    fee_d = _decimal(fee, "fee")
+    notional_d = _decimal(notional, "notional")
+    slippage_d = _decimal(slippage_bps, "slippage_bps")
+    fee_floor = _fee(profile, Fraction(notional_d))
+    spread_floor = Decimal(profile["half_spread_floor_bps"])
+    below = []
+    if fee_d < fee_floor:
+        below.append("fee_below_conservative_floor")
+    if slippage_d < spread_floor:
+        below.append("slippage_below_half_spread_floor")
+    return {
+        "model": MODEL,
+        "asset_class": asset_class,
+        "calibration_status": CALIBRATION_STATUS,
+        "fee_floor": format(fee_floor.normalize(), "f"),
+        "half_spread_floor_bps": profile["half_spread_floor_bps"],
+        "assumptions_below_conservative_floor": bool(below),
+        "below_floor": below,
+        "live_trading_authorized": False,
+    }

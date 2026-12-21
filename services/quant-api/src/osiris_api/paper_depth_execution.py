@@ -265,6 +265,13 @@ def execute_depth_fill(service: DepthService, *, client_order_id: str, client_pl
     fetches network data nor initializes an account. Ordinary fill HTTP callers
     cannot provide the internal depth context or claim this source provenance.
     """
+    # #370 conservative entry caps: never assume more than a quarter of
+    # displayed depth is executable, and never assume zero latency. Replay
+    # (_policy) stays permissive so historical audit books remain verifiable.
+    if type(participation_bps) is int and participation_bps > 2500:
+        raise ValueError("paper_depth_participation_above_conservative_cap")
+    if type(min_latency_ms) is int and min_latency_ms < 50:
+        raise ValueError("paper_depth_latency_below_conservative_floor")
     if not isinstance(service, DepthService):
         raise ValueError("configured_depth_service_required")
     ledger._refuse_live(False)
