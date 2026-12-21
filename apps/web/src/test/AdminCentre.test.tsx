@@ -987,3 +987,20 @@ test('admin requests bypass HTTP caches and snapshot age is labelled', async () 
   expect(calls.every(call => call.init?.cache === 'no-store')).toBe(true);
   expect(screen.getByText(/Snapshot loaded at/)).toBeInTheDocument();
 });
+
+test('unknown cash balance renders ?? placeholder, never a fabricated zero', async () => {
+  stubFetch(allOk({
+    '/admin/paper/status': reply(200, { ...PAPER, cash: 'not-money' }),
+    '/admin/monitoring': reply(200, {
+      ...MONITORING, paper: { ...MONITORING.paper, cash: null },
+    }),
+  }));
+  render(<AdminCentre />);
+  connect();
+  await screen.findByText('operator');
+  fireEvent.click(screen.getByRole('button', { name: 'paper' }));
+  expect((await screen.findByText('Cash')).parentElement).toHaveTextContent('??');
+  expect(screen.queryByText('not-money')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'monitoring' }));
+  expect((await screen.findByText('Cash')).parentElement).toHaveTextContent('??');
+});

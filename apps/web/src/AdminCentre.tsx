@@ -100,6 +100,12 @@ function moneyText(value: unknown): string {
     : 'Unavailable';
 }
 
+/** Cash/balance rows: an unknown balance is '??', never a fabricated 0. */
+function balanceText(value: unknown): string {
+  const text = moneyText(value);
+  return text === 'Unavailable' ? '??' : text;
+}
+
 function countOrUnavailable(outbox: JsonObject | undefined, key: string): string {
   if (!outbox || outbox.configured !== true || outbox.available !== true) return 'Unavailable';
   const value = outbox[key];
@@ -394,7 +400,7 @@ function PaperOperations({ paper }: { paper: JsonObject | null }) {
     <p className="muted">{source}. Read-only paper operations. No live order can be placed here.</p>
     <div className="settings">
       <div className="setting"><span>Mode</span><span>{mode}</span></div>
-      <div className="setting"><span>Cash</span><span>{moneyText(paper.cash)}</span></div>
+      <div className="setting"><span>Cash</span><span>{balanceText(paper.cash)}</span></div>
       <div className="setting"><span>Positions</span><span>{countText(paper.position_count)}</span></div>
       <div className="setting"><span>Paper fills</span><span>{countText(paper.fill_count)}</span></div>
       <div className="setting"><span>Open orders</span><span>{countText(paper.open_order_count)}</span></div>
@@ -985,7 +991,7 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
             : 'Legacy synthetic account · open orders are not stored.'}</p>
           <div className="settings">
             <div className="setting"><span>Mode</span><span>{PAPER_MODES[String(paper?.mode)] ?? 'Unavailable'}</span></div>
-            <div className="setting"><span>Cash</span><span>{moneyText(paper?.cash)}</span></div>
+            <div className="setting"><span>Cash</span><span>{balanceText(paper?.cash)}</span></div>
             <div className="setting"><span>Paper fills</span><span>{countText(paper?.fill_count)}</span></div>
             <div className="setting"><span>Open orders</span><span>{Array.isArray(paper?.open_orders) ? paper.open_orders.length : 'Unavailable'}</span></div>
             <div className="setting"><span>Cost basis</span><span>{paper?.cost_basis_gross == null ? 'Unavailable' : moneyText(paper.cost_basis_gross)}</span></div>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { amount, Bars, count, Dashboard, object, Provider, readApi, parseBars, parseSignalProvenance, rows, textValue, useDashboard } from './dashboardData';
+import { amount, balanceAmount, Bars, count, Dashboard, object, Provider, readApi, parseBars, parseSignalProvenance, rows, textValue, useDashboard } from './dashboardData';
 import LiveCryptoTape from './LiveCryptoTape';
 import { SourceViews } from './SourceViews';
 import './dashboardWorkspace.css';
@@ -20,7 +20,7 @@ function PaperAccount({ data }: { data: Dashboard }) {
     {data.research_access === 'denied' ? <p>Access denied for this role.</p> : !verified ?
       <p role="status">Verified paper accounting unavailable. Configure a canonical account and resolve reconciliation before balances can be shown.</p> : <>
       <Metrics values={[
-        ['Paper cash', amount(paper.cash)], ['Realized P&L', amount(pnl?.realized)],
+        ['Paper cash', balanceAmount(paper.cash)], ['Realized P&L', amount(pnl?.realized)],
         ['Unrealized P&L', paper.marks_available === true ? amount(pnl?.unrealized) : 'Unavailable'],
         ['Equity', paper.marks_available === true ? amount(pnl?.equity) : 'Unavailable'],
         ['Market value', paper.marks_available === true ? amount(paper.market_value) : 'Unavailable'], ['Paper fills', count(paper.fill_count)],

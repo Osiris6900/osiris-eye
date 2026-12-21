@@ -28,6 +28,11 @@ export function amount(value: unknown): string {
   // Preserve the canonical ledger's decimal precision; reject coercions/NaN/Infinity.
   return typeof value === 'string' && /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d{1,4})?$/.test(value) && value.length <= 300 ? value : 'Unavailable';
 }
+/** Cash/balance values: an unknown balance is '??', never a fabricated 0. */
+export function balanceAmount(value: unknown): string {
+  const text = amount(value);
+  return text === 'Unavailable' ? '??' : text;
+}
 export function count(value: unknown): string {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? String(value) : 'Unavailable';
 }

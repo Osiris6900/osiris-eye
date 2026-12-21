@@ -312,3 +312,14 @@ it('hides the current snapshot when a malformed response follows a successful re
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Invalid or expired'));
   expect(screen.queryByText('798')).not.toBeInTheDocument();
 });
+
+it('unknown paper cash renders ?? placeholder, never a fabricated zero', async () => {
+  const data = snapshot();
+  (data.paper as Record<string, unknown>).cash = 'not-money';
+  fetcher.mockResolvedValue(response(data));
+  render(<Connected/>);
+  const account = await screen.findByRole('region', { name: 'Canonical paper account' });
+  expect(within(account).getByText('Paper cash').parentElement).toHaveTextContent('??');
+  expect(within(account).queryByText('not-money')).not.toBeInTheDocument();
+  expect(within(account).queryByText('0.00')).not.toBeInTheDocument();
+});
