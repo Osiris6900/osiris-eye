@@ -4,15 +4,178 @@ Required inputs must be supplied explicitly: an empty body used to default
 its way to healthy/converged/allowed verdicts (clock offset 0, both states
 {}, no required secrets, draft->backtest). Missing fields are a 422, and
 invalid caller input is a 422, never a 500 or a silent allow.
+
+Two auth tiers, both fail-closed:
+
+* The original routes rely on the parent app's ``OSIRIS_API_TOKEN``
+  middleware in ``main.py`` (production 503s without it).
+* Routes under ``/research-lab/gated/`` (round-3 wiring of the round-2
+  epic primitives plus previously unwired advanced/hardening helpers)
+  enforce the canonical admin RBAC contract server-side, exactly like
+  ``/admin/`` and ``/control-plane/``: no ``OSIRIS_ADMIN_TOKENS``
+  configuration is a 503, an unknown/missing bearer token is a 401, and
+  an authenticated role without ``read_research`` (i.e. ``viewer``) is a
+  403.  ``main.py`` exempts only this prefix from the single-token
+  middleware so the stronger per-role check is the single gate; the
+  original routes keep their existing contract unchanged.  Denials carry
+  generic details only — no token, role table, or stored record leaks.
+
+Gated-route input rules on top of each primitive's own validation:
+unknown fields are a 422 (a typo'd threshold must not silently default),
+security-relevant thresholds must be stated explicitly, vacuous inputs
+(empty trace/trades/positions) are a 422 rather than a passing verdict,
+list sizes are capped, and bool/NaN/string-number/whitespace-padded
+identifiers are rejected instead of coerced.  Paper-only throughout:
+``live_trading_authorized`` stays false and no route submits orders.
 """
-from fastapi import APIRouter, Body, HTTPException
+import math
+import re
+from datetime import date
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from typing import Any
 from . import (reconcile, registry, shadow, lineage, liquidity, signals, drift,
                risk, tca, attribution, command,
                capital, lifecycle, clock, quality, secrets, iam, deploy, compliance)
+from . import (adversarial, backtest_integrity, calendar, causal, derivatives,
+               federated, health, invariants, tenancy)
 
 router = APIRouter(prefix="/research-lab", tags=["research-lab"])
 _reg = registry.ExperimentRegistry()
+_tenants = tenancy.TenantGuard()
+_replay = reconcile.ReplayGuard()
+
+# Bounds for gated routes: deterministic primitives, but unbounded caller
+# lists are a CPU/memory denial-of-service against a shared process.
+_MAX_LIST = 10_000
+_MAX_TENANT_AUDIT = 10_000
+_MAX_REPLAY_IDS = 100_000
+
+
+def _require_research_role(request: Request) -> str:
+    """Canonical RBAC gate for /research-lab/gated/* (viewer denied)."""
+    # Lazy import: admin_centre is the canonical contract owner; importing
+    # it at router import time would drag the whole admin stack (and its
+    # durable-ledger imports) into every standalone router mount.
+    from .. import admin_centre
+
+    auth = admin_centre.AdminAuth.from_environment()
+    if not auth.configured:
+        raise HTTPException(status_code=503,
+                            detail="research_lab_not_configured")
+    role = auth.resolve(request.headers.get("authorization", ""))
+    if role is None:
+        raise HTTPException(status_code=401,
+                            detail="authentication_required")
+    if not admin_centre.authorize(role, "read_research", authenticated=True):
+        raise HTTPException(status_code=403, detail="permission_denied")
+    return role
+
+
+_GATED = [Depends(_require_research_role)]
+
+
+def _fields(p: dict, required: tuple, optional: tuple = ()) -> None:
+    """Required fields present, and no unknown fields (typos fail closed)."""
+    missing = [f for f in required if f not in p]
+    if missing:
+        raise HTTPException(status_code=422,
+                            detail="missing_fields:" + ",".join(missing))
+    unknown = sorted(set(p) - set(required) - set(optional))
+    if unknown:
+        raise HTTPException(status_code=422,
+                            detail="unknown_fields:" + ",".join(unknown))
+
+
+def _bad(detail: str):
+    raise HTTPException(status_code=422, detail=detail)
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) \
+        and math.isfinite(value)
+
+
+def _strict_numbers(value, field: str, *, max_len: int = _MAX_LIST,
+                    allow_empty: bool = False) -> list:
+    """List of real JSON numbers: no bools, NaN/Infinity, or "1.5" strings
+    (several primitives coerce via float(), which would launder those)."""
+    if not isinstance(value, list) or len(value) > max_len \
+            or (not value and not allow_empty):
+        _bad(f"{field} must be a list of at most {max_len} numbers")
+    if any(not _is_number(v) for v in value):
+        _bad(f"{field} values must be finite numbers")
+    return value
+
+
+def _capped_list(value, field: str, *, max_len: int = _MAX_LIST,
+                 allow_empty: bool = False) -> list:
+    if not isinstance(value, list) or len(value) > max_len \
+            or (not value and not allow_empty):
+        _bad(f"{field} must be a list of at most {max_len} items")
+    return value
+
+
+def _clean_id(value, field: str) -> str:
+    """Identifier with no whitespace padding: " alice" is not "alice",
+    and a blank id is never a distinct principal/tenant/message."""
+    if not isinstance(value, str) or not value or value != value.strip():
+        _bad(f"{field} must be a non-blank string without padding")
+    return value
+
+
+def _clean_map(value, field: str) -> dict:
+    """Dict with clean string keys (padded keys would double-count a
+    position/segment under two spellings) and finite numeric values."""
+    if not isinstance(value, dict) or not value or len(value) > _MAX_LIST:
+        _bad(f"{field} must be a non-empty object")
+    for key, item in value.items():
+        _clean_id(key, f"{field} key")
+        if not _is_number(item):
+            _bad(f"{field} values must be finite numbers")
+    return value
+
+
+def _finite_json(value, field: str, _depth: int = 0) -> None:
+    """Reject NaN/Infinity nested in config/records: json.dumps would
+    emit them as invalid JSON tokens and hash them as if canonical."""
+    if _depth > 32:
+        _bad(f"{field} nesting too deep")
+    if isinstance(value, dict):
+        for item in value.values():
+            _finite_json(item, field, _depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _finite_json(item, field, _depth + 1)
+    elif isinstance(value, float) and not math.isfinite(value):
+        _bad(f"{field} numbers must be finite")
+
+
+def _scalar_numbers(p: dict, *fields: str) -> None:
+    """Scalar numeric fields present in p must be real finite numbers.
+
+    Some primitives answer invalid scalars with a fail-closed verdict
+    dict; at the HTTP boundary bool/NaN/string numbers are malformed
+    input (422), while domain verdicts (quota exceeded, cross-tenant,
+    unknown health) stay 200 verdicts from the primitive.
+    """
+    for field in fields:
+        if field in p and not _is_number(p[field]):
+            _bad(f"{field} must be a finite number")
+
+def _parse_date(value, field: str) -> date:
+    if not isinstance(value, str) \
+            or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        _bad(f"{field} must be a YYYY-MM-DD date")
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        _bad(f"{field} must be a valid calendar date")
+
+
+def _parse_holidays(value) -> set:
+    _capped_list(value, "holidays", allow_empty=True)
+    return {_parse_date(h, "holidays[]") for h in value}
 
 
 def _require(p: dict, *fields: str) -> None:
@@ -57,18 +220,30 @@ def r_lineage(p: dict[str, Any] = Body(...)):
 @router.post("/liquidity/amihud")
 def r_liq(p: dict[str, Any] = Body(...)):
     _require(p, "returns", "volumes")
+    # amihud coerces via float(): "0.01" strings must not launder through.
+    _strict_numbers(p["returns"], "returns")
+    _strict_numbers(p["volumes"], "volumes")
     return {"amihud": _guarded(liquidity.amihud, p["returns"], p["volumes"])}
 
 
 @router.post("/signals/vote")
 def r_sig(p: dict[str, Any] = Body(...)):
     _require(p, "signals")
+    if "abstain_below" in p and not _is_number(p["abstain_below"]):
+        _bad("abstain_below must be a finite number")
+    if isinstance(p["signals"], list):
+        for signal in p["signals"]:
+            if isinstance(signal, dict) and "confidence" in signal \
+                    and not _is_number(signal["confidence"]):
+                _bad("confidence must be a finite number")
     return _guarded(signals.resolve, p["signals"], p.get("abstain_below", 0.0))
 
 
 @router.post("/drift/psi")
 def r_drift(p: dict[str, Any] = Body(...)):
     _require(p, "base", "cur")
+    _strict_numbers(p["base"], "base")
+    _strict_numbers(p["cur"], "cur")
     v = _guarded(drift.psi, p["base"], p["cur"])
     return {"psi": v, "verdict": drift.verdict(v)}
 
@@ -84,12 +259,20 @@ def r_var(p: dict[str, Any] = Body(...)):
 @router.post("/execution/tca")
 def r_tca(p: dict[str, Any] = Body(...)):
     _require(p, "qty", "adv", "sigma", "price")
+    for field in ("qty", "adv", "sigma", "price"):
+        if not _is_number(p[field]):
+            _bad(f"{field} must be a finite number")
     return _guarded(tca.estimate, p["qty"], p["adv"], p["sigma"], p["price"])
 
 
 @router.post("/portfolio/brinson")
 def r_attr(p: dict[str, Any] = Body(...)):
     _require(p, "wp", "wb", "rp", "rb")
+    for field in ("wp", "wb", "rp", "rb"):
+        if isinstance(p[field], dict):
+            for item in p[field].values():
+                if not _is_number(item):
+                    _bad(f"{field} values must be finite numbers")
     return _guarded(attribution.brinson, p["wp"], p["wb"], p["rp"], p["rb"])
 
 
@@ -175,3 +358,438 @@ def r_comp(p: dict[str, Any] = Body(...)):
     return compliance.review(p["events"], p.get("cancel_ratio_threshold", 0.8),
                              p.get("burst_window_s", 1.0),
                              jurisdiction=p.get("jurisdiction"))
+
+
+# ---------------------------------------------------------------------------
+# Round-3 gated wiring: round-2 epic primitives (#412-#415) + previously
+# unwired advanced/hardening helpers.  Every route requires read_research
+# (viewer denied); see module docstring.  Deliberately NOT wired:
+# secrets.redact (an endpoint inviting callers to send secret values to
+# the API is the wrong shape for a log-safety helper), clock.ordered
+# (exact alias of the already-wired sequence_check), invariants'
+# verify_transition_system/paper_order_system (take callables; only the
+# concrete verify_paper_order_guards is exposed), and the tenancy audit
+# log dump (cross-tenant decision history must not leak to any analyst).
+
+_FLAGS = {"live_execution": False, "live_trading_authorized": False}
+
+
+@router.post("/gated/adversarial/generate", dependencies=_GATED)
+def r_adv_gen(p: dict[str, Any] = Body(...)):
+    _fields(p, ("scenario",), ("seed", "ticks", "base_price"))
+    _clean_id(p["scenario"], "scenario")
+    if "ticks" in p and (isinstance(p["ticks"], bool)
+                         or not isinstance(p["ticks"], int)
+                         or not 4 <= p["ticks"] <= 1000):
+        _bad("ticks must be an integer in [4, 1000]")
+    ticks = _guarded(adversarial.generate, p["scenario"],
+                     seed=p.get("seed", 7), ticks=p.get("ticks", 40),
+                     base_price=p.get("base_price", 100.0))
+    return {"scenario": p["scenario"], "count": len(ticks),
+            "ticks": ticks, **_FLAGS}
+
+
+@router.post("/gated/adversarial/gate", dependencies=_GATED)
+def r_adv_gate(p: dict[str, Any] = Body(...)):
+    # Admission thresholds stated explicitly, never assumed.
+    _fields(p, ("ticks", "max_age_seconds", "max_spread_bps",
+                "max_jump_fraction"))
+    _capped_list(p["ticks"], "ticks")
+    _scalar_numbers(p, "max_age_seconds", "max_spread_bps",
+                    "max_jump_fraction")
+    return _guarded(adversarial.evaluate_gate, p["ticks"],
+                    max_age_seconds=p["max_age_seconds"],
+                    max_spread_bps=p["max_spread_bps"],
+                    max_jump_fraction=p["max_jump_fraction"])
+
+
+@router.post("/gated/backtest-integrity/audit", dependencies=_GATED)
+def r_bt_audit(p: dict[str, Any] = Body(...)):
+    _fields(p, ("universe", "trades"),
+            ("features", "config", "dataset_hash", "code_version"))
+    # An audit of zero trades passing would be vacuous evidence.
+    _capped_list(p["universe"], "universe")
+    _capped_list(p["trades"], "trades")
+    if "features" in p:
+        _capped_list(p["features"], "features", allow_empty=True)
+    if isinstance(p.get("config"), dict):
+        _finite_json(p["config"], "config")
+    return _guarded(backtest_integrity.audit, p["universe"], p["trades"],
+                    p.get("features", ()), config=p.get("config"),
+                    dataset_hash=p.get("dataset_hash"),
+                    code_version=p.get("code_version"))
+
+
+@router.post("/gated/backtest-integrity/fingerprint", dependencies=_GATED)
+def r_bt_fingerprint(p: dict[str, Any] = Body(...)):
+    _fields(p, ("config", "dataset_hash", "code_version"))
+    if not isinstance(p["config"], dict) or not p["config"]:
+        _bad("config must be a non-empty object")
+    _finite_json(p["config"], "config")
+    _clean_id(p["dataset_hash"], "dataset_hash")
+    _clean_id(p["code_version"], "code_version")
+    digest = _guarded(backtest_integrity.reproducibility_fingerprint,
+                      p["config"], p["dataset_hash"], p["code_version"])
+    return {"fingerprint": digest, **_FLAGS}
+
+
+@router.post("/gated/causal/validate-spec", dependencies=_GATED)
+def r_causal_spec(p: dict[str, Any] = Body(...)):
+    _fields(p, ("spec",))
+    if not isinstance(p["spec"], dict):
+        _bad("spec must be an object")
+    return _guarded(causal.validate_spec, p["spec"])
+
+
+@router.post("/gated/causal/estimate-effect", dependencies=_GATED)
+def r_causal_effect(p: dict[str, Any] = Body(...)):
+    _fields(p, ("treated", "control"),
+            ("placebo_treated", "placebo_control", "seed",
+             "permutations", "alpha"))
+    _strict_numbers(p["treated"], "treated", max_len=5000)
+    _strict_numbers(p["control"], "control", max_len=5000)
+    for field in ("placebo_treated", "placebo_control"):
+        if field in p:
+            _strict_numbers(p[field], field, max_len=5000)
+    if "seed" in p and (isinstance(p["seed"], bool)
+                        or not isinstance(p["seed"], int)):
+        _bad("seed must be an integer")
+    if "permutations" in p and (isinstance(p["permutations"], bool)
+                                or not isinstance(p["permutations"], int)
+                                or not 99 <= p["permutations"] <= 20_000):
+        _bad("permutations must be an integer in [99, 20000]")
+    _scalar_numbers(p, "alpha")
+    return _guarded(causal.estimate_effect, p["treated"], p["control"],
+                    placebo_treated=p.get("placebo_treated"),
+                    placebo_control=p.get("placebo_control"),
+                    seed=p.get("seed", 7),
+                    permutations=p.get("permutations", 999),
+                    alpha=p.get("alpha", 0.05))
+
+
+@router.post("/gated/derivatives/payoff", dependencies=_GATED)
+def r_deriv_payoff(p: dict[str, Any] = Body(...)):
+    _fields(p, ("spot", "strike", "kind"))
+    _scalar_numbers(p, "spot", "strike")
+    payoff = _guarded(derivatives.expiration_payoff, p["spot"],
+                      p["strike"], p["kind"])
+    return {"payoff": payoff, "kind": p["kind"], **_FLAGS}
+
+
+@router.post("/gated/derivatives/price-greeks", dependencies=_GATED)
+def r_deriv_price(p: dict[str, Any] = Body(...)):
+    _fields(p, ("spot", "strike", "years", "rate", "vol", "kind"),
+            ("dividend_yield",))
+    _scalar_numbers(p, "spot", "strike", "years", "rate", "vol",
+                    "dividend_yield")
+    return _guarded(derivatives.price_and_greeks, p["spot"], p["strike"],
+                    p["years"], p["rate"], p["vol"],
+                    p.get("dividend_yield", 0.0), p["kind"])
+
+
+@router.post("/gated/derivatives/parity", dependencies=_GATED)
+def r_deriv_parity(p: dict[str, Any] = Body(...)):
+    _fields(p, ("spot", "strike", "years", "rate"),
+            ("dividend_yield", "vol"))
+    _scalar_numbers(p, "spot", "strike", "years", "rate",
+                    "dividend_yield", "vol")
+    residual = _guarded(derivatives.put_call_parity_residual, p["spot"],
+                        p["strike"], p["years"], p["rate"],
+                        p.get("dividend_yield", 0.0), p.get("vol", 0.2))
+    return {"parity_residual": residual, **_FLAGS}
+
+
+@router.post("/gated/derivatives/implied-vol", dependencies=_GATED)
+def r_deriv_iv(p: dict[str, Any] = Body(...)):
+    _fields(p, ("market_price", "spot", "strike", "years", "rate", "kind"),
+            ("dividend_yield",))
+    _scalar_numbers(p, "market_price", "spot", "strike", "years", "rate",
+                    "dividend_yield")
+    return _guarded(derivatives.implied_vol, p["market_price"], p["spot"],
+                    p["strike"], p["years"], p["rate"],
+                    p.get("dividend_yield", 0.0), p["kind"])
+
+
+def _federated_inputs(p: dict) -> None:
+    _capped_list(p["updates"], "updates", max_len=1000)
+    for update in p["updates"]:
+        if isinstance(update, dict):
+            if "participant" in update:
+                _clean_id(update["participant"], "participant")
+            if isinstance(update.get("vector"), list) \
+                    and len(update["vector"]) > _MAX_LIST:
+                _bad("vector too large")
+
+
+@router.post("/gated/federated/aggregate", dependencies=_GATED)
+def r_fed_agg(p: dict[str, Any] = Body(...)):
+    # Aggregation policy stated explicitly: method, norm bound, quorum.
+    _fields(p, ("updates", "authorized", "method", "max_norm",
+                "min_participants"), ("trim_fraction",))
+    _federated_inputs(p)
+    _capped_list(p["authorized"], "authorized", max_len=1000)
+    for participant in p["authorized"]:
+        _clean_id(participant, "authorized[]")
+    _scalar_numbers(p, "max_norm", "trim_fraction")
+    if isinstance(p["min_participants"], bool) \
+            or not isinstance(p["min_participants"], int):
+        _bad("min_participants must be an integer")
+    return _guarded(federated.aggregate, p["updates"], p["authorized"],
+                    method=p["method"], max_norm=p["max_norm"],
+                    min_participants=p["min_participants"],
+                    trim_fraction=p.get("trim_fraction", 0.25))
+
+
+@router.post("/gated/federated/poisoning-screen", dependencies=_GATED)
+def r_fed_screen(p: dict[str, Any] = Body(...)):
+    _fields(p, ("updates", "max_distance"))
+    _federated_inputs(p)
+    _scalar_numbers(p, "max_distance")
+    return _guarded(federated.poisoning_screen, p["updates"],
+                    max_distance=p["max_distance"])
+
+
+@router.post("/gated/health/evaluate", dependencies=_GATED)
+def r_health_eval(p: dict[str, Any] = Body(...)):
+    _fields(p, ("checks",))
+    # Empty checks stay allowed: the primitive verdict is "unknown",
+    # never healthy, so there is no vacuous pass to guard against.
+    _capped_list(p["checks"], "checks", max_len=1000, allow_empty=True)
+    return _guarded(health.evaluate_health, p["checks"])
+
+
+@router.post("/gated/health/slo-burn-rate", dependencies=_GATED)
+def r_health_slo(p: dict[str, Any] = Body(...)):
+    _fields(p, ("good", "total", "target"), ("alert_threshold",))
+    _scalar_numbers(p, "good", "total", "target", "alert_threshold")
+    return _guarded(health.slo_burn_rate, p["good"], p["total"],
+                    p["target"],
+                    alert_threshold=p.get("alert_threshold", 2.0))
+
+
+@router.post("/gated/invariants/check-trace", dependencies=_GATED)
+def r_inv_trace(p: dict[str, Any] = Body(...)):
+    _fields(p, ("events", "max_exposure"))
+    # An empty trace "passing" would be vacuous evidence.
+    _capped_list(p["events"], "events")
+    _scalar_numbers(p, "max_exposure")
+    return _guarded(invariants.check_trace, p["events"], p["max_exposure"])
+
+
+@router.post("/gated/invariants/verify-paper-guards", dependencies=_GATED)
+def r_inv_guards(p: dict[str, Any] = Body(...)):
+    _fields(p, ("max_exposure_units", "max_depth"))
+    for field, cap in (("max_exposure_units", 100), ("max_depth", 32)):
+        if isinstance(p[field], bool) or not isinstance(p[field], int) \
+                or not 0 <= p[field] <= cap:
+            _bad(f"{field} must be an integer in [0, {cap}]")
+    return _guarded(invariants.verify_paper_order_guards,
+                    p["max_exposure_units"], p["max_depth"])
+
+
+@router.post("/gated/lineage/chain/build", dependencies=_GATED)
+def r_lineage_build(p: dict[str, Any] = Body(...)):
+    _fields(p, ("records",))
+    if not isinstance(p["records"], dict):
+        _bad("records must be an object keyed by stage")
+    _finite_json(p["records"], "records")
+    return _guarded(lineage.build_chain, p["records"])
+
+
+@router.post("/gated/lineage/chain/verify", dependencies=_GATED)
+def r_lineage_verify(p: dict[str, Any] = Body(...)):
+    _fields(p, ("chain",))
+    _capped_list(p["chain"], "chain", max_len=100)
+    _finite_json(p["chain"], "chain")
+    return _guarded(lineage.verify_chain, p["chain"])
+
+
+def _tenant_result(result: dict) -> dict:
+    # Bound the in-process audit log; oldest decisions drop first.  The
+    # log itself is never exposed over HTTP (cross-tenant leak).
+    if len(_tenants.audit_log) > _MAX_TENANT_AUDIT:
+        del _tenants.audit_log[:-_MAX_TENANT_AUDIT]
+    return result
+
+
+@router.post("/gated/tenancy/register", dependencies=_GATED)
+def r_tenant_register(p: dict[str, Any] = Body(...)):
+    _fields(p, ("tenant", "quotas"))
+    _clean_id(p["tenant"], "tenant")
+    if isinstance(p["quotas"], dict):
+        for resource, limit in p["quotas"].items():
+            _clean_id(resource, "quotas key")
+            if not _is_number(limit):
+                _bad("quotas values must be finite numbers")
+    return _tenant_result(_guarded(_tenants.register, p["tenant"],
+                                   p["quotas"]))
+
+
+@router.post("/gated/tenancy/authorize", dependencies=_GATED)
+def r_tenant_authorize(p: dict[str, Any] = Body(...)):
+    _fields(p, ("tenant", "resource_owner"), ("action",))
+    _clean_id(p["tenant"], "tenant")
+    _clean_id(p["resource_owner"], "resource_owner")
+    if "action" in p:
+        _clean_id(p["action"], "action")
+    return _tenant_result(_guarded(_tenants.authorize, p["tenant"],
+                                   p["resource_owner"],
+                                   p.get("action", "access")))
+
+
+@router.post("/gated/tenancy/consume", dependencies=_GATED)
+def r_tenant_consume(p: dict[str, Any] = Body(...)):
+    _fields(p, ("tenant", "resource", "amount"))
+    _clean_id(p["tenant"], "tenant")
+    _clean_id(p["resource"], "resource")
+    _scalar_numbers(p, "amount")
+    return _tenant_result(_guarded(_tenants.consume, p["tenant"],
+                                   p["resource"], p["amount"]))
+
+
+@router.post("/gated/tenancy/scoped-key", dependencies=_GATED)
+def r_tenant_scoped_key(p: dict[str, Any] = Body(...)):
+    _fields(p, ("tenant", "key"))
+    _clean_id(p["tenant"], "tenant")
+    key = _guarded(_tenants.scoped_key, p["tenant"], p["key"])
+    return {"scoped_key": key, **_FLAGS}
+
+
+@router.post("/gated/tenancy/parse-scoped-key", dependencies=_GATED)
+def r_tenant_parse_key(p: dict[str, Any] = Body(...)):
+    _fields(p, ("tenant", "scoped_key"))
+    _clean_id(p["tenant"], "tenant")
+    return _tenant_result(_guarded(_tenants.parse_scoped_key, p["tenant"],
+                                   p["scoped_key"]))
+
+
+@router.post("/gated/calendar/is-open", dependencies=_GATED)
+def r_cal_is_open(p: dict[str, Any] = Body(...)):
+    _fields(p, ("date", "holidays"))
+    day = _parse_date(p["date"], "date")
+    return {"date": day.isoformat(),
+            "is_open": calendar.is_open(day, _parse_holidays(p["holidays"])),
+            **_FLAGS}
+
+
+@router.post("/gated/calendar/next-business-day", dependencies=_GATED)
+def r_cal_next(p: dict[str, Any] = Body(...)):
+    _fields(p, ("date", "holidays"))
+    day = _parse_date(p["date"], "date")
+    nxt = calendar.next_business_day(day, _parse_holidays(p["holidays"]))
+    return {"date": day.isoformat(), "next_business_day": nxt.isoformat(),
+            **_FLAGS}
+
+
+@router.post("/gated/calendar/previous-business-day", dependencies=_GATED)
+def r_cal_prev(p: dict[str, Any] = Body(...)):
+    _fields(p, ("date", "holidays"))
+    day = _parse_date(p["date"], "date")
+    prev = calendar.previous_business_day(day,
+                                          _parse_holidays(p["holidays"]))
+    return {"date": day.isoformat(),
+            "previous_business_day": prev.isoformat(), **_FLAGS}
+
+
+@router.post("/gated/calendar/business-days-between", dependencies=_GATED)
+def r_cal_between(p: dict[str, Any] = Body(...)):
+    _fields(p, ("start", "end", "holidays"))
+    start, end = _parse_date(p["start"], "start"), _parse_date(p["end"], "end")
+    if abs((end - start).days) > 146_097:  # 400 years; loop is per-day
+        _bad("date range too large")
+    count = calendar.business_days_between(start, end,
+                                           _parse_holidays(p["holidays"]))
+    return {"start": start.isoformat(), "end": end.isoformat(),
+            "business_days": count, **_FLAGS}
+
+
+@router.post("/gated/capital/aggregate-exposure", dependencies=_GATED)
+def r_cap_exposure(p: dict[str, Any] = Body(...)):
+    _fields(p, ("positions", "aggregate_limit"))
+    _clean_map(p["positions"], "positions")
+    _scalar_numbers(p, "aggregate_limit")
+    return _guarded(capital.aggregate_exposure, p["positions"],
+                    p["aggregate_limit"])
+
+
+@router.post("/gated/capital/drawdown-guard", dependencies=_GATED)
+def r_cap_drawdown(p: dict[str, Any] = Body(...)):
+    _fields(p, ("equity", "peak_equity", "max_drawdown_fraction"))
+    _scalar_numbers(p, "equity", "peak_equity", "max_drawdown_fraction")
+    return _guarded(capital.drawdown_guard, p["equity"], p["peak_equity"],
+                    p["max_drawdown_fraction"])
+
+
+@router.post("/gated/clock/skew-gate", dependencies=_GATED)
+def r_clock_skew(p: dict[str, Any] = Body(...)):
+    _fields(p, ("event_time", "received_time", "max_skew_ms"))
+    _scalar_numbers(p, "max_skew_ms")
+    return _guarded(clock.skew_gate, p["event_time"], p["received_time"],
+                    p["max_skew_ms"])
+
+
+@router.post("/gated/iam/session-valid", dependencies=_GATED)
+def r_iam_session(p: dict[str, Any] = Body(...)):
+    # Session lifetime and MFA state stated explicitly, never assumed.
+    _fields(p, ("role", "issued_at", "now", "max_age_seconds",
+                "mfa_verified"))
+    if not isinstance(p["mfa_verified"], bool):
+        _bad("mfa_verified must be a boolean")
+    _scalar_numbers(p, "issued_at", "now", "max_age_seconds")
+    return _guarded(iam.session_valid, p["role"], issued_at=p["issued_at"],
+                    now=p["now"], max_age_seconds=p["max_age_seconds"],
+                    mfa_verified=p["mfa_verified"])
+
+
+@router.post("/gated/liquidity/book-depth", dependencies=_GATED)
+def r_liq_depth(p: dict[str, Any] = Body(...)):
+    _fields(p, ("levels",))
+    _strict_numbers(p["levels"], "levels")
+    return {"book_depth": _guarded(liquidity.book_depth, p["levels"]),
+            **_FLAGS}
+
+
+@router.post("/gated/reconcile/replay-admit", dependencies=_GATED)
+def r_replay_admit(p: dict[str, Any] = Body(...)):
+    _fields(p, ("msg_id",))
+    _clean_id(p["msg_id"], "msg_id")
+    if len(p["msg_id"]) > 128:
+        _bad("msg_id too long")
+    if p["msg_id"] not in _replay.seen \
+            and len(_replay.seen) >= _MAX_REPLAY_IDS:
+        # Fail closed rather than evicting ids and re-admitting replays.
+        raise HTTPException(status_code=503, detail="replay_guard_full")
+    return {"admitted": _guarded(_replay.admit, p["msg_id"]), **_FLAGS}
+
+
+@router.post("/gated/experiments/get", dependencies=_GATED)
+def r_exp_get(p: dict[str, Any] = Body(...)):
+    _fields(p, ("experiment_id",))
+    if not isinstance(p["experiment_id"], str) \
+            or not re.fullmatch(r"[0-9a-f]{16}", p["experiment_id"]):
+        _bad("experiment_id must be a 16-char hex id")
+    record = _reg.get(p["experiment_id"])
+    if record is None:
+        raise HTTPException(status_code=404, detail="experiment_not_found")
+    return {"experiment_id": p["experiment_id"], **record, **_FLAGS}
+
+
+@router.post("/gated/risk/stress", dependencies=_GATED)
+def r_risk_stress(p: dict[str, Any] = Body(...)):
+    _fields(p, ("positions", "shocks"), ("loss_limit",))
+    _clean_map(p["positions"], "positions")
+    _clean_map(p["shocks"], "shocks")
+    _scalar_numbers(p, "loss_limit")
+    return _guarded(risk.stress, p["positions"], p["shocks"],
+                    p.get("loss_limit"))
+
+
+@router.post("/gated/execution/tca/square-root-impact", dependencies=_GATED)
+def r_tca_impact(p: dict[str, Any] = Body(...)):
+    _fields(p, ("qty", "adv", "sigma"), ("k",))
+    for field in ("qty", "adv", "sigma", "k"):
+        if field in p and not _is_number(p[field]):
+            _bad(f"{field} must be a finite number")
+    impact = _guarded(tca.square_root_impact, p["qty"], p["adv"],
+                      p["sigma"], p.get("k", 0.5))
+    return {"square_root_impact": impact, **_FLAGS}
