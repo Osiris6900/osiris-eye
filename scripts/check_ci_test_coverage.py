@@ -68,6 +68,7 @@ PENDING_WORKFLOW_WIRING = {
     "scripts/test_check_paper_ledger.py": _PENDING_REASON,
     "scripts/test_check_python_lock.py": _PENDING_REASON,
     "scripts/test_check_staging_config.py": _PENDING_REASON,
+    "scripts/test_check_workflow_guardrails.py": _PENDING_REASON,
     "scripts/test_independent_paper_risk.py": _PENDING_REASON,
     "scripts/test_model_risk_review_pack.py": _PENDING_REASON,
     "scripts/test_p2p_benchmark.py": _PENDING_REASON,
