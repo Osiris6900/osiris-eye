@@ -32,5 +32,14 @@ class ActionPinTests(unittest.TestCase):
         self.assertEqual(len(violations(self.root)), 1)
 
 
+    def test_no_workflows_is_not_a_pass(self):
+        with tempfile.TemporaryDirectory() as empty:
+            self.assertTrue(violations(Path(empty)))
+
+    def test_flow_mapping_mutable_ref_fails(self):
+        self.write("steps: [{uses: actions/checkout@v4}]\n")
+        self.assertEqual(len(violations(self.root)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

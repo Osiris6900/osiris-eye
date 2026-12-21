@@ -17,8 +17,9 @@ _PLACEHOLDER_PREFIXES = ("changeme", "placeholder", "replace", "your-",
                          "test-key", "insert-")
 # key=value / key: value / Bearer <token> shapes that must never reach logs.
 _INLINE_SECRET = re.compile(
-    r"(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|password|passwd|"
-    r"secret|private[_-]?key|client[_-]?secret)\b(\s*[:=]\s*)(\S+)")
+    r"(?i)[\"']?\b(api[_-]?key|access[_-]?token|auth[_-]?token|password|passwd|"
+    r"secret|private[_-]?key|client[_-]?secret)\b[\"']?(\s*[:=]\s*)"
+    r"[\"']?([^\s\"',}\]]+)")
 _BEARER = re.compile(r"(?i)\bBearer\s+\S+")
 
 
@@ -34,6 +35,11 @@ def audit(env, required) -> Dict:
         return {"present": [], "missing": [], "invalid": [],
                 "fail_closed": True, "values_redacted": True,
                 "reason": "invalid_input", "live_execution": False}
+    if not required:
+        # No required list means nothing was audited; never report clear.
+        return {"present": [], "missing": [], "invalid": [],
+                "fail_closed": True, "values_redacted": True,
+                "reason": "no_required_secrets", "live_execution": False}
     present, missing, invalid = [], [], []
     for key in required:
         if not isinstance(key, str) or not key.strip():
@@ -61,6 +67,9 @@ def redact(text: str, secret_values=()) -> str:
     if not isinstance(text, str):
         return "[redacted:non-text]"
     out = text
+    if isinstance(secret_values, (str, bytes)):
+        # A bare string is one secret, not an iterable of characters.
+        secret_values = (secret_values,)
     for value in secret_values or ():
         if isinstance(value, str) and len(value) >= 4:
             out = out.replace(value, "[redacted]")

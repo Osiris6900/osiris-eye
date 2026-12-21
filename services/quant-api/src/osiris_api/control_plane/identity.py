@@ -285,12 +285,29 @@ class IdentityService:
                 "SELECT body FROM cp_documents WHERE collection='sessions' AND id=?",
                 (hashlib.sha256(token.encode()).hexdigest(),),
             ).fetchone()
-            item = json.loads(row[0]) if row else None
+            try:
+                item = json.loads(row[0]) if row else None
+            except (TypeError, ValueError):
+                item = None
+            granted = None
+            if isinstance(item, dict) and isinstance(item.get("actor"), str):
+                # A session must honour the actor's *current* grant: a
+                # downgrade/revocation after login ends the session's role
+                # immediately instead of at expiry.
+                granted = _read_granted_roles(conn, item["actor"])
         # Commit the observed clock even for an expired/revoked session.
         if (
-            not item
+            not isinstance(item, dict)
+            or not isinstance(item.get("actor"), str)
+            or item.get("role") not in KNOWN_ROLES
+            or not granted
+            or item["role"] not in granted
+            or type(item.get("expires")) not in (int, float)
+            or not math.isfinite(item["expires"])
             or item["expires"] <= now
-            or item["revoked"]
+            or item.get("revoked") is not False
+            or not isinstance(item.get("config_digest"), str)
+            or not isinstance(config_digest, str)
             or not hmac.compare_digest(item["config_digest"], config_digest)
         ):
             raise ValueError("invalid_session")

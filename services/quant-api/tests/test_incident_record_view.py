@@ -451,15 +451,17 @@ def test_api_rechecks_the_stored_grant_on_every_read(tmp_path, monkeypatch):
     forged["role"] = "operator"
     db.put("sessions", session_row["id"], forged, expected_version=session_row["version"])
     denied = client.get(LIST, headers=header)
-    assert denied.status_code == 403
-    assert denied.json()["detail"] == ROLE_NOT_GRANTED
+    # Session validation now re-checks the stored grant itself, so a forged
+    # session role is rejected as an invalid session before routing.
+    assert denied.status_code == 401
+    assert denied.json()["detail"] == "invalid_session"
     assert db.list("sessions")[0]["value"]["role"] == "operator"
 
     forged["role"] = "root"
     db.put("sessions", session_row["id"], forged, expected_version=2)
     unknown = client.get(LIST, headers=header)
-    assert unknown.status_code == 403
-    assert unknown.json()["detail"] == "permission_denied"
+    assert unknown.status_code == 401
+    assert unknown.json()["detail"] == "invalid_session"
 
     current = db.get(ROLE_GRANTS, forged["actor"])
     db.put(
@@ -475,8 +477,8 @@ def test_api_rechecks_the_stored_grant_on_every_read(tmp_path, monkeypatch):
         expected_version=3,
     )
     corrupt = client.get(LIST, headers=header)
-    assert corrupt.status_code == 403
-    assert corrupt.json()["detail"] == ROLE_GRANT_MISSING
+    assert corrupt.status_code == 401
+    assert corrupt.json()["detail"] == "invalid_session"
 
 
 def test_api_surfaces_missing_and_stale_health_without_mutation(tmp_path, monkeypatch):

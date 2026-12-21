@@ -27,7 +27,7 @@ CARGO_LOCK = ROOT / "services" / "p2p-node" / "Cargo.lock"
 STATUSES = {"Implemented with evidence", "Partial", "Remaining"}
 SHA40 = re.compile(r"^[0-9a-f]{40}$")
 CI_RUN_URL = re.compile(r"^https://github\.com/Osiris6900/osiris-eye/actions/runs/[1-9][0-9]*$")
-USE = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?([^\s#'\"]+)", re.MULTILINE)
+USE = re.compile(r"(?:^|[\s{\[,])['\"]?uses['\"]?\s*:\s*['\"]?([^\s#'\",}\]]+)", re.MULTILINE)
 CARGO_PACKAGES = ("hickory-proto", "hickory-resolver", "yamux", "paste")
 
 

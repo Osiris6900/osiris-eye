@@ -30,6 +30,7 @@ def risk_budget(strategies: List[Dict], total_budget: float,
         sid = strategy.get("id")
         if not isinstance(sid, str) or not sid.strip():
             raise ValueError("strategy id required")
+        sid = sid.strip()  # "s1" and " s1" are one strategy, one cap
         if sid in weights:
             raise ValueError("duplicate strategy id")
         share = strategy.get("risk_share", 0.0)

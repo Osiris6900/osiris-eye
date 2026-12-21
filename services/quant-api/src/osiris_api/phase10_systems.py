@@ -137,6 +137,12 @@ def audit_agent_governance(agents: list[dict[str, Any]]) -> dict[str, Any]:
     required = ("agent_id", "role", "allowed_tools", "human_approval_required",
                 "risk_gate_bypass", "audit_logging")
     issues = []
+    if not isinstance(agents, (list, tuple)) or not agents:
+        issues.append("no agents audited")
+        agents = []
+    dangerous_tools = {"place_live_order", "trade_live", "export_private_key",
+                       "disable_risk", "disable_risk_gate", "manage_secrets",
+                       "erase_audit", "approve_release"}
     for i, agent in enumerate(agents):
         if not isinstance(agent, dict):
             issues.append(f"agent {i}: must be an object")
@@ -144,14 +150,18 @@ def audit_agent_governance(agents: list[dict[str, Any]]) -> dict[str, Any]:
         missing = [k for k in required if k not in agent]
         if missing:
             issues.append(f"agent {i}: missing {','.join(missing)}")
-        if agent.get("risk_gate_bypass") is True:
+        if agent.get("risk_gate_bypass") is not False:
             issues.append(f"agent {i}: risk-gate bypass prohibited")
         if agent.get("human_approval_required") is not True:
             issues.append(f"agent {i}: human approval must be required")
         if agent.get("audit_logging") is not True:
             issues.append(f"agent {i}: audit logging required")
-        if not isinstance(agent.get("allowed_tools"), list):
-            issues.append(f"agent {i}: allowed_tools must be a list")
+        tools = agent.get("allowed_tools")
+        if not isinstance(tools, list) or any(
+                not isinstance(tool, str) or not tool.strip() for tool in tools):
+            issues.append(f"agent {i}: allowed_tools must be a list of names")
+        elif {tool.strip().lower() for tool in tools} & dangerous_tools:
+            issues.append(f"agent {i}: dangerous tool in allowed_tools")
     return {"status": "pass" if not issues else "blocked", "issues": issues,
             "agents_allowed_to_bypass_risk": [], "production_security_certified": False}
 

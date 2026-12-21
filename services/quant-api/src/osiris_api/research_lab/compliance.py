@@ -33,13 +33,19 @@ def review(events, cancel_ratio_threshold: float = 0.8,
         return result(["invalid_input"], len(events))
 
     flags = []
-    if jurisdiction is not None and jurisdiction not in KNOWN_JURISDICTIONS:
+    if jurisdiction is not None and (
+            not isinstance(jurisdiction, str)
+            or jurisdiction not in KNOWN_JURISDICTIONS):
         flags.append("unknown_jurisdiction")
     cancels, times = 0, []
     for event in events:
         if not isinstance(event, dict):
             flags.append("invalid_event")
             continue
+        if event.get("type") not in ("order", "submit", "cancel", "fill",
+                                      "amend", "reject"):
+            # Unrecognised activity is not evidence of a clean book.
+            flags.append("unknown_event_type")
         if event.get("type") == "cancel":
             cancels += 1
         ts = event.get("ts")

@@ -7,9 +7,32 @@ corrupt store fails closed instead of being silently overwritten.
 import copy
 import hashlib
 import json
+import math
 import os
 import time
 from pathlib import Path
+
+
+def _canonical(value, _depth=0):
+    """Strict JSON canonical form: string keys only, finite numbers.
+
+    Plain json.dumps coerces int keys to strings ({1:..} == {"1":..}) and
+    emits NaN/Infinity, so distinct configs collided and invalid JSON was
+    persisted. Reject anything that is not exact JSON data.
+    """
+    if _depth > 32:
+        raise ValueError("config/metrics nesting too deep")
+    if isinstance(value, dict):
+        if any(not isinstance(k, str) for k in value):
+            raise ValueError("config/metrics keys must be strings")
+        return {k: _canonical(v, _depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_canonical(v, _depth + 1) for v in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("config/metrics numbers must be finite")
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    raise ValueError("config/metrics must be JSON data")
 
 
 class ProductionExperimentRegistry:
@@ -39,11 +62,13 @@ class ProductionExperimentRegistry:
             raise ValueError("metrics must be a dict")
         if not isinstance(operator, str) or not operator.strip():
             raise ValueError("operator required")
+        cfg, metrics = _canonical(cfg), _canonical(metrics)
         eid = hashlib.sha256(
             json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:16]
         existing = self.store.get(eid)
         if existing is not None:
-            if existing.get("metrics") != metrics:
+            if json.dumps(existing.get("metrics"), sort_keys=True) != \
+                    json.dumps(metrics, sort_keys=True):
                 raise ValueError(
                     "experiment already recorded with different metrics (immutable)")
             return {"experiment_id": eid, "reproducible": True, "persisted": True,
