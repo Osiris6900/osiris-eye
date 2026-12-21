@@ -13,6 +13,7 @@ from urllib.parse import quote, urlencode
 from ..paper_execution import authorize_paper_submission
 from ..risk import RiskLimits
 from .database import Database, digest, identifier
+from .secrets import is_placeholder_secret
 from .vendors import HttpJson
 
 BROKER_STATES = frozenset({
@@ -123,7 +124,8 @@ class AlpacaPaperBroker:
 
     def __init__(self, db: Database, credentials: dict, *, enabled: bool = False, transport=None):
         self.db, self.enabled, self.transport = db, enabled is True, transport or HttpJson()
-        if not credentials.get("key") or not credentials.get("secret"):
+        if (is_placeholder_secret(credentials.get("key"))
+                or is_placeholder_secret(credentials.get("secret"))):
             raise ValueError("paper_credentials_required")
         self.headers = {
             "APCA-API-KEY-ID": credentials["key"],

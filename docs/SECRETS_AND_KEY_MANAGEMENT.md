@@ -140,3 +140,35 @@ The command fails when a tracked file contains a private-key body, a known
 token prefix (`ghp_`, `github_pat_`, `AKIA`, Slack `xox*`, `sk_live_`), or a
 dotenv filename other than `*.example`. CI runs this command. The report lists
 the kind and path and does not print the secret.
+
+## Credential inventory and placeholder boundaries (#374 strike)
+
+`credential_inventory()` in `control_plane/secrets.py` lists every known
+credential/P2P-key environment variable (key ring, API/admin/paper-writer
+tokens, vendor keys, audit signing key file, P2P node/transport/relay key
+files) with its purpose and rotation route. It reports presence,
+placeholder, weak-short (<16 chars), missing-file, symlink, and
+loose-permission status only — values are never returned and key files are
+stat-checked, never read. `fail_closed` is true when any *configured*
+entry is a placeholder/weak or a key file is group/world-writable or
+world-readable; unconfigured entries are normal in paper/ghost mode. This
+is code-side inventory only: it does not attest operator rotation or
+host encryption-at-rest, which remain operator evidence.
+
+Placeholder values (`changeme`, `placeholder`, `your-key`, …) now fail
+closed at every credential boundary: `resolve_reference` (which also
+requires an upper-case env name), the Vault client token and values, the
+Alpaca paper broker, vendor adapters, and the connections readiness
+check. Key-ring files that are group-writable are refused (group-read
+`0640` remains an intentional service-group deployment), reads use
+`O_NOFOLLOW`, and ring writes are full-write + `fsync`.
+
+Log redaction is installed on root handlers and every existing logger, so
+a configured secret logged by any module — including inside a traceback
+or an exception argument — is replaced with `[redacted]`. Handlers
+created after the ring loads need `install_secret_redaction(ring)` called
+again after logging is configured. The research-lab `redact()` helper
+also strips `token=`/`secret_key=`/cookie shapes, URL userinfo, JWTs,
+quoted values with spaces, and `Authorization: Basic/Bearer` credentials;
+its `audit()` reports present-but-weak (<16 chars) secrets and fails
+closed on them.

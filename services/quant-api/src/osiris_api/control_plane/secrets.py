@@ -47,6 +47,31 @@ _PLACEHOLDER_TOKENS = (
 )
 
 
+_PLACEHOLDER_EXACT = frozenset({
+    "secret", "password", "changeme", "change-me", "placeholder", "sample",
+    "example", "dummy", "none", "null", "replace_me", "replace-me",
+    "your-key", "todo", "xxx", "not-a-real",
+})
+_PLACEHOLDER_PREFIXES = (
+    "changeme", "placeholder", "replace", "your-", "example-", "sample-",
+    "dummy-", "insert-",
+)
+
+
+def is_placeholder_secret(value: object) -> bool:
+    """True for blank/non-text/known-placeholder credential values (#374).
+
+    Fixture-shaped values used by the test-suite (``TEST-KEY`` etc.) are
+    deliberately not placeholders here; only values an operator might copy
+    from documentation are refused at credential boundaries.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return True
+    lowered = value.strip().lower()
+    return lowered in _PLACEHOLDER_EXACT or lowered.startswith(
+        _PLACEHOLDER_PREFIXES)
+
+
 class KeyConfigurationError(ValueError):
     """Operator-facing configuration refusal. The message is a stable code."""
 
@@ -139,15 +164,45 @@ class SecretRedactionFilter(logging.Filter):
             record.args = tuple(self._redact(item) for item in record.args)
         elif isinstance(record.args, dict):
             record.args = {key: self._redact(value) for key, value in record.args.items()}
+        if getattr(record, "exc_info", None):
+            # A traceback is the likeliest place a secret escapes: format it
+            # now, redact it, and drop exc_info so no handler re-formats the
+            # original (unredacted) exception.
+            import traceback as _tb
+            try:
+                text = "".join(_tb.format_exception(*record.exc_info))
+            except Exception:
+                text = "[redacted:unformattable-exception]"
+            record.exc_text = self._redact(text)
+            record.exc_info = None
+        if getattr(record, "exc_text", None):
+            record.exc_text = self._redact(record.exc_text)
+        if getattr(record, "stack_info", None):
+            record.stack_info = self._redact(record.stack_info)
         return True
 
     def _redact(self, value):
-        if isinstance(value, bytes) and value in self._blobs:
-            return b"[redacted]"
+        if isinstance(value, bytes):
+            if value in self._blobs:
+                return b"[redacted]"
+            try:
+                text = value.decode("utf-8")
+            except UnicodeDecodeError:
+                return value
+            redacted = self._redact(text)
+            return redacted.encode() if redacted != text else value
         if isinstance(value, str):
             for secret in self._texts:
                 value = value.replace(secret, "[redacted]")
             return value
+        # Exceptions/objects logged via %s: if their repr carries a secret,
+        # replace the whole argument rather than letting it format through.
+        try:
+            rendered = repr(value)
+        except Exception:
+            return "[redacted:unrepresentable]"
+        if any(secret in rendered for secret in self._texts):
+            return "[redacted]"
         return value
 
     def __repr__(self) -> str:
@@ -156,12 +211,34 @@ class SecretRedactionFilter(logging.Filter):
     __str__ = __repr__
 
 
-def _attach_redaction(ring: KeyRing) -> None:
-    logger = logging.getLogger("osiris_api.control_plane.secrets")
-    for item in list(logger.filters):
-        if isinstance(item, SecretRedactionFilter):
-            logger.removeFilter(item)
-    logger.addFilter(SecretRedactionFilter(ring.redaction_values()))
+def install_secret_redaction(ring: "KeyRing") -> SecretRedactionFilter:
+    """Install redaction so *every* logger's records are filtered (#374).
+
+    A filter on the root *logger* does not run for child-logger records;
+    filters on root *handlers* do. Attach to all current root handlers,
+    every existing logger, and this module's logger. Handlers created
+    after this call (e.g. a later ``logging.basicConfig``) are not
+    covered -- call this again after configuring logging.
+    """
+    redaction = SecretRedactionFilter(ring.redaction_values())
+    targets = [logging.getLogger(), _LOG]
+    targets += [item for item in logging.Logger.manager.loggerDict.values()
+                if isinstance(item, logging.Logger)]
+    for logger in targets:
+        for item in list(logger.filters):
+            if isinstance(item, SecretRedactionFilter):
+                logger.removeFilter(item)
+        logger.addFilter(redaction)
+        for handler in list(logger.handlers):
+            for item in list(handler.filters):
+                if isinstance(item, SecretRedactionFilter):
+                    handler.removeFilter(item)
+            handler.addFilter(redaction)
+    return redaction
+
+
+def _attach_redaction(ring: "KeyRing") -> None:
+    install_secret_redaction(ring)
 
 
 def _placeholder(material: bytes) -> bool:
@@ -341,13 +418,42 @@ def _read_key_file(path: str) -> str:
         _refuse("key_file_world_readable")
     if mode & stat.S_IWOTH:
         _refuse("key_file_world_writable")
+    if mode & stat.S_IWGRP:
+        # Group-read (0640) is an intentional service-group deployment;
+        # group-write lets anyone in the group replace key material.
+        _refuse("key_file_group_writable")
     if info.st_size > _MAX_DOCUMENT:
         _refuse("invalid_key_ring")
     try:
-        with open(path, encoding="utf-8") as handle:
-            return handle.read()
+        # O_NOFOLLOW closes the lstat->open symlink-swap window.
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except OSError:
         _refuse("key_file_unreadable")
+    try:
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_size > _MAX_DOCUMENT:
+            _refuse("invalid_key_ring")
+        chunks = []
+        remaining = _MAX_DOCUMENT + 1
+        while remaining > 0:
+            chunk = os.read(descriptor, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+    except KeyConfigurationError:
+        raise
+    except OSError:
+        _refuse("key_file_unreadable")
+    finally:
+        os.close(descriptor)
+    if len(raw) > _MAX_DOCUMENT:
+        _refuse("invalid_key_ring")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        _refuse("invalid_key_ring")
 
 
 def load_key_ring(source: str, *, environ: Mapping[str, str] | None = None) -> KeyRing:
@@ -493,7 +599,13 @@ def write_key_ring(path: str, ring: KeyRing) -> None:
     except OSError:
         _refuse("key_file_unreadable")
     try:
-        os.write(descriptor, raw)
+        view = memoryview(raw)
+        while view:
+            written = os.write(descriptor, view)
+            if written <= 0:
+                raise OSError("short_write")
+            view = view[written:]
+        os.fsync(descriptor)
     except OSError:
         os.close(descriptor)
         os.unlink(path)
@@ -784,7 +896,8 @@ class VaultSecrets:
             or parsed.path not in ("", "/")
         ):
             raise ValueError("https_vault_origin_required")
-        if not token or any(c in token for c in "\r\n"):
+        if (not isinstance(token, str) or is_placeholder_secret(token)
+                or any(c in token for c in "\r\n")):
             raise ValueError("vault_token_required")
         self.address, self.token, self.transport = address.rstrip("/"), token, transport
         self.mount = identifier(mount)
@@ -803,21 +916,115 @@ class VaultSecrets:
                 headers={"X-Vault-Token": self.token},
             )
             value = result["data"]["data"]["value"]
-            if not isinstance(value, str) or not value or len(value.encode()) > 16384:
+            if (not isinstance(value, str) or is_placeholder_secret(value)
+                    or len(value.encode()) > 16384):
                 raise ValueError()
             return value
         except Exception:
             raise ValueError("vault_read_failed") from None
 
 
+import re as _re
+
+_ENV_NAME = _re.compile(r"[A-Z_][A-Z0-9_]*\Z")
+
+
 def resolve_reference(reference: str, *, vault: VaultSecrets | None = None) -> str:
+    """Resolve ``env:NAME``/``vault:name``; placeholder values fail closed.
+
+    The env name must be a conventional upper-case variable name, so a
+    reference cannot be pointed at an arbitrary lower-case/process variable,
+    and a documentation placeholder (``changeme`` etc.) is never returned
+    as if it were a real credential (#374).
+    """
     if not isinstance(reference, str):
         raise ValueError("invalid_secret_reference")
     scheme, _, name = reference.partition(":")
-    if scheme == "env" and name and name.replace("_", "A").isalnum():
+    if scheme == "env" and _ENV_NAME.fullmatch(name or ""):
         value = os.environ.get(name, "")
-        if value:
+        if value and not is_placeholder_secret(value):
             return value
-    if scheme == "vault" and vault is not None:
+        raise ValueError("secret_reference_unavailable")
+    if scheme == "vault" and vault is not None and name:
         return vault.get(name)
     raise ValueError("secret_reference_unavailable")
+
+
+# --- #374 credential / P2P-key inventory (presence only, never values) ---
+# (env name, kind, purpose, rotation) -- kind "value" = secret in the
+# variable itself; "file" = variable holds a path to key material, which
+# is stat-checked (existence/permissions) but never read here.
+CREDENTIAL_INVENTORY = (
+    ("OSIRIS_KEY_RING", "value", "versioned key ring (identity/audit/api/broker)", "keys --action rotate"),
+    ("OSIRIS_KEY_RING_FILE", "file", "versioned key ring file", "keys --action rotate + reencrypt"),
+    ("OSIRIS_CONTROL_MASTER_KEY", "value", "legacy identity master key (unrotatable)", "migrate to key ring, then rotate"),
+    ("OSIRIS_API_TOKEN", "value", "paper API bearer token", "replace env value; old token stops matching"),
+    ("OSIRIS_ADMIN_TOKENS", "value", "per-role admin bearer tokens (JSON)", "replace role token in JSON"),
+    ("OSIRIS_PAPER_WRITER_TOKEN", "value", "paper ledger writer fencing token", "replace env value"),
+    ("OSIRIS_INTEGRATION_GATE_SECRET", "value", "integration-gate HMAC secret", "replace env value with signers"),
+    ("OSIRIS_OBSERVATION_HMAC_KEY", "value", "paper-signal observation HMAC key", "replace env value with signers"),
+    ("OSIRIS_SESSION_SECRET", "value", "P2P session secret", "replace env value; sessions re-key"),
+    ("OSIRIS_ALPACA_PAPER_API_KEY", "value", "Alpaca paper API key id", "rotate at provider, replace env"),
+    ("OSIRIS_ALPACA_PAPER_API_SECRET", "value", "Alpaca paper API secret", "rotate at provider, replace env"),
+    ("OSIRIS_ALPACA_API_KEY", "value", "Alpaca data API key id", "rotate at provider, replace env"),
+    ("OSIRIS_ALPACA_API_SECRET", "value", "Alpaca data API secret", "rotate at provider, replace env"),
+    ("OSIRIS_BINANCE_API_KEY", "value", "Binance API key id", "rotate at provider, replace env"),
+    ("OSIRIS_BINANCE_API_SECRET", "value", "Binance API secret", "rotate at provider, replace env"),
+    ("OSIRIS_OANDA_API_TOKEN", "value", "OANDA practice API token", "rotate at provider, replace env"),
+    ("OSIRIS_POLYGON_API_KEY", "value", "Polygon API key", "rotate at provider, replace env"),
+    ("OSIRIS_TWELVEDATA_API_KEY", "value", "TwelveData API key", "rotate at provider, replace env"),
+    ("OSIRIS_AUDIT_SIGNING_KEY_FILE", "file", "audit evidence signing key", "generate new key; keep old public key"),
+    ("OSIRIS_NODE_KEY", "file", "P2P node identity key", "OSIRIS_ROTATE_NODE_KEY flow"),
+    ("OSIRIS_TRANSPORT_KEY", "file", "P2P transport key", "bump OSIRIS_TRANSPORT_KEY_EPOCH"),
+    ("OSIRIS_RELAY_NODE_KEY", "file", "P2P relay identity key", "regenerate relay key file"),
+    ("OSIRIS_RELAY_CLIENT_KEY", "file", "P2P relay client key", "regenerate client key file"),
+    ("OSIRIS_PEER_KEY_STORE", "file", "P2P peer key bindings store", "n/a (bindings, not own key)"),
+)
+
+
+def credential_inventory(environ: Mapping[str, str] | None = None) -> dict:
+    """Presence/placeholder/permissions inventory; values are never returned.
+
+    ``fail_closed`` is True when any *configured* entry is a placeholder or
+    a key file is group/world-writable or world-readable. Unconfigured
+    entries are reported, not treated as failures (paper/ghost mode needs
+    no credentials). This is code-side inventory only: it does not attest
+    that the operator rotated anything or that the host disk is encrypted.
+    """
+    env = os.environ if environ is None else environ
+    rows, problems = [], []
+    for name, kind, purpose, rotation in CREDENTIAL_INVENTORY:
+        raw = env.get(name, "")
+        row = {"name": name, "kind": kind, "purpose": purpose,
+               "rotation": rotation, "configured": bool(raw),
+               "status": "not_configured"}
+        if raw:
+            if kind == "value":
+                if is_placeholder_secret(raw):
+                    row["status"] = "placeholder"
+                    problems.append(name)
+                elif len(raw) < 16:
+                    row["status"] = "weak_short"
+                    problems.append(name)
+                else:
+                    row["status"] = "configured"
+            else:
+                try:
+                    info = os.lstat(raw)
+                except OSError:
+                    row["status"] = "file_missing"
+                    problems.append(name)
+                else:
+                    mode = stat.S_IMODE(info.st_mode)
+                    if stat.S_ISLNK(info.st_mode):
+                        row["status"] = "file_symlink"
+                        problems.append(name)
+                    elif mode & 0o022 or mode & stat.S_IROTH:
+                        row["status"] = "file_permissions_loose"
+                        problems.append(name)
+                    else:
+                        row["status"] = "configured"
+        rows.append(row)
+    return {"schema": "osiris.credential-inventory.v1", "entries": rows,
+            "problems": problems, "fail_closed": bool(problems),
+            "values_redacted": True, "live_trading_authorized": False}
