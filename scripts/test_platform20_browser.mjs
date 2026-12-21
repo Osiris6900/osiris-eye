@@ -78,10 +78,17 @@ try {
   await input('dashboard-auth', 'Bearer ' + fixture.tokens.viewer);
   await click('Connect dashboard');
   await wait(`document.body.textContent.includes('Access denied for this role')`, 'viewer research denial');
-  if (await evaluate(`document.body.textContent.includes('798') || document.body.textContent.includes('1018')`)) throw new Error('Viewer role received canonical balances');
+  // Scope the balance check to the account panels: a whole-body substring
+  // search false-positives on the rendered snapshot timestamp
+  // (generated_at carries microseconds, e.g. "...T12:54:05.945798+00:00"
+  // contains '798'), which is not a balance leak. The panels themselves
+  // must show the denial and neither canonical value.
+  const viewerPanels = await evaluate(`['Canonical paper account', 'Paper portfolio attribution'].map(label => document.querySelector('[aria-label="' + label + '"]')?.textContent || '').join(' ')`);
+  if (!viewerPanels.includes('Access denied for this role')) throw new Error('Viewer account panels did not show research denial');
+  if (viewerPanels.includes('798') || viewerPanels.includes('1018')) throw new Error('Viewer role received canonical balances');
   await click('Disconnect dashboard');
   await wait(`document.body.textContent.includes('Connect with configured authorization')`, 'dashboard disconnect');
-  if (await evaluate(`document.body.textContent.includes('Access denied for this role') || document.body.textContent.includes('798')`)) throw new Error('Disconnected dashboard kept a role or balance');
+  if (await evaluate(`!!document.querySelector('[aria-label="Canonical paper account"]') || document.body.textContent.includes('Access denied for this role')`)) throw new Error('Disconnected dashboard kept a role or balance');
   checks.push('viewer authorization is denied research balances and disconnect clears them');
   await input('dashboard-auth', 'Bearer ' + fixture.tokens.analyst);
   await click('Connect dashboard');
