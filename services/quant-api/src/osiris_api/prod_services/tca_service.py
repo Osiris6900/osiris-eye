@@ -44,7 +44,7 @@ def _validate_evidence(evidence, k, now):
         reasons.append("sample_count_below_minimum")
     fitted_k = evidence.get("fitted_k")
     if isinstance(fitted_k, bool) or not isinstance(fitted_k, (int, float)) \
-            or not math.isfinite(float(fitted_k)) or float(fitted_k) < 0:
+            or not math.isfinite(float(fitted_k)) or float(fitted_k) <= 0:
         reasons.append("fitted_k_invalid")
     elif not math.isclose(float(fitted_k), k, rel_tol=1e-9, abs_tol=1e-12):
         # Evidence for a different k does not calibrate the k actually used.
@@ -73,8 +73,8 @@ def _validate_evidence(evidence, k, now):
     if reasons:
         return reasons, None
     echo = {"dataset_sha256": dataset, "sample_count": samples,
-            "fitted_k": float(fitted_k), "method": evidence["method"],
-            "scope": evidence["scope"],
+            "fitted_k": float(fitted_k), "method": evidence["method"].strip(),
+            "scope": evidence["scope"].strip(),
             "calibrated_at": parsed.astimezone(timezone.utc).isoformat()}
     return [], echo
 
@@ -91,13 +91,20 @@ def tca_estimate(qty: float, adv: float, sigma: float, k: float = 0.5,
         raise ValueError("adv must be > 0")
     if sigma < 0 or k < 0:
         raise ValueError("sigma and k must be non-negative")
-    now = now or datetime.now(timezone.utc)
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif not isinstance(now, datetime) or now.tzinfo is None \
+            or now.utcoffset() is None:
+        raise ValueError("now must be a timezone-aware datetime")
     reasons, echo = _validate_evidence(calibration_evidence, k, now)
     calibrated = not reasons
     impact = k * sigma * math.sqrt(qty / adv)
     return {
         "impact_bps": impact * 1e4,
         "participation": qty / adv,
+        "participation_exceeds_adv": qty / adv > 1,
+        "model_validity": ("extrapolated_participation_above_adv"
+                           if qty / adv > 1 else "research_heuristic"),
         "k_used": k,
         "model": "square_root_impact",
         "calibrated": calibrated,

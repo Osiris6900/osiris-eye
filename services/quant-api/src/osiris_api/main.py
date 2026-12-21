@@ -513,7 +513,7 @@ def api_order_book(p: dict[str, Any] = Body(...)):
 
 @app.post("/research/execution/simulate")
 def api_execution_sim(p: dict[str, Any] = Body(...)):
-    return guarded(execution_sim, p.get("quantity", 0), p.get("arrival_price", 0), p.get("fills", []), p.get("fee_bps", 0))
+    return guarded(execution_sim, p.get("quantity", 0), p.get("arrival_price", 0), p.get("fills", []), p.get("fee_bps", 0), p.get("side", "buy"))
 
 @app.post("/research/models/governance")
 def api_model_governance(p: dict[str, Any] = Body(...)):
