@@ -479,6 +479,45 @@ def validate_report(
         raise ValueError("advisory report summary is inconsistent with its findings and lock inputs")
 
 
+
+def committed_input_hashes(root: Path, source_commit: str, files: dict) -> dict:
+    """Hash each dependency input as committed at ``source_commit``.
+
+    Fails closed with an explicit reason when the recorded source commit is
+    not present in this checkout (shallow clone, a deleted side branch, or a
+    commit that was never merged into this history): the retained report
+    cannot be verified offline against inputs nobody can read, and a bare
+    ``git show`` failure must not be mistaken for a stale report. Fetch the
+    full history (CI uses fetch-depth: 0) or regenerate the report at a
+    reachable commit; never edit the recorded hashes to match.
+    """
+    present = subprocess.run(
+        ["git", "cat-file", "-e", f"{source_commit}^{{commit}}"],
+        cwd=root, stderr=subprocess.PIPE, timeout=10, check=False,
+    )
+    if present.returncode != 0:
+        raise ValueError(
+            f"advisory source commit {source_commit} is not present in this "
+            "checkout; fetch full history or regenerate the report at a "
+            "reachable commit (do not edit recorded input hashes)"
+        )
+    committed_inputs = {}
+    for relative, path in files.items():
+        try:
+            committed = subprocess.check_output(
+                ["git", "show", f"{source_commit}:{relative}"],
+                cwd=root, stderr=subprocess.PIPE, timeout=10,
+            )
+        except subprocess.CalledProcessError as error:
+            raise ValueError(
+                f"advisory source commit {source_commit} does not contain "
+                f"dependency input: {relative}"
+            ) from error
+        committed_inputs[relative] = {"sha256": hashlib.sha256(committed).hexdigest()}
+        if committed_inputs[relative]["sha256"] != sha256_file(path):
+            raise ValueError(f"source commit does not match dependency input: {relative}")
+    return committed_inputs
+
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
@@ -518,13 +557,7 @@ def main() -> None:
             source_commit = report.get("source", {}).get("commit")
         if not isinstance(source_commit, str) or not COMMIT_RE.fullmatch(source_commit):
             raise ValueError("source commit must be a full lowercase 40-character Git SHA")
-        committed_inputs = {}
-        for relative, path in files.items():
-            committed = subprocess.check_output(["git", "show", f"{source_commit}:{relative}"],
-                                                cwd=root, stderr=subprocess.PIPE, timeout=10)
-            committed_inputs[relative] = {"sha256": hashlib.sha256(committed).hexdigest()}
-            if committed_inputs[relative]["sha256"] != sha256_file(path):
-                raise ValueError(f"source commit does not match dependency input: {relative}")
+        committed_inputs = committed_input_hashes(root, source_commit, files)
         if not args.check:
             report = build_report(
                 root / "services/p2p-node/Cargo.lock",

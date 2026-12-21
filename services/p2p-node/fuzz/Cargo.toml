@@ -51,3 +51,9 @@ path = "fuzz_targets/decode_observation.rs"
 test = false
 doc = false
 bench = false
+
+# Same paste (RUSTSEC-2024-0436) removal as the parent crate; this fuzz
+# package is its own workspace root, so the patch must be repeated here.
+# See ../vendor/netlink-packet-core/VENDOR.md.
+[patch.crates-io]
+netlink-packet-core = { path = "../vendor/netlink-packet-core" }

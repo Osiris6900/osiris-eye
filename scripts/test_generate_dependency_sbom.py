@@ -92,6 +92,11 @@ dependencies = ["fastapi>=0.110,<1"]
         crate = next(c for c in sbom["components"] if c["name"] == "demo-crate")
         self.assertEqual(crate["hashes"], [{"alg": "SHA-256", "content": self.checksum}])
         self.assertEqual(crate["licenses"], [{"expression": "MIT"}])
+        local = next(c for c in sbom["components"] if c["name"] == "osiris-p2p-node")
+        self.assertEqual(
+            {p["name"]: p["value"] for p in local["properties"]},
+            {"osiris:cargo-source": "path (not crates.io registry)"},
+        )
         dev = next(c for c in sbom["components"] if c["name"] == "@scope/dev")
         self.assertEqual(dev["scope"], "optional")
         self.assertEqual(dev["purl"], "pkg:npm/%40scope/dev@3.0.0")

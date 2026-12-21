@@ -351,7 +351,16 @@ def build_sbom(
         python_properties.append({"name": "osiris:locked-distributions", "value": str(len(pypi_entries))})
     components = []
     for package in local_cargo:
-        components.append(application("generic", package["name"], package["version"]))
+        # Path-sourced Cargo packages have no crates.io source/checksum in
+        # the lock. That covers first-party roots and vendored crates (e.g.
+        # netlink-packet-core, see services/p2p-node/vendor/); mark them so
+        # a vendored third-party crate is never presented as a registry
+        # component with registry license/hash evidence it does not have.
+        components.append(application(
+            "generic", package["name"], package["version"],
+            [{"name": "osiris:cargo-source",
+              "value": "path (not crates.io registry)"}],
+        ))
     components.append(application("npm", npm_root["name"], npm_root["version"]))
     components.append(application("generic", python_name, python_version, python_properties))
 

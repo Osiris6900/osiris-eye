@@ -112,26 +112,35 @@ inconsistent. The checks derive expected counts from the current lock inputs;
 they do not require a fixed number of advisories after remediation.
 
 The retained report is `docs/P2P_DEPENDENCY_ADVISORIES.json`, queried at
-`2026-11-09T18:47:33Z` with source commit
-`2501a07441c7a3e124a7494f2384903c85f5b6ca`. That commit contains every hashed
-input: the Cargo lock, the npm lock, `services/quant-api/pyproject.toml`, and
-`services/quant-api/requirements-lock.txt`. The query covered 607 packages
-(451 crates.io, 132 npm, 24 PyPI). One raw match was normalized into one
-alias-aware maintenance-only group. No vulnerability group was returned, and
-`--fail-on-vulnerability` exited 0. Python deployment coverage in this
-retained report is `scanned`, not `unresolved`. `libsqlite3-sys` 0.39.1 and
-`rusqlite` 0.41.1 were in that query and were not matched. An earlier report
-named `58290743079880aa6c32d871e0d823851501becc`; its Cargo lock hash is not
-the lock in this commit, so it is not the retained source identity.
+`2026-12-21T14:02:30Z` with source commit
+`0f12958c62f0b7fbbc08becad5d383cb21804222`. That commit contains every hashed
+input: all three Cargo locks, the npm lock, `services/quant-api/pyproject.toml`,
+and `services/quant-api/requirements-lock.txt`. The query covered 609 packages
+(446 crates.io, 139 npm, 24 PyPI) and returned 0 vulnerability groups and
+0 maintenance-only groups; `--fail-on-vulnerability` exited 0. Python
+deployment coverage is `scanned`, not `unresolved`. `libsqlite3-sys` 0.39.1,
+`rusqlite` 0.41.1, `pastey` 0.2.3, and `vite` 8.3.7 were in that query and
+were not matched.
 
-| Package | Classification | Advisory group IDs |
-|---|---|---|
-| paste 1.0.15 | maintenance-only | RUSTSEC-2024-0436 |
+The previous retained report recorded source commit
+`c6649a79c8d20a13332b11d112b1f243ca38bf95`. That commit is not an ancestor of
+`main`; it exists only on the unmerged `cursor/serde-json-audit-fb71` branch
+(its lock contents reached `main` through other PRs), so a fresh or shallow
+clone without that branch could not run the offline `--check` verification
+(`git show <source>:<input>` failed). The checker now fails closed with an
+explicit "source commit is not present in this checkout" message in that
+case, and the regenerated report's source commit is an ancestor of the
+`r2/rust-advisories` branch, reachable from `main` once merged. Regenerating
+also surfaced a then-new finding, `vite` 8.3.6
+(GHSA-p4f5-76q4-ffq7 / CVE-2026-140097, published 2026-12-16, after the
+previous 2026-12-12 scan); `vite` was bumped to the fixed 8.3.7 before the
+retained scan above.
 
-`config/osv_maintenance_only.json` explicitly classifies the `paste` record as
-an unmaintained-package warning. It is retained as maintenance evidence rather
-than counted as proof of an exploitable vulnerability. Unknown or unclassified
-records default to the vulnerability classification; they are not suppressed.
+No package is currently classified maintenance-only:
+`config/osv_maintenance_only.json` is empty, so any future OSV match —
+including a reintroduced `paste` — defaults to the vulnerability
+classification and fails `--fail-on-vulnerability`. Unknown or unclassified
+records are not suppressed.
 
 The libp2p 0.57.1 remediation is already on `main` via PR #173
 (`974de9ce04585e1d38824136514325f231b2bdaf`). At baseline
@@ -160,27 +169,38 @@ is published with `rusqlite` 0.41. This lock resolves `rusqlite` 0.41.1 and
 for either version. The node enables `bundled`, not `bundled-sqlcipher`. No
 older `libsqlite3-sys` copy remains in the lock.
 
-`paste` 1.0.15 remains on an enabled Linux path. `cargo tree --locked` shows
-the proc-macro required by netlink-packet-core 0.8.2, required by if-watch
-3.2.2, required by both libp2p-tcp 0.45.0 and libp2p-mdns 0.49.0. The OSV
-record for `RUSTSEC-2024-0436` is informational (`unmaintained`), covers every
-paste release, and names no fixed version. Rechecked on 2026-11-09: crates.io
-still lists paste 1.0.15, if-watch 3.2.2, and libp2p 0.57.1 as the newest
-releases. netlink-packet-core 0.9.0 (published 2026-08-18) drops paste by
-removing the `buffer!` macros, and that release notes the removal as breaking.
-if-watch 3.2.2 requires `netlink-packet-core` `^0.8.1`. No semver-compatible
-bump removes paste. The minimal next step is an upstream if-watch release on
-the netlink-packet-core 0.9 line, then a libp2p release that consumes it.
-Until that exists, the maintenance finding stays, separate from the
-vulnerability gate.
+`paste` 1.0.15 (RUSTSEC-2024-0436, unmaintained; the advisory covers every
+paste release and names no fixed version) was on an enabled Linux path:
+`cargo tree --locked` showed the proc-macro required by netlink-packet-core
+0.8.2, required by if-watch 3.2.2, required by both libp2p-tcp 0.45.0 and
+libp2p-mdns 0.49.0. Rechecked on 2026-12-21: crates.io still lists paste
+1.0.15, if-watch 3.2.2, and libp2p 0.57.1 as the newest releases;
+netlink-packet-core 0.9.0/1.0.0 drop paste by removing the `buffer!` macros
+(breaking) and do not satisfy if-watch's `netlink-packet-core ^0.8.1`
+requirement, and libp2p-tcp/libp2p-mdns depend on if-watch unconditionally.
+No semver-compatible bump removes paste, so upstream netlink-packet-core
+0.8.2 is vendored at `services/p2p-node/vendor/netlink-packet-core/` (MIT,
+crates.io checksum
+`b897d7bd4f0af82e68d40d0344cf37e97f9c97ddf74a098de3e4da05e96ca395`) with
+exactly two source-line changes replacing `paste` with the maintained
+`pastey` 0.2.3 fork (as upstream 0.8.0 did), applied via `[patch.crates-io]`
+in the p2p-node and fuzz manifests. `paste` no longer appears in either
+lockfile. Because the patched crate is path-sourced it has no registry
+checksum in the lock: the OSV scan covers `pastey` but not the vendored
+copy, and the SBOM marks it `osiris:cargo-source = path (not crates.io
+registry)` rather than presenting it as a registry component. Provenance
+and the removal condition (an if-watch/libp2p stack on netlink-packet-core
+0.9+) are recorded in `services/p2p-node/vendor/netlink-packet-core/VENDOR.md`.
+This disposition still needs independent review; it does not accept T01.
 
 `scripts/check_p2p_known_vulnerable_locks.py` rejects any locked
 hickory-proto below 0.26.1, hickory-resolver below 0.26.2, hickory-net below
 0.26.1, yamux below 0.13.10, or libsqlite3-sys below 0.39.0, including when a
 patched copy is locked beside an older one. Pre-releases, build metadata,
 leading zeros, and other non-stable version strings for those crates are
-rejected rather than treated as meeting the fix line. paste is printed as
-`REVIEW` and does not fail the command.
+rejected rather than treated as meeting the fix line. paste at any version
+is now blocked outright (it was eliminated from the lock; see above), so a
+lock refresh cannot silently reintroduce RUSTSEC-2024-0436.
 Dependency-security CI runs the gate on every pull request. The gate is
 regression protection for versions already on main. It is not a new upgrade
 and it does not clear license, provenance, or a universal vulnerability claim.
@@ -260,7 +280,7 @@ python scripts/check_p2p_known_vulnerable_locks.py services/p2p-node/Cargo.lock
 python scripts/test_check_p2p_known_vulnerable_locks.py
 python scripts/test_scan_dependency_advisories.py
 python scripts/scan_dependency_advisories.py \
-  --source-commit 2501a07441c7a3e124a7494f2384903c85f5b6ca \
+  --source-commit <full-sha-of-commit-containing-the-lock-inputs> \
   --output docs/P2P_DEPENDENCY_ADVISORIES.json
 python3.11 -m venv /tmp/lockenv && /tmp/lockenv/bin/pip install pip-tools
 /tmp/lockenv/bin/python scripts/resolve_python_lock.py

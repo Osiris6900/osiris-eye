@@ -76,3 +76,12 @@ path = "src/divine_arbiter.rs"
 [[bin]]
 name = "seraphim"
 path = "src/seraphim.rs"
+
+# paste 1.0.15 (RUSTSEC-2024-0436, unmaintained) entered the lock only via
+# netlink-packet-core 0.8.2 <- if-watch 3.2.2 <- libp2p-tcp/libp2p-mdns.
+# No semver-compatible upstream release removes it (if-watch requires
+# netlink-packet-core ^0.8.1; 0.9+ drops the buffer! macros). The vendored
+# copy is upstream 0.8.2 with paste replaced by pastey; see
+# vendor/netlink-packet-core/VENDOR.md.
+[patch.crates-io]
+netlink-packet-core = { path = "vendor/netlink-packet-core" }
