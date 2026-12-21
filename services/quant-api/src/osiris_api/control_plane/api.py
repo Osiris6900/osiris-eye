@@ -825,6 +825,30 @@ def measure_clock(request: Request):
     return run(probe, host)
 
 
+@router.get("/command-centre")
+def command_centre(request: Request, response: Response):
+    """#399 unified incident/alert/node-health/recovery view.
+
+    Operations scope only (operator/security_admin via MFA session);
+    viewer/analyst/risk_officer are denied. The caller's X-Trace-Id,
+    when supplied, must be a valid trace id and is echoed on the
+    response and in every section for correlation with stored traces.
+    """
+    from .command_centre import command_centre_snapshot, valid_trace_id
+
+    db = database()
+    actor = principal(request, db, "operations")
+    supplied = request.headers.get("x-trace-id")
+    try:
+        trace_id = valid_trace_id(supplied) if supplied is not None else None
+    except ValueError:
+        raise HTTPException(422, "invalid_trace_id") from None
+    payload = run(command_centre_snapshot, db, role=actor["role"],
+                  trace_id=trace_id)
+    response.headers["X-Trace-Id"] = payload["trace_id"]
+    return dashboard_response(payload, request, response)
+
+
 @router.get("/incidents/status")
 def incident_status(request: Request, response: Response):
     from .incidents import IncidentService

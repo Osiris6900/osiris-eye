@@ -33,6 +33,7 @@ import re
 from datetime import date
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from typing import Any
 from . import (reconcile, registry, shadow, lineage, liquidity, signals, drift,
                risk, tca, attribution, command,
@@ -278,7 +279,22 @@ def r_attr(p: dict[str, Any] = Body(...)):
 
 @router.get("/command/snapshot")
 def r_cmd():
-    return command.snapshot({"p2p": "ok", "risk": "foundation", "api": "ok"})
+    # No live module registry backs this router; the old handler
+    # aggregated hardcoded ok/foundation statuses and always reported
+    # healthy. Fail closed as unknown; POST aggregates caller checks.
+    return JSONResponse(status_code=503, content={
+        "overall_status": "unknown",
+        "reason": "module_health_registry_not_configured",
+        "healthy": None, "degraded": None, "total": None,
+        "live_trading_authorized": False})
+
+
+@router.post("/command/snapshot")
+def r_cmd_aggregate(p: dict[str, Any] = Body(...)):
+    _require(p, "modules")
+    result = _guarded(command.snapshot, p["modules"])
+    return {**result, "source": "caller_supplied",
+            "independently_verified": False}
 
 
 @router.post("/capital/risk-budget")
