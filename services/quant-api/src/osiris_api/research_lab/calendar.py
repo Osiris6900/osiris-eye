@@ -2,44 +2,70 @@
 
 Weekend/holiday arithmetic only; venue sessions, DST and halts are owned by
 exchange_calendar / exchange_holiday_calendar with licensed schedule data.
+
+Exact ``date`` values only: a ``datetime`` holiday never equals a ``date``,
+so accepting one would silently ignore the holiday (fail-open).
 """
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+
+_MAX_RANGE_DAYS = 146_097  # 400 years; the arithmetic below is per-day
+
+
+def _exact_date(value, field="date") -> date:
+    if isinstance(value, datetime) or not isinstance(value, date):
+        raise ValueError(f"{field} required")
+    return value
 
 
 def _holidays(holidays) -> set:
     if holidays is None:
         return set()
-    result = set(holidays)
-    if any(not isinstance(h, date) for h in result):
+    if isinstance(holidays, (str, bytes, dict)):
+        raise ValueError("holidays must be dates")
+    try:
+        result = set(holidays)
+    except TypeError as exc:
+        raise ValueError("holidays must be dates") from exc
+    if any(isinstance(h, datetime) or not isinstance(h, date) for h in result):
         raise ValueError("holidays must be dates")
     return result
 
 
 def is_open(d: date, holidays: set) -> bool:
-    if not isinstance(d, date):
-        raise ValueError("date required")
+    d = _exact_date(d)
     return d.weekday() < 5 and d not in _holidays(holidays)
 
 
 def next_business_day(d: date, holidays: set) -> date:
     holidays = _holidays(holidays)
-    n = d + timedelta(days=1)
-    while not is_open(n, holidays):
-        n += timedelta(days=1)
-    return n
+    n = _exact_date(d)
+    try:
+        while True:
+            n += timedelta(days=1)
+            if is_open(n, holidays):
+                return n
+    except OverflowError as exc:
+        raise ValueError("date out of range") from exc
 
 
 def previous_business_day(d: date, holidays: set) -> date:
     holidays = _holidays(holidays)
-    n = d - timedelta(days=1)
-    while not is_open(n, holidays):
-        n -= timedelta(days=1)
-    return n
+    n = _exact_date(d)
+    try:
+        while True:
+            n -= timedelta(days=1)
+            if is_open(n, holidays):
+                return n
+    except OverflowError as exc:
+        raise ValueError("date out of range") from exc
 
 
 def business_days_between(start: date, end: date, holidays: set) -> int:
     """Open days in (start, end]; negative when end < start (antisymmetric)."""
+    start, end = _exact_date(start, "start"), _exact_date(end, "end")
     holidays = _holidays(holidays)
+    if abs((end - start).days) > _MAX_RANGE_DAYS:
+        raise ValueError("date range too large")
     if end < start:
         return -business_days_between(end, start, holidays)
     count, cursor = 0, start

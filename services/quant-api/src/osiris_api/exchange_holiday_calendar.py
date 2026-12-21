@@ -9,40 +9,104 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import date, datetime, timezone
 from functools import lru_cache
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any
+
+
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_VENUE_RE = re.compile(r"[A-Z0-9][A-Z0-9._-]{0,63}")
+
+
+def _invalid():
+    raise ValueError("invalid_exchange_holiday_calendar")
+
+
+def _strict_date(value: object) -> date:
+    if not isinstance(value, str) or not _DATE_RE.fullmatch(value):
+        _invalid()
+    try:
+        return date.fromisoformat(value)  # type: ignore[arg-type]
+    except ValueError:
+        _invalid()
+
+
+def _no_duplicate_keys(pairs):
+    # json.loads otherwise keeps the last duplicate key silently, which
+    # would let a second venue/source definition shadow the cited one.
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            _invalid()
+        result[key] = value
+    return result
 
 
 def _load() -> dict[str, Any]:
     path = Path(__file__).with_name("exchange_holiday_calendar.json")
     raw = path.read_bytes()
-    payload = json.loads(raw)
-    if payload.get("schema") != "osiris.exchange-holiday-calendar.v1":
-        raise ValueError("invalid_exchange_holiday_calendar")
+    try:
+        payload = json.loads(raw, object_pairs_hook=_no_duplicate_keys)
+    except ValueError as exc:
+        raise ValueError("invalid_exchange_holiday_calendar") from exc
+    if not isinstance(payload, dict) or payload.get("schema") != "osiris.exchange-holiday-calendar.v1":
+        _invalid()
     sources = payload.get("sources")
     venues = payload.get("venues")
-    if not isinstance(sources, dict) or not isinstance(venues, dict) or not venues:
-        raise ValueError("invalid_exchange_holiday_calendar")
+    if not isinstance(sources, dict) or not sources or not isinstance(venues, dict) or not venues:
+        _invalid()
+    for source_id, source in sources.items():
+        if not isinstance(source_id, str) or not source_id.strip() \
+                or not isinstance(source, dict):
+            _invalid()
+        url, published = source.get("url"), source.get("published")
+        if not isinstance(url, str) or not url.startswith("https://") \
+                or any(char.isspace() for char in url):
+            _invalid()
+        _strict_date(published)
+        for field in ("publisher", "title"):
+            if field in source and (not isinstance(source[field], str)
+                                    or not source[field].strip()):
+                _invalid()
     compiled = {}
     for venue, body in venues.items():
-        if not isinstance(venue, str) or not isinstance(body, dict):
-            raise ValueError("invalid_exchange_holiday_calendar")
-        start = date.fromisoformat(body["coverage_start"])
-        end = date.fromisoformat(body["coverage_end"])
+        if not isinstance(venue, str) or not _VENUE_RE.fullmatch(venue) \
+                or not isinstance(body, dict):
+            _invalid()
+        start = _strict_date(body.get("coverage_start"))
+        end = _strict_date(body.get("coverage_end"))
         if end < start:
-            raise ValueError("invalid_exchange_holiday_calendar")
+            _invalid()
+        tz_name = body.get("timezone")
+        if not isinstance(tz_name, str) or not tz_name.strip():
+            _invalid()
+        try:
+            ZoneInfo(tz_name)
+        except (TypeError, ValueError, ZoneInfoNotFoundError):
+            _invalid()
+        holiday_rows = body.get("holidays", [])
+        early_rows = body.get("early_closes", [])
+        if not isinstance(holiday_rows, list) or not isinstance(early_rows, list):
+            _invalid()
         holidays = []
         seen = set()
-        for row in body.get("holidays", []):
-            holiday = date.fromisoformat(row["date"])
+        for row in holiday_rows:
+            if not isinstance(row, dict) or set(row) != {"date", "name", "source"}:
+                _invalid()
+            holiday = _strict_date(row["date"])
             source_id = row["source"]
-            source = sources.get(source_id)
-            if not isinstance(source, dict) or not source.get("url") or not source.get("published"):
-                raise ValueError("invalid_exchange_holiday_calendar")
-            if not start <= holiday <= end or holiday in seen:
-                raise ValueError("invalid_exchange_holiday_calendar")
+            source = sources.get(source_id) if isinstance(source_id, str) else None
+            if source is None or not isinstance(row["name"], str) \
+                    or not row["name"].strip():
+                _invalid()
+            # Seeded holidays are weekday full closes; weekend closes are
+            # enforced separately and must not be double-counted as cited.
+            if not start <= holiday <= end or holiday in seen \
+                    or holiday.weekday() >= 5:
+                _invalid()
             seen.add(holiday)
             holidays.append({
                 "date": holiday,
@@ -52,11 +116,14 @@ def _load() -> dict[str, Any]:
             })
         early_closes = []
         early_seen = set()
-        for row in body.get("early_closes", []):
-            session_day = date.fromisoformat(row["date"])
+        for row in early_rows:
+            if not isinstance(row, dict) \
+                    or set(row) != {"date", "name", "close", "source"}:
+                _invalid()
+            session_day = _strict_date(row["date"])
             close_at = row["close"]
             source_id = row["source"]
-            source = sources.get(source_id)
+            source = sources.get(source_id) if isinstance(source_id, str) else None
             if (
                 not isinstance(close_at, str)
                 or len(close_at) != 5
@@ -67,16 +134,17 @@ def _load() -> dict[str, Any]:
                 or not 0 <= int(close_at[3:]) <= 59
                 or close_at in {"00:00", "24:00"}
             ):
-                raise ValueError("invalid_exchange_holiday_calendar")
-            if not isinstance(source, dict) or not source.get("url") or not source.get("published"):
-                raise ValueError("invalid_exchange_holiday_calendar")
+                _invalid()
+            if source is None or not isinstance(row["name"], str) \
+                    or not row["name"].strip():
+                _invalid()
             if (
                 not start <= session_day <= end
                 or session_day in seen
                 or session_day in early_seen
                 or session_day.weekday() >= 5
             ):
-                raise ValueError("invalid_exchange_holiday_calendar")
+                _invalid()
             early_seen.add(session_day)
             early_closes.append({
                 "date": session_day,
@@ -85,7 +153,8 @@ def _load() -> dict[str, Any]:
                 "source": source_id,
                 "effective_at": datetime.fromisoformat(source["published"]).replace(tzinfo=timezone.utc),
             })
-        compiled[venue] = {"start": start, "end": end, "holidays": holidays, "early_closes": early_closes}
+        compiled[venue] = {"start": start, "end": end, "timezone": tz_name,
+                           "holidays": holidays, "early_closes": early_closes}
     return {
         "sha256": hashlib.sha256(raw).hexdigest(),
         "sources": sources,
@@ -111,6 +180,7 @@ def summary() -> dict[str, Any]:
             "coverage_end": body["end"].isoformat(),
             "holiday_count": len(body["holidays"]),
             "early_close_count": len(body["early_closes"]),
+            "timezone": body["timezone"],
         })
     return {
         "schema": "osiris.exchange-holiday-calendar.v1",
@@ -121,8 +191,9 @@ def summary() -> dict[str, Any]:
             for key, value in sorted(loaded["sources"].items())
         ],
         "early_closes_seeded": any(body["early_closes"] for body in loaded["venues"].values()),
-        "bse_seeded": False,
+        "bse_seeded": "BSE" in loaded["venues"],
         "live_calendar_feed": False,
+        "live_trading_authorized": False,
     }
 
 
@@ -133,6 +204,10 @@ def session_holiday_reason(venue: object, local_day: date, as_of: datetime) -> s
     yet in force.
     """
     if not isinstance(venue, str) or not venue.strip():
+        return "exchange_calendar_unavailable"
+    if isinstance(local_day, datetime):
+        local_day = local_day.date()
+    if not isinstance(local_day, date) or not isinstance(as_of, datetime):
         return "exchange_calendar_unavailable"
     loaded = calendar()
     body = loaded["venues"].get(venue.strip().upper())
@@ -157,6 +232,10 @@ def session_early_close(venue: object, local_day: date, as_of: datetime) -> str 
     was not yet published.
     """
     if not isinstance(venue, str) or not venue.strip():
+        return None
+    if isinstance(local_day, datetime):
+        local_day = local_day.date()
+    if not isinstance(local_day, date) or not isinstance(as_of, datetime):
         return None
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         return None
