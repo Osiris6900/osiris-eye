@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +11,33 @@ from .database import Database, identifier
 
 _ZERO = Decimal(0)
 _BPS = Decimal(10000)
+
+
+def _decimal_field(value, error: str) -> Decimal:
+    try:
+        amount = Decimal(value)
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError(error) from None
+    if not amount.is_finite():
+        raise ValueError(error)
+    return amount
+
+
+def _validate_fill(fill, orders) -> None:
+    """Canonical fill/order consistency; corrupt rows fail closed (#389)."""
+    if fill["side"] not in ("BUY", "SELL"):
+        raise ValueError("canonical_fill_side_invalid")
+    if _decimal_field(fill["quantity"], "canonical_fill_quantity_invalid") <= 0:
+        raise ValueError("canonical_fill_quantity_invalid")
+    if _decimal_field(fill["price"], "canonical_fill_price_invalid") <= 0:
+        raise ValueError("canonical_fill_price_invalid")
+    if _decimal_field(fill["fee"], "canonical_fill_fee_invalid") < 0:
+        raise ValueError("canonical_fill_fee_invalid")
+    order = orders.get(fill["client_order_id"])
+    if order is None:
+        raise ValueError("canonical_fill_order_missing")
+    if order["symbol"] != fill["symbol"] or order["side"] != fill["side"]:
+        raise ValueError("canonical_fill_order_mismatch")
 
 
 def _read_canonical(canonical_ledger_path: str):
@@ -106,6 +133,12 @@ def _public_cost_bucket(bucket: dict[str, Any]) -> dict[str, Any]:
             bucket["executed_shortfall"] / reference_notional * _BPS
         ),
         "spread_impact_fill_count": bucket["spread_impact_fill_count"],
+        "missing_arrival_quote_fill_count":
+            bucket["fill_count"] - bucket["spread_impact_fill_count"],
+        # quote_slippage/spread/impact cover only quoted fills; they are
+        # comparable to total slippage only when this is True.
+        "spread_impact_coverage_complete":
+            bucket["spread_impact_fill_count"] == bucket["fill_count"],
         "quote_slippage": str(bucket["quote_slippage"]) if has_quote_decomposition else None,
         "spread_cost": str(bucket["spread_cost"]) if has_quote_decomposition else None,
         "impact_cost": str(bucket["impact_cost"]) if has_quote_decomposition else None,
@@ -152,10 +185,15 @@ class AttributionService:
         self.db.put("order-strategies", key, value)
 
     def report(self, canonical_ledger_path: str) -> dict:
-        fills, _, account = _read_canonical(canonical_ledger_path)
+        fills, orders, account = _read_canonical(canonical_ledger_path)
         groups, total = {}, Decimal(0)
+        missing_reference = 0
         for fill in fills:
+            _validate_fill(fill, orders)
             tag = self.db.get("order-strategies", fill["client_order_id"])
+            if tag and ("strategy" not in tag["value"]
+                        or "reference_price" not in tag["value"]):
+                raise ValueError("stored_order_strategy_incomplete")
             strategy = tag["value"]["strategy"] if tag else "unattributed"
             row = groups.setdefault(
                 strategy,
@@ -164,20 +202,32 @@ class AttributionService:
                     "fees": Decimal(0),
                     "slippage": Decimal(0),
                     "fills": 0,
+                    "slippage_fill_count": 0,
+                    "missing_reference_fill_count": 0,
                 },
             )
-            pnl, fee = Decimal(fill["realized_pnl"]), Decimal(fill["fee"])
+            pnl = _decimal_field(fill["realized_pnl"], "canonical_fill_pnl_invalid")
+            fee = _decimal_field(fill["fee"], "canonical_fill_fee_invalid")
             row["realized_pnl"] += pnl
             row["fees"] += fee
             row["fills"] += 1
             total += pnl
             if tag:
+                reference = _decimal_field(
+                    tag["value"]["reference_price"], "stored_reference_price_invalid")
+                if reference <= 0:
+                    raise ValueError("stored_reference_price_invalid")
                 direction = Decimal(1) if fill["side"] == "BUY" else Decimal(-1)
                 row["slippage"] += (
                     direction
-                    * (Decimal(fill["price"]) - Decimal(tag["value"]["reference_price"]))
+                    * (Decimal(fill["price"]) - reference)
                     * Decimal(fill["quantity"])
                 )
+                row["slippage_fill_count"] += 1
+            else:
+                # Untagged slippage is unknown, never silently zero.
+                row["missing_reference_fill_count"] += 1
+                missing_reference += 1
         if account is None or total != Decimal(account["realized_pnl"]):
             raise ValueError("canonical_pnl_does_not_reconcile")
         return {
@@ -191,6 +241,8 @@ class AttributionService:
                 }
                 for key, row in sorted(groups.items())
             },
+            "missing_reference_fill_count": missing_reference,
+            "slippage_coverage_complete": missing_reference == 0,
             "unrealized_pnl_attributed": False,
             "slippage_is_diagnostic_not_additional_pnl": True,
             "fees_already_included_in_ledger_pnl": True,
@@ -205,22 +257,31 @@ class AttributionService:
         by_order: dict[str, dict[str, Any]] = {}
         by_instrument: dict[str, dict[str, Any]] = {}
         by_strategy: dict[str, dict[str, Any]] = {}
+        by_instrument_side: dict[str, dict[str, Any]] = {}
+        totals = _new_cost_bucket()
         order_context: dict[str, dict[str, Any]] = {}
         missing_reference_fill_count = 0
 
         for fill in fills:
+            _validate_fill(fill, orders)
             tag = self.db.get("order-strategies", fill["client_order_id"])
             if tag is None:
                 missing_reference_fill_count += 1
                 continue
             value = tag["value"]
-            reference = Decimal(value["reference_price"])
+            if "strategy" not in value or "reference_price" not in value:
+                raise ValueError("stored_order_strategy_incomplete")
+            reference = _decimal_field(
+                value["reference_price"], "stored_reference_price_invalid")
+            if reference <= 0:
+                raise ValueError("stored_reference_price_invalid")
             quantity = Decimal(fill["quantity"])
             spread = impact = None
             if "arrival_bid" in value or "arrival_ask" in value:
                 if "arrival_bid" not in value or "arrival_ask" not in value:
                     raise ValueError("stored_arrival_quote_incomplete")
-                bid, ask = Decimal(value["arrival_bid"]), Decimal(value["arrival_ask"])
+                bid = _decimal_field(value["arrival_bid"], "stored_arrival_quote_invalid")
+                ask = _decimal_field(value["arrival_ask"], "stored_arrival_quote_invalid")
                 midpoint = (bid + ask) / 2
                 if bid >= ask or reference != midpoint:
                     raise ValueError("stored_arrival_quote_invalid")
@@ -235,13 +296,16 @@ class AttributionService:
                 impact = slippage - spread
 
             order_id = fill["client_order_id"]
-            order = orders.get(order_id)
-            if order is None:
-                raise ValueError("canonical_fill_order_missing")
+            order = orders[order_id]
             order_bucket = by_order.setdefault(order_id, _new_cost_bucket())
             instrument_bucket = by_instrument.setdefault(fill["symbol"], _new_cost_bucket())
+            # Instrument buckets mix BUY/SELL (average price then mixes
+            # sides); per-side buckets keep attribution interpretable.
+            side_bucket = by_instrument_side.setdefault(
+                f"{fill['symbol']}:{fill['side']}", _new_cost_bucket())
             strategy_bucket = by_strategy.setdefault(value["strategy"], _new_cost_bucket())
-            for bucket in (order_bucket, instrument_bucket, strategy_bucket):
+            for bucket in (order_bucket, instrument_bucket, side_bucket,
+                           strategy_bucket, totals):
                 _accumulate_cost(bucket, fill, reference, spread, impact)
             order_context[order_id] = {
                 "order": order,
@@ -279,11 +343,18 @@ class AttributionService:
             "missing_reference_fill_count": missing_reference_fill_count,
             "reference_coverage_complete": missing_reference_fill_count == 0,
             "orders": order_rows,
+            "totals": _public_cost_bucket(totals) if analyzed_fill_count else None,
+            "spread_impact_coverage_complete": bool(analyzed_fill_count) and
+                totals["spread_impact_fill_count"] == analyzed_fill_count,
             "instruments": {
                 key: _public_cost_bucket(by_instrument[key]) for key in sorted(by_instrument)
             },
             "strategies": {
                 key: _public_cost_bucket(by_strategy[key]) for key in sorted(by_strategy)
+            },
+            "instruments_by_side": {
+                key: _public_cost_bucket(by_instrument_side[key])
+                for key in sorted(by_instrument_side)
             },
             "cost_convention": "positive cost is adverse; negative slippage is price improvement",
             "spread_impact_convention": (
