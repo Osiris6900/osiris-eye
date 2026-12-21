@@ -1879,6 +1879,7 @@ def _submit_new_order(
     kill_switch_active: object, working: bool, simulate_crash: bool,
     origin_reference: str | None = None,
     strategy_id: str | None = None,
+    reference_price: str | None = None,
     time_in_force: str = "day",
     venue: str = "",
 ) -> dict[str, Any]:
@@ -1965,6 +1966,10 @@ def _submit_new_order(
         payload["origin_reference"] = origin_reference
     if strategy_id is not None:
         payload["strategy_id"] = strategy_id
+    if reference_price is not None:
+        # Server-derived arrival price (e.g. closed-candle close) for TCA
+        # shortfall. It never changes fill economics, which use ``price``.
+        payload["reference_price"] = reference_price
     audit_seq, digest = _append_audit(conn, "order_decided", key, payload)
     if status == "filled":
         conn.execute(
@@ -2003,6 +2008,8 @@ def _submit_new_order(
     body.update(instrument_fields)
     if strategy_id is not None:
         body["strategy_id"] = strategy_id
+    if reference_price is not None:
+        body["reference_price"] = reference_price
     return body
 
 
@@ -2023,6 +2030,7 @@ def submit_paper_order(
     simulate_crash: bool = False,
     origin_reference: str | None = None,
     strategy_id: Any = None,
+    reference_price: Any = None,
     time_in_force: object = None,
     venue: object = None,
 ) -> dict[str, Any]:
@@ -2052,6 +2060,11 @@ def submit_paper_order(
         ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-" for ch in normalized_symbol
     ):
         raise ValueError("invalid_symbol")
+    # Library-only: HTTP callers cannot assert their own arrival price.
+    reference_s = (
+        None if reference_price is None
+        else _canonical(_number(reference_price, positive=True))
+    )
     qty = _number(quantity, positive=True)
     px = _number(price, positive=True)
     cost = _number(fee)
@@ -2082,6 +2095,7 @@ def submit_paper_order(
                 ) == (normalized_symbol, normalized_side, qty_s, px_s, fee_s, mode, tif, bound_venue)
                 same = same and _order_origin_reference(conn, prior) == origin_reference
                 same = same and _order_strategy(conn, prior) == strategy
+                same = same and _order_reference_price(conn, prior) == reference_s
                 event = "idempotent_replay" if same else "idempotency_conflict"
                 _append_audit(conn, event, key, {
                     "original_risk_decision_id": prior["risk_decision_id"],
@@ -2097,6 +2111,8 @@ def submit_paper_order(
                     result = _public(prior, _latest_fill(conn, key), replay=True)
                     if strategy is not None:
                         result["strategy_id"] = strategy
+                    if reference_s is not None:
+                        result["reference_price"] = reference_s
             else:
                 account = conn.execute("SELECT * FROM paper_exec_meta WHERE id=1").fetchone()
                 provenance = _screen_symbol(
@@ -2117,6 +2133,7 @@ def submit_paper_order(
                     simulate_crash=simulate_crash,
                     origin_reference=origin_reference,
                     strategy_id=strategy,
+                    reference_price=reference_s,
                     time_in_force=tif,
                     venue=bound_venue,
                 )
@@ -3913,6 +3930,12 @@ def _order_strategy(conn: sqlite3.Connection, order: sqlite3.Row) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _order_reference_price(conn: sqlite3.Connection, order: sqlite3.Row) -> str | None:
+    """Arrival/reference price journaled on the decision, if the server set one."""
+    value = _order_decision_payload(conn, order).get("reference_price")
+    return value if isinstance(value, str) else None
+
+
 def _strategy_id(value: Any) -> str | None:
     if value is None:
         return None
@@ -3947,6 +3970,9 @@ def get_paper_order(client_order_id: Any) -> dict[str, Any] | None:
             strategy = _order_strategy(conn, order)
             if strategy is not None:
                 result["strategy_id"] = strategy
+            reference = _order_reference_price(conn, order)
+            if reference is not None:
+                result["reference_price"] = reference
             return result
         finally:
             conn.close()

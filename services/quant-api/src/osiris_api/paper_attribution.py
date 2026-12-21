@@ -31,6 +31,7 @@ def paper_book_attribution(as_of: object) -> dict[str, Any]:
         "reconciled_to_account": False,
         "book_mutated": False,
         "live_execution": False,
+        "live_trading_authorized": False,
         "source": "paper_book",
         "identity": "price_movement = realized_pnl + unrealized_pnl + fees",
     }

@@ -864,18 +864,37 @@ def evaluate_paper_workflow_endpoint(p: dict[str, Any] = Body(...)):
         daily_pnl=p.get("daily_pnl", 0),
         cost_bps_per_unit_turnover=p.get("cost_bps_per_unit_turnover", 2.0),
     )
+    # The durable audit store requires a server event_id/action; without
+    # them this endpoint always failed closed with 422 and the evaluation
+    # never reached the pipeline status read path.
+    import uuid
+
     audit = guarded(
         durable_audit_store.append,
         {
+            "event_id": f"paper-workflow-{uuid.uuid4().hex}",
+            "action": "paper_workflow_evaluated",
             "event_type": "paper_workflow_evaluated",
-            "symbol": result["symbol"],
-            "risk_approved": result["risk"]["approved_for_paper"],
-            "risk_reason": result["risk"]["reason"],
-            "execution_mode": "paper_only",
-            "broker_order_submitted": False,
+            "details": {
+                "symbol": result["symbol"],
+                "risk_approved": result["risk"]["approved_for_paper"],
+                "risk_reason": result["risk"]["reason"],
+                "execution_mode": "paper_only",
+                "broker_order_submitted": False,
+                "live_trading_authorized": False,
+            },
         },
     )
     result["audit"] = audit
+    # Caller-asserted kill-switch/freshness/risk-service/exposure inputs are
+    # not accepted as evidence: evaluation uses fail-closed server defaults
+    # and never routes an order. Say so instead of silently dropping them.
+    result["live_trading_authorized"] = False
+    result["routed"] = False
+    result["execution_controls"] = {
+        "source": "server_defaults_fail_closed",
+        "caller_controls_accepted": False,
+    }
     record_paper_workflow(result)
     return result
 
