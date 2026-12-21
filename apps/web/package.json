@@ -27,5 +27,8 @@
   },
   "engines": {
     "node": ">=24"
+  },
+  "overrides": {
+    "parse5": "^8.1.1"
   }
 }

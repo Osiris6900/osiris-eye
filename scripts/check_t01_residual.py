@@ -20,11 +20,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ADVISORY = ROOT / "docs" / "P2P_DEPENDENCY_ADVISORIES.json"
 GATE = ROOT / "docs" / "release-gate-status.json"
-LOCKS = (
-    ROOT / "services" / "p2p-node" / "Cargo.lock",
-    ROOT / "crates" / "native-feed" / "Cargo.lock",
-    ROOT / "crates" / "risk-kernel" / "Cargo.lock",
-)
+def discover_locks(root: Path = ROOT) -> list[Path]:
+    """Every Cargo.lock in the repository (a fixed list missed the fuzz root)."""
+    return sorted(
+        path for path in root.rglob("Cargo.lock")
+        if not {".git", "target", "node_modules"} & set(path.relative_to(root).parts)
+    )
+
+
+LOCKS = tuple(discover_locks())
 PASTE_ADVISORY = "RUSTSEC-2024-0436"
 
 
@@ -107,8 +111,11 @@ def main() -> int:
     parser.add_argument("--gate", type=Path, default=GATE)
     args = parser.parse_args()
     try:
+        locks = discover_locks()
+        if not locks:
+            raise ValueError("no Cargo.lock found in repository")
         locked: set[str] = set()
-        for path in LOCKS:
+        for path in locks:
             locked.update(paste_in_lock(path.read_text()))
         report = json.loads(args.advisory.read_text())
         gate = json.loads(args.gate.read_text())

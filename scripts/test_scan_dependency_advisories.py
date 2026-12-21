@@ -416,5 +416,48 @@ checksum = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
                 scan.OsvClient().querybatch([self.package])
 
 
+
+class LockfileDiscoveryTests(unittest.TestCase):
+    def test_every_cargo_lock_in_repo_is_a_scan_input(self):
+        root = Path(__file__).resolve().parents[1]
+        discovered = scan.discover_cargo_locks(root)
+        self.assertIn("services/p2p-node/fuzz/Cargo.lock", discovered)
+        inputs = scan.cargo_lock_inputs(root)
+        self.assertEqual(sorted(inputs), [n for n in discovered if n != scan.PRIMARY_CARGO_LOCK])
+
+    def test_new_lockfile_anywhere_is_discovered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "services/p2p-node").mkdir(parents=True)
+            (root / "services/p2p-node/Cargo.lock").write_text("")
+            (root / "deep/nested").mkdir(parents=True)
+            (root / "deep/nested/Cargo.lock").write_text("")
+            (root / "target").mkdir()
+            (root / "target/Cargo.lock").write_text("")
+            self.assertEqual(
+                scan.discover_cargo_locks(root),
+                ["deep/nested/Cargo.lock", "services/p2p-node/Cargo.lock"],
+            )
+            self.assertIn("deep/nested/Cargo.lock", scan.cargo_lock_inputs(root))
+
+    def test_source_commit_outside_history_fails_closed(self):
+        # A commit object that exists but is not an ancestor of HEAD (e.g.
+        # squash-merged side branch) must not verify the retained report.
+        import subprocess as sp
+        root = Path(__file__).resolve().parents[1]
+        head = sp.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+        tree = sp.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=root, text=True).strip()
+        orphan = sp.check_output(
+            ["git", "commit-tree", tree, "-m", "orphan test commit"],
+            cwd=root, text=True,
+            env={"PATH": "/usr/bin:/bin", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                 "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"},
+        ).strip()
+        self.assertNotEqual(orphan, head)
+        files = {"services/p2p-node/Cargo.lock": root / "services/p2p-node/Cargo.lock"}
+        with self.assertRaisesRegex(ValueError, "not present in this repository history"):
+            scan.committed_input_hashes(root, orphan, files)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -112,15 +112,21 @@ inconsistent. The checks derive expected counts from the current lock inputs;
 they do not require a fixed number of advisories after remediation.
 
 The retained report is `docs/P2P_DEPENDENCY_ADVISORIES.json`, queried at
-`2026-12-21T14:02:30Z` with source commit
-`0f12958c62f0b7fbbc08becad5d383cb21804222`. That commit contains every hashed
-input: all three Cargo locks, the npm lock, `services/quant-api/pyproject.toml`,
-and `services/quant-api/requirements-lock.txt`. The query covered 609 packages
-(446 crates.io, 139 npm, 24 PyPI) and returned 0 vulnerability groups and
-0 maintenance-only groups; `--fail-on-vulnerability` exited 0. Python
-deployment coverage is `scanned`, not `unresolved`. `libsqlite3-sys` 0.39.1,
-`rusqlite` 0.41.1, `pastey` 0.2.3, and `vite` 8.3.7 were in that query and
-were not matched.
+`2026-12-21T20:09:07Z` with source commit
+`a0dc3750509d6b99e0d60459e4a048b22d81adcc` (#348 round-5). That commit
+contains every hashed input: **all four** Cargo locks (including
+`services/p2p-node/fuzz/Cargo.lock`, which the previous fixed lock list
+silently excluded — 52 unscanned packages), the npm lock,
+`services/quant-api/pyproject.toml`, and
+`services/quant-api/requirements-lock.txt`. The query covered 661 packages
+(498 crates.io, 139 npm, 24 PyPI) and returned 0 vulnerability groups and
+0 maintenance-only groups; `--fail-on-vulnerability` exited 0, after fixing
+parse5 7.3.0 → 8.1.1 (GHSA-wp8c-jm64-5g84) found by this scan. Python
+deployment coverage is `scanned`, not `unresolved`. The previous retained
+report (609 packages, source
+`0f12958c62f0b7fbbc08becad5d383cb21804222`) was squash-merged as #561, so
+its source commit is not an ancestor of `main`; the checker now fails
+closed unless the source commit is present in repository history.
 
 The previous retained report recorded source commit
 `c6649a79c8d20a13332b11d112b1f243ca38bf95`. That commit is not an ancestor of
