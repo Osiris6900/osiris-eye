@@ -4,7 +4,8 @@
     "Weekday full closes only. Saturday and Sunday closes are enforced separately.",
     "XNYS early closes are 13:00 America/New_York cash-equity closes from the same NYSE notice. They are not full-day holidays. NSE has no seeded early close.",
     "NSE muhurat trading on 2026-11-08 was a Sunday with timings not fixed in the cited circular, so it is not a regular open.",
-    "BSE is not an instrument-master venue and is not copied from the NSE circulars."
+    "BSE is not an instrument-master venue and is not copied from the NSE circulars.",
+    "XNYS 2027 is rule-derived public schedule, not licensed vendor data: computed from the public NYSE holiday rules, not copied from a licensed calendar feed. Replace with a sourced exchange notice when one is ingested; uncertain early closes are excluded rather than guessed."
   ],
   "sources": {
     "nyse-ice-2023-11-10": {
@@ -29,12 +30,22 @@
       "published": "2026-01-12",
       "modifies": "nse-cmtr-71775",
       "url": "https://nsearchives.nseindia.com/content/circulars/CMTR72260.pdf"
+    },
+    "xnys-rule-derived-2027": {
+      "publisher": "Osiris (local derivation)",
+      "title": "XNYS 2027 holidays derived from public NYSE holiday rules",
+      "kind": "rule_derived_public_schedule",
+      "published": "2026-12-22",
+      "retrieved": "2026-12-22",
+      "url": "https://www.nyse.com/markets/hours-calendars",
+      "licence_note": "rule-derived public schedule, not licensed vendor data; public holiday rules only, no vendor data redistributed.",
+      "derivation": "Fixed dates Jan 1/Jun 19/Jul 4/Dec 25 with Saturday->Friday and Sunday->Monday observance (except New Year's Day on a Saturday, which NYSE does not observe); MLK 3rd Mon Jan; Washington's Birthday 3rd Mon Feb; Good Friday via Gregorian computus; Memorial Day last Mon May; Labor Day 1st Mon Sep; Thanksgiving 4th Thu Nov. Early close 13:00 day after Thanksgiving, plus Jul 3 / Dec 24 only when a weekday and not an observed holiday."
     }
   },
   "venues": {
     "XNYS": {
       "coverage_start": "2024-01-01",
-      "coverage_end": "2026-12-31",
+      "coverage_end": "2027-12-31",
       "timezone": "America/New_York",
       "holidays": [
         {"date": "2024-01-01", "name": "New Year's Day", "source": "nyse-ice-2023-11-10"},
@@ -66,7 +77,17 @@
         {"date": "2026-07-03", "name": "Independence Day observed", "source": "nyse-ice-2023-11-10"},
         {"date": "2026-09-07", "name": "Labor Day", "source": "nyse-ice-2023-11-10"},
         {"date": "2026-11-26", "name": "Thanksgiving Day", "source": "nyse-ice-2023-11-10"},
-        {"date": "2026-12-25", "name": "Christmas Day", "source": "nyse-ice-2023-11-10"}
+        {"date": "2026-12-25", "name": "Christmas Day", "source": "nyse-ice-2023-11-10"},
+        {"date": "2027-01-01", "name": "New Year's Day", "source": "xnys-rule-derived-2027"},
+        {"date": "2027-01-18", "name": "Martin Luther King, Jr. Day", "source": "xnys-rule-derived-2027"},
+        {"date": "2027-02-15", "name": "Washington's Birthday", "source": "xnys-rule-derived-2027"},
+        {"date": "2027-03-26", "name": "Good Friday", "source": "xnys-rule-derived-2027"},
+        {"date": "2027-05-31", "name": "Memorial Day", "source": "xnys-rule-derived-2027"},
+        {"date": "2027-06-18", "name": "Juneteenth National Independence Day observed", "source": "xnys-rule-derived-2027"},
+        {"date": "2027-07-05", "name": "Independence Day observed", "source": "xnys-rule-derived-2027"},
+        {"date": "2027-09-06", "name": "Labor Day", "source": "xnys-rule-derived-2027"},
+        {"date": "2027-11-25", "name": "Thanksgiving Day", "source": "xnys-rule-derived-2027"},
+        {"date": "2027-12-24", "name": "Christmas Day observed", "source": "xnys-rule-derived-2027"}
       ],
       "early_closes": [
         {"date": "2024-07-03", "name": "Day before Independence Day", "close": "13:00", "source": "nyse-ice-2023-11-10"},
@@ -76,7 +97,8 @@
         {"date": "2025-11-28", "name": "Day after Thanksgiving", "close": "13:00", "source": "nyse-ice-2023-11-10"},
         {"date": "2025-12-24", "name": "Christmas Eve", "close": "13:00", "source": "nyse-ice-2023-11-10"},
         {"date": "2026-11-27", "name": "Day after Thanksgiving", "close": "13:00", "source": "nyse-ice-2023-11-10"},
-        {"date": "2026-12-24", "name": "Christmas Eve", "close": "13:00", "source": "nyse-ice-2023-11-10"}
+        {"date": "2026-12-24", "name": "Christmas Eve", "close": "13:00", "source": "nyse-ice-2023-11-10"},
+        {"date": "2027-11-26", "name": "Day after Thanksgiving", "close": "13:00", "source": "xnys-rule-derived-2027"}
       ]
     },
     "NSE": {

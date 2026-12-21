@@ -56,7 +56,7 @@ def test_sources_cite_the_exchange_documents():
     assert body["early_closes_seeded"] is True
     assert body["live_calendar_feed"] is False
     counts = {row["venue"]: row["early_close_count"] for row in body["venues"]}
-    assert counts == {"NSE": 0, "XNYS": 8}
+    assert counts == {"NSE": 0, "XNYS": 9}
 
 
 def test_nse_diwali_does_not_fill_and_a_later_monday_does(book):
@@ -105,7 +105,8 @@ def test_nse_before_coverage_fails_closed(book):
 def test_nyse_thanksgiving_and_a_date_after_coverage(book):
     holiday = _buy("AAPL", "2026-11-26T15:00:00+00:00", price="100.00")
     assert holiday["reason"] == "exchange_holiday"
-    later = _buy("AAPL", "2027-01-04T15:00:00+00:00", price="100.00", key="later")
+    # XNYS coverage now extends through rule-derived 2027; 2028 fails closed.
+    later = _buy("AAPL", "2028-01-03T15:00:00+00:00", price="100.00", key="later")
     assert later["reason"] == "exchange_calendar_out_of_range"
     assert snapshot()["cash"] == "100000"
 
