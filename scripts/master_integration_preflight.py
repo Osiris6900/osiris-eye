@@ -41,8 +41,11 @@ def preflight(skip_cargo: bool = False) -> dict:
                        "ok": path.is_file()})
     for path in (PY_SRC / "risk/input_validator.py", PY_SRC / "risk/engine.py",
                  P2P / "src/crypto/receipt_verification.rs"):
+        # Informational only: a missing proposed module must be visible as
+        # missing, never silently counted as a passing check.
         checks.append({"check": "proposed-module", "path": str(path.relative_to(ROOT)),
-                       "exists": path.exists(), "ok": True})
+                       "exists": path.exists(), "ok": path.exists(),
+                       "informational": True})
     for path in PY_SRC.rglob("*.py") if PY_SRC.is_dir() else ():
         try:
             ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -64,8 +67,13 @@ def preflight(skip_cargo: bool = False) -> dict:
             else:
                 checks.append({"check": "cargo-audit", "ok": False,
                                "error": "cargo-audit unavailable; cannot claim clean"})
-    return {"repository": str(ROOT), "read_only": True,
-            "checks": checks, "passed": all(c["ok"] for c in checks)}
+    required_ok = all(c["ok"] for c in checks if not c.get("informational"))
+    # --skip-cargo is a syntax/path probe, not a pass: it must not report
+    # passed=true for a gate whose cargo/audit checks never ran.
+    return {"repository": str(ROOT), "read_only": True, "checks": checks,
+            "cargo_skipped": skip_cargo, "complete": not skip_cargo,
+            "live_trading_authorized": False,
+            "passed": required_ok and not skip_cargo}
 
 
 def main() -> int:
