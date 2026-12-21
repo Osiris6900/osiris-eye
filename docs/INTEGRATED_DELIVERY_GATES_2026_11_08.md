@@ -1,5 +1,28 @@
 # Integrated Delivery Gates — verified inventory 2026-11-08
 
+## 2026-12-21 round-2 merged-state note (no gate promoted)
+
+PRs #554 (`e6222a25b09b49c337c39867c616c134ecdfd6ff`), #555
+(`079a3fc33065a9b7bbae4e4f827aacfdc51aa73a`), #556
+(`1db23772df502e8bf912f26a152b0987eaa2b7a8`), #559
+(`29b31896e5c89eb2f76049f58e8bdef6934f7f9e`, superseding #557) and #560
+(`83763fce0cb02e5225390d63c3c27d9f1260e7a4`, superseding #558) are merged to
+`main` (tip `83763fc` at this reconciliation) with CI verified green
+(python/rust/web) on 2026-12-21. These merges harden fail-closed primitives
+and evidence checkers (including: one artifact can no longer satisfy
+multiple of #364/#366/#367/#369/#370/#371, #556) and reconcile status docs.
+They are **not** independent/external acceptance evidence for any gate:
+counts remain **3 Implemented with evidence / 14 Partial / 3 Remaining**,
+`docs/release-gate-status.json` statuses are unchanged, #348 and the other
+open issues stay open, and `live_trading_authorized=false` (PAPER-ONLY).
+
+Pointer correction for #323: the commissioning scope **does** exist in-repo
+at `docs/security-review-commission-scope.md` (draft statement of work; the
+issue body's "not found at the named path" note is stale). No independent
+reviewer has been appointed and no review has occurred, so T06/T20 remain
+blocked on the operator commissioning a named independent reviewer and
+obtaining a signed report.
+
 ## 2026-12-21 reconciliation against current main (#348)
 
 Audited at main `dd818e43b9051ace09234f6a697c6887d14d0837` (PR #553,

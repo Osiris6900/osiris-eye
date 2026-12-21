@@ -1,6 +1,6 @@
 # Advanced platform audit — #386–#400 (2026-12-21)
 
-Base: `dd818e43b9051ace09234f6a697c6887d14d0837`. Paper-only throughout:
+Base audited: `dd818e43b9051ace09234f6a697c6887d14d0837`. **Merged-state update (2026-12-21):** the slices below are now on `main` via PR #559 (merge commit `29b31896e5c89eb2f76049f58e8bdef6934f7f9e`, superseding #557), together with the import/journal/socket fixes in PR #555 (`079a3fc33065a9b7bbae4e4f827aacfdc51aa73a`). Merging and green CI are engineering evidence only — they do not satisfy the production-deployment / independent-acceptance remainder in the table, tick any gate, or close any issue. Paper-only throughout:
 `live_trading_authorized=false`, no live orders, ghost/keyless, licensed
 sources only, fail-closed risk. This audit does **not** tick any acceptance
 gate and does not close any issue: per the latest issue comments (2026-12-19)
@@ -19,7 +19,7 @@ exchange calendar + holiday calendar (`exchange_calendar.py`,
 Thin duplicates also exist in `research_lab/` and `prod_services/`; those
 contained real defects (below) despite being wired into `osiris_api.main`.
 
-## Defects found and fixed locally (branch `ws/advanced-platform`)
+## Defects found on base and fixed in merged PR #559 (originally branch `ws/advanced-platform`)
 
 1. `research_lab` used `Dict` without importing it in 7 modules, making the
    package — and `osiris_api.main`, which includes its router — unimportable;
@@ -63,12 +63,12 @@ acceptance; the blocker column names what still gates closure.
 No issue in this set is a pure master tracker (D); none is closable by docs
 alone (pure B). This file is the B-type reconciliation for the set.
 
-## Verification (local, this branch)
+## Verification (merged)
 
-Focused suites: `test_advanced_market_services.py`,
-`test_advanced_attribution_stress_drift.py`,
-`test_advanced_registry_reconcile_calendar.py`, plus existing
-research-lab/prod-services/experiment/feature/drift/shadow/signal/
-attribution/stress/calendar/convergence suites. Commands and counts are in
-the commit messages / PR body. Full-suite and CI results must be bound to the
-final pushed commit before any acceptance claim.
+Focused suites merged with #559: `services/quant-api/tests/test_advanced_market_services.py`,
+`services/quant-api/tests/test_advanced_attribution_stress_drift.py`, and
+`services/quant-api/tests/test_advanced_registry_reconcile_calendar.py`, plus
+`services/quant-api/tests/test_research_lab_imports.py` from #555. CI was
+verified green (python/rust/web) on the merged PRs on 2026-12-21. That is
+not independent acceptance: every issue above stays open for the external
+remainder named in the table.
