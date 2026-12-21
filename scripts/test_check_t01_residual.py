@@ -32,16 +32,16 @@ def report(version="1.0.15"):
 
 
 class T01ResidualTest(unittest.TestCase):
-    def test_current_tree_keeps_paste_visible_and_t01_unaccepted(self):
+    def test_current_tree_has_no_paste_and_t01_still_unaccepted(self):
         completed = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "check_t01_residual.py")],
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         result = json.loads(completed.stdout)
-        self.assertEqual(result["paste_versions"], ["1.0.15"])
-        self.assertEqual(result["advisory_id"], "RUSTSEC-2024-0436")
-        self.assertTrue(result["blocks_t01_implemented"])
+        self.assertEqual(result["paste_versions"], [])
+        self.assertIsNone(result["advisory_id"])
+        self.assertFalse(result["blocks_t01_implemented"])
         self.assertFalse(result["t01_accepted"])
         self.assertFalse(result["live_trading_authorized"])
         self.assertNotEqual(result["t01_status"], "Implemented with evidence")

@@ -306,6 +306,20 @@ class PythonLockScanTests(AdvisoryScanTests):
             ),
         })
 
+    def test_unreachable_source_commit_fails_closed_with_clear_message(self):
+        root = Path(__file__).resolve().parents[1]
+        files = {"services/p2p-node/Cargo.lock": root / "services/p2p-node/Cargo.lock"}
+        with self.assertRaisesRegex(ValueError, "not present in this checkout"):
+            scan.committed_input_hashes(root, "0" * 40, files)
+
+    def test_source_commit_missing_an_input_fails_closed(self):
+        import subprocess as sp
+        root = Path(__file__).resolve().parents[1]
+        head = sp.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+        files = {"no/such/input.lock": root / "services/p2p-node/Cargo.lock"}
+        with self.assertRaisesRegex(ValueError, "does not contain dependency input"):
+            scan.committed_input_hashes(root, head, files)
+
     def test_offline_cli_never_constructs_a_network_client_or_changes_the_report(self):
         root = Path(__file__).resolve().parents[1]
         report_path = root / "docs/P2P_DEPENDENCY_ADVISORIES.json"

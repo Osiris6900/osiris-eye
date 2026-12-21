@@ -1554,11 +1554,11 @@
       "license_file": null,
       "source": "https://crates.io/api/v1/crates/parking_lot_core/0.9.12"
     },
-    "paste@1.0.15": {
-      "checksum": "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a",
+    "pastey@0.2.3": {
+      "checksum": "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4",
       "license": "MIT OR Apache-2.0",
       "license_file": null,
-      "source": "https://crates.io/api/v1/crates/paste/1.0.15"
+      "source": "https://crates.io/api/v1/crates/pastey/0.2.3"
     },
     "pem@3.0.6": {
       "checksum": "1d30c53c26bc5b31a98cd02d20f25a7c8567146caf63ed593a9d87b2775291be",

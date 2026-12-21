@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Fail closed when the P2P lock resolves a version below a reviewed fix line.
 
-The patched Hickory, Yamux, and libsqlite3-sys versions are already resolved.
-This ratchet stops a later lock refresh from bringing a vulnerable version
-back. It is not an OSV scan, a reachability proof, or a paste remediation.
+The patched Hickory, Yamux, and libsqlite3-sys versions are already resolved,
+and paste (RUSTSEC-2024-0436) was removed from the lock by vendoring
+netlink-packet-core with pastey (see
+services/p2p-node/vendor/netlink-packet-core/VENDOR.md). This ratchet stops a
+later lock refresh from bringing a vulnerable version, or paste at any
+version, back. It is not an OSV scan or a reachability proof.
 """
 import argparse
 from pathlib import Path
@@ -25,7 +28,11 @@ FLOORS = (
     ("serde_json", "1.0.157", "RUSTSEC-2026-0649 / RUSTSEC-2026-0650 / RUSTSEC-2026-0659"),
 )
 # RUSTSEC-2024-0436 covers every paste release and names no fixed version.
-MAINTENANCE = {"paste": "RUSTSEC-2024-0436 (unmaintained; no fixed crates.io release)"}
+# paste was eliminated from the lock (vendored netlink-packet-core uses
+# pastey), so any locked paste version is now blocked, not just reviewed.
+BLOCKED_ANY_VERSION = {
+    "paste": "RUSTSEC-2024-0436 (unmaintained; no fixed crates.io release)",
+}
 
 
 # Stable dotted releases only. Pre-releases, build metadata, leading zeros,
@@ -65,12 +72,14 @@ def inspect(lock):
         for crate, floor, advisory in FLOORS
         if name == crate and below_fix_line(version, floor)
     ]
-    maintenance = [
-        (name, version, advisory)
+    blocked += [
+        (name, version, None, advisory)
         for name, version in found
-        if (advisory := MAINTENANCE.get(name))
+        if (advisory := BLOCKED_ANY_VERSION.get(name))
     ]
-    return blocked, maintenance
+    # No maintenance-only crates are currently tolerated in this lock; the
+    # second return value is kept so callers cannot silently re-add one.
+    return blocked, []
 
 
 def main():
@@ -83,7 +92,9 @@ def main():
         print("BLOCK: cannot inspect lock:", exc)
         return 2
     for name, version, floor, advisory in blocked:
-        if stable_key(version) is None:
+        if floor is None:
+            print(f"BLOCK: {name} {version}: {advisory} (must not be locked)")
+        elif stable_key(version) is None:
             reason = f"not a stable release; fix line is {floor}"
         else:
             reason = f"fixed in {floor}"

@@ -52,13 +52,12 @@ class VulnerableLockRatchetTests(unittest.TestCase):
                 ("snow", "0.10.0"),
                 ("curve25519-dalek", "5.0.0"),
                 ("serde_json", "1.0.154"),
+                ("paste", "1.0.15"),
             ],
         )
-        self.assertEqual(maintenance, [
-            ("paste", "1.0.15", "RUSTSEC-2024-0436 (unmaintained; no fixed crates.io release)"),
-        ])
+        self.assertEqual(maintenance, [])
 
-    def test_fixed_lines_and_maintenance_only_paste_pass(self):
+    def test_fixed_lines_pass_and_any_paste_version_is_blocked(self):
         blocked, maintenance = self.inspect([
             ("hickory-proto", "0.26.1"),
             ("hickory-resolver", "0.26.2"),
@@ -70,10 +69,15 @@ class VulnerableLockRatchetTests(unittest.TestCase):
             ("snow", "0.10.2"),
             ("curve25519-dalek", "5.1.0"),
             ("serde_json", "1.0.157"),
-            ("paste", "1.0.15"),
         ])
         self.assertEqual(blocked, [])
-        self.assertEqual(len(maintenance), 1)
+        self.assertEqual(maintenance, [])
+        for version in ("0.1.0", "1.0.15", "9.9.9"):
+            blocked, _maintenance = self.inspect([("paste", version)])
+            self.assertEqual(
+                [(name, ver) for name, ver, _floor, _advisory in blocked],
+                [("paste", version)],
+            )
 
     def test_prereleases_and_noncanonical_versions_do_not_pass(self):
         samples = [
@@ -119,10 +123,7 @@ class VulnerableLockRatchetTests(unittest.TestCase):
     def test_current_p2p_lock_keeps_patched_versions(self):
         blocked, maintenance = ratchet.inspect(tomllib.loads(LOCK.read_text()))
         self.assertEqual(blocked, [])
-        versions = {}
-        for name, version, _advisory in maintenance:
-            versions.setdefault(name, set()).add(version)
-        self.assertEqual(versions, {"paste": {"1.0.15"}})
+        self.assertEqual(maintenance, [])
         present = {
             (package["name"], package["version"])
             for package in tomllib.loads(LOCK.read_text())["package"]
@@ -144,12 +145,14 @@ class VulnerableLockRatchetTests(unittest.TestCase):
             ("libsqlite3-sys", "0.38.2"),
             ("rusqlite", "0.32.1"),
         })
+        self.assertNotIn("paste", {name for name, _version in present})
+        self.assertIn(("pastey", "0.2.3"), present)
         completed = subprocess.run(
             [sys.executable, str(Path(ratchet.__file__)), str(LOCK)],
             check=False, capture_output=True, text=True,
         )
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
-        self.assertIn("REVIEW: paste 1.0.15:", completed.stdout)
+        self.assertNotIn("REVIEW:", completed.stdout)
         self.assertNotIn("BLOCK:", completed.stdout)
 
     def test_cli_rejects_a_vulnerable_lock(self):

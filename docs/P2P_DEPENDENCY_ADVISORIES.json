@@ -13,81 +13,15 @@
       "status": "scanned"
     },
     "crates.io": {
-      "packages": 447,
+      "packages": 446,
       "status": "scanned"
     },
     "npm": {
-      "packages": 132,
+      "packages": 139,
       "status": "scanned"
     }
   },
-  "findings": [
-    {
-      "classification": "maintenance-only",
-      "ecosystem": "crates.io",
-      "ids": [
-        "RUSTSEC-2024-0436"
-      ],
-      "maintenance_only_evidence": [
-        {
-          "id": "RUSTSEC-2024-0436",
-          "reason": "The OSV record marks paste as unmaintained. This maintenance warning is not, by itself, evidence of an exploitable vulnerability."
-        }
-      ],
-      "matched_ids": [
-        "RUSTSEC-2024-0436"
-      ],
-      "name": "paste",
-      "records": [
-        {
-          "affected": [
-            {
-              "database_specific": {
-                "categories": [],
-                "cvss": null,
-                "informational": "unmaintained",
-                "source": "https://github.com/rustsec/advisory-db/blob/osv/crates/RUSTSEC-2024-0436.json"
-              },
-              "ecosystem_specific": {
-                "affected_functions": null,
-                "affects": {
-                  "arch": [],
-                  "functions": [],
-                  "os": []
-                }
-              },
-              "package": {
-                "ecosystem": "crates.io",
-                "name": "paste",
-                "purl": "pkg:cargo/paste"
-              },
-              "ranges": [
-                {
-                  "events": [
-                    {
-                      "introduced": "0.0.0-0"
-                    }
-                  ],
-                  "type": "SEMVER"
-                }
-              ]
-            }
-          ],
-          "aliases": [],
-          "database_specific": {
-            "license": "CC0-1.0"
-          },
-          "id": "RUSTSEC-2024-0436",
-          "modified": "2026-01-27T22:03:15.694766Z",
-          "published": "2024-10-07T12:00:00Z",
-          "severity": [],
-          "summary": "paste - no longer maintained",
-          "url": "https://osv.dev/vulnerability/RUSTSEC-2024-0436"
-        }
-      ],
-      "version": "1.0.15"
-    }
-  ],
+  "findings": [],
   "limitations": [
     "OSV matching is point-in-time advisory evidence, not reachability analysis, proof of exploitation, or an independent security audit.",
     "A package with no returned match is not proven free of vulnerabilities.",
@@ -97,17 +31,17 @@
   "query": {
     "batch_size": 100,
     "batches": 7,
-    "queried_at": "2026-12-12T01:24:54Z",
+    "queried_at": "2026-12-21T14:02:30Z",
     "querybatch_url": "https://api.osv.dev/v1/querybatch",
     "service": "OSV",
     "vulnerability_url_template": "https://api.osv.dev/v1/vulns/{id}"
   },
   "schema": "osiris.dependency-advisory-report.v1",
   "source": {
-    "commit": "c6649a79c8d20a13332b11d112b1f243ca38bf95",
+    "commit": "4deed60599ba0ee67c98814ce91ba20a3fc76549",
     "inputs": {
       "apps/web/package-lock.json": {
-        "sha256": "5445c44f5be68dfcc5e2d9cf64685ca4cfddb3245af53fab9038807aa2d8ac87"
+        "sha256": "b405ec290de7415fe28d84ca4e3e1f9403c129bd1dd60f6ec14b9ff36009dc07"
       },
       "crates/native-feed/Cargo.lock": {
         "sha256": "f6be9b896c451e27c18de30e33263d9e7e6e256ef222eab608ad133d20e72880"
@@ -116,7 +50,7 @@
         "sha256": "4323ac3971f58ff86b58615597d6fb3522b0adcd9d34368bf434d7fe4d065f0c"
       },
       "services/p2p-node/Cargo.lock": {
-        "sha256": "1ada43f3ea5871192b558d28fcab9f7efd7f58c8a22f50a313026ba56451852c"
+        "sha256": "74e9c1ca1b8109da39b63394475de46ed0df591cbc494fbfbfd4f5355e693df6"
       },
       "services/quant-api/pyproject.toml": {
         "sha256": "512fc54ed77e6e2ffcda0c5d40a3b342272cdae2792f90e51b5d159c63b98711"
@@ -128,11 +62,11 @@
     "repository": "Osiris6900/osiris-eye"
   },
   "summary": {
-    "advisory_groups": 1,
-    "affected_packages": 1,
-    "maintenance_only_groups": 1,
-    "queried_packages": 603,
-    "raw_advisory_matches": 1,
+    "advisory_groups": 0,
+    "affected_packages": 0,
+    "maintenance_only_groups": 0,
+    "queried_packages": 609,
+    "raw_advisory_matches": 0,
     "vulnerability_groups": 0
   }
 }

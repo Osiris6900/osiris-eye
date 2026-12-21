@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Keep the T01 paste residual visible and unaccepted.
+"""Keep the T01 paste disposition visible, regression-proof, and unaccepted.
 
-paste 1.0.15 (RUSTSEC-2024-0436) has no fixed crates.io release. This check
-fails if the lock and the retained advisory report disagree about that crate,
-or if T01 is marked implemented while paste is still locked. It never accepts
-T01, a SBOM, or provenance. A passing run is not a reviewed paste disposition.
+paste (RUSTSEC-2024-0436) has no fixed crates.io release; it was eliminated
+from the locks by vendoring netlink-packet-core with pastey (see
+services/p2p-node/vendor/netlink-packet-core/VENDOR.md). This check fails if
+the locks and the retained advisory report disagree about that crate, or if
+T01 is marked implemented while paste is locked again. It never accepts T01,
+a SBOM, or provenance. A passing run is not independent review of the
+vendored disposition.
 """
 from __future__ import annotations
 
