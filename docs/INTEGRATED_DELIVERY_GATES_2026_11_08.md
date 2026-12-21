@@ -33,6 +33,14 @@ tree, and `python scripts/check_release_gate_status.py` passes. Counts are
 unchanged: **3 Implemented with evidence / 14 Partial / 3 Remaining**; no
 gate is promoted by this reconciliation, and #348 stays open.
 
+Update (PR #576, CI checker-bypass fixes): the ghost-sniffer lock-refresh
+workflow now retains its refreshed lockfile via a pinned
+`actions/upload-artifact` step instead of pushing with a write token, so
+the inventory fact is now 120 pinned / 0 mutable action uses across the
+same 19 workflow files. `docs/release-gate-status.json` was regenerated
+with `scripts/check_release_gate_status.py --refresh-facts`; gate counts
+and statuses are unchanged (3 / 14 / 3) and no gate is promoted.
+
 What was stale and is corrected here and in the JSON:
 
 - The 2026-12-19 evidence merged in #553 was not referenced by the
