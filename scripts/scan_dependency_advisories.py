@@ -15,6 +15,7 @@ import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import re
@@ -34,11 +35,28 @@ MAINTENANCE_SCHEMA = "osiris.osv-maintenance-only.v1"
 API_BASE = "https://api.osv.dev/v1"
 USER_AGENT = "osiris-eye-dependency-advisory-scan (https://github.com/Osiris6900/osiris-eye)"
 COMMIT_RE = re.compile(r"[0-9a-f]{40}\Z")
-ADDITIONAL_CARGO_LOCKS = ("crates/native-feed/Cargo.lock", "crates/risk-kernel/Cargo.lock")
+PRIMARY_CARGO_LOCK = "services/p2p-node/Cargo.lock"
+
+
+def discover_cargo_locks(root: Path) -> list[str]:
+    """Every Cargo.lock in the repository, relative to ``root``.
+
+    The advisory scan must cover all lockfiles; a hand-maintained list
+    silently excluded ``services/p2p-node/fuzz/Cargo.lock`` and its 52
+    otherwise-unscanned packages (#348).
+    """
+    return sorted(
+        str(path.relative_to(root))
+        for path in root.rglob("Cargo.lock")
+        if not {".git", "target", "node_modules"} & set(path.relative_to(root).parts)
+    )
 
 
 def cargo_lock_inputs(root: Path) -> dict[str, Path]:
-    return {name: root / name for name in ADDITIONAL_CARGO_LOCKS}
+    locks = discover_cargo_locks(root)
+    if PRIMARY_CARGO_LOCK not in locks:
+        raise ValueError(f"primary Cargo lock missing: {PRIMARY_CARGO_LOCK}")
+    return {name: root / name for name in locks if name != PRIMARY_CARGO_LOCK}
 
 
 def input_files(cargo_lock, npm_lock, pyproject, python_lock, additional_cargo_locks):
@@ -134,7 +152,11 @@ class OsvClient:
                 retryable = error.code == 429 or 500 <= error.code < 600
                 if not retryable or attempt + 1 == self.retries:
                     raise ValueError(f"OSV request failed with HTTP {error.code}: {url}") from error
-            except (URLError, TimeoutError) as error:
+            except (URLError, TimeoutError, ConnectionError,
+                    http.client.HTTPException) as error:
+                # A dropped connection (RemoteDisconnected) is neither a
+                # URLError nor an HTTPError; without this it escaped the
+                # retry loop and aborted the whole scan.
                 if attempt + 1 == self.retries:
                     raise ValueError(f"OSV request failed: {url}: {error}") from error
             time.sleep(0.25 * (2 ** attempt))
@@ -500,6 +522,16 @@ def committed_input_hashes(root: Path, source_commit: str, files: dict) -> dict:
             f"advisory source commit {source_commit} is not present in this "
             "checkout; fetch full history or regenerate the report at a "
             "reachable commit (do not edit recorded input hashes)"
+        )
+    in_history = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", source_commit, "HEAD"],
+        cwd=root, stderr=subprocess.PIPE, timeout=10, check=False,
+    )
+    if in_history.returncode != 0:
+        raise ValueError(
+            f"advisory source commit {source_commit} is not present in this "
+            "repository history (not an ancestor of HEAD); regenerate the "
+            "report at a reachable commit (do not edit recorded input hashes)"
         )
     committed_inputs = {}
     for relative, path in files.items():

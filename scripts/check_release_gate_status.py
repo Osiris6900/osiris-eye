@@ -32,7 +32,8 @@ CARGO_PACKAGES = ("hickory-proto", "hickory-resolver", "yamux", "paste")
 
 
 def action_counts(root: Path) -> tuple[int, int, int]:
-    files = sorted((root / ".github" / "workflows").glob("*.yml"))
+    workflows = root / ".github" / "workflows"
+    files = sorted(workflows.glob("*.yml")) + sorted(workflows.glob("*.yaml"))
     pinned = mutable = 0
     for path in files:
         for action in USE.findall(path.read_text(encoding="utf-8")):
@@ -44,6 +45,19 @@ def action_counts(root: Path) -> tuple[int, int, int]:
             else:
                 mutable += 1
     return len(files), pinned, mutable
+
+
+def discover_cargo_locks(root: Path) -> list[Path]:
+    """Every Cargo.lock in the repository, not a hand-maintained subset.
+
+    A lockfile added anywhere (e.g. a fuzz harness root) must be covered by
+    the advisory scan and by these facts; a fixed list silently excluded
+    ``services/p2p-node/fuzz/Cargo.lock`` (#348).
+    """
+    return sorted(
+        path for path in root.rglob("Cargo.lock")
+        if not {".git", "target", "node_modules"} & set(path.relative_to(root).parts)
+    )
 
 
 def cargo_versions(path: Path) -> dict[str, list[str]]:
@@ -63,10 +77,21 @@ def collect_facts(root: Path) -> dict:
     advisory = json.loads((root / "docs" / "P2P_DEPENDENCY_ADVISORIES.json").read_text(encoding="utf-8"))
     inputs = advisory["source"]["inputs"]
     match = True
+    lock_relatives = {str(path.relative_to(root)) for path in discover_cargo_locks(root)}
+    if not lock_relatives.issubset(inputs):
+        match = False  # advisory scan does not cover every lockfile
     for relative, meta in inputs.items():
         digest = hashlib.sha256((root / relative).read_bytes()).hexdigest()
         match = match and digest == meta["sha256"]
-    versions = cargo_versions(root / "services" / "p2p-node" / "Cargo.lock")
+    locks = discover_cargo_locks(root)
+    if not locks:
+        raise ValueError("no Cargo.lock found in repository")
+    versions = {name: [] for name in CARGO_PACKAGES}
+    for lock_path in locks:
+        for name, seen in cargo_versions(lock_path).items():
+            for version in seen:
+                if version not in versions[name]:
+                    versions[name].append(version)
     sbom = (root / "scripts" / "generate_dependency_sbom.py").read_text(encoding="utf-8")
     lock = (root / "services" / "quant-api" / "requirements-lock.txt").read_text(encoding="utf-8")
     return {
@@ -80,6 +105,7 @@ def collect_facts(root: Path) -> dict:
         ),
         "python_lock_schema": lock.splitlines()[0].removeprefix("# schema: ").strip(),
         "cargo_versions": {name: versions[name] for name in CARGO_PACKAGES},
+        "cargo_lockfiles": [str(path.relative_to(root)) for path in locks],
     }
 
 
@@ -110,7 +136,9 @@ def validate(manifest: dict, facts: dict) -> list[str]:
         seen = facts["cargo_versions"][name]
         expected_versions[name] = seen[0] if len(seen) == 1 else seen
     if declared.get("cargo_versions") != expected_versions:
-        errors.append("facts.cargo_versions do not match Cargo.lock")
+        errors.append("facts.cargo_versions do not match the Cargo.lock files")
+    if declared.get("cargo_lockfiles") != facts.get("cargo_lockfiles"):
+        errors.append("facts.cargo_lockfiles do not match the Cargo.lock files in the repository")
     items = manifest.get("items")
     if not isinstance(items, list) or [item.get("id") for item in items] != [f"T{i:02d}" for i in range(1, 21)]:
         return errors + ["items must be T01 through T20 in order"]
@@ -129,8 +157,14 @@ def validate(manifest: dict, facts: dict) -> list[str]:
                 for entry in evidence
             ):
                 errors.append(f"{item.get('id')}: implemented status requires a passing CI run URL")
-            if not isinstance(commits, list) or not any(isinstance(entry, str) and SHA40.fullmatch(entry) for entry in commits):
-                errors.append(f"{item.get('id')}: implemented status requires a merged commit SHA")
+            if not isinstance(commits, list) or not commits or not all(
+                isinstance(entry, str) and SHA40.fullmatch(entry) for entry in commits
+            ):
+                errors.append(f"{item.get('id')}: implemented status requires merged commit SHAs, every entry a full SHA")
+            if not isinstance(evidence, list) or not evidence or not all(
+                isinstance(entry, str) and entry.strip() for entry in evidence
+            ):
+                errors.append(f"{item.get('id')}: implemented status requires bound evidence entries")
         elif not isinstance(item.get("blocker"), str) or not item["blocker"].strip():
             errors.append(f"{item.get('id')}: blocker required")
         if not isinstance(item.get("open_prs"), list) or any(not isinstance(number, int) for number in item["open_prs"]):
@@ -165,8 +199,29 @@ def validate_evidence_paths(manifest: dict, root: Path) -> list[str]:
     return errors
 
 
+COUNT_CLAIMS = (
+    re.compile(r"(\d+)\s+(?:[Ii]mplemented with evidence|evidenced)\s*/\s*(\d+)\s+[Pp]artial\s*/\s*(\d+)\s+[Rr]emaining"),
+    re.compile(r"(\d+)\s+(?:implemented with evidence|evidenced),\s*(\d+)\s+partial\s+and\s+(\d+)\s+remaining"),
+)
+
+
 def validate_document(manifest: dict, document: str) -> list[str]:
     errors = []
+    counts = {"Implemented with evidence": 0, "Partial": 0, "Remaining": 0}
+    for item in manifest["items"]:
+        if item.get("status") in counts:
+            counts[item["status"]] += 1
+    expected = (counts["Implemented with evidence"], counts["Partial"], counts["Remaining"])
+    claims = [tuple(int(part) for part in match.groups())
+              for pattern in COUNT_CLAIMS for match in pattern.finditer(document)]
+    if not claims:
+        errors.append("gate doc states no Implemented/Partial/Remaining counts to check against the JSON")
+    for claim in claims:
+        if claim != expected:
+            errors.append(
+                f"gate doc counts {claim[0]}/{claim[1]}/{claim[2]} do not match "
+                f"release-gate-status.json counts {expected[0]}/{expected[1]}/{expected[2]}"
+            )
     for item in manifest["items"]:
         matched = False
         for line in document.splitlines():
@@ -178,15 +233,68 @@ def validate_document(manifest: dict, document: str) -> list[str]:
     return errors
 
 
-def commit_exists(sha: str) -> bool:
+def commit_exists(sha: str, root: Path = ROOT) -> bool:
+    if not isinstance(sha, str) or not SHA40.fullmatch(sha):
+        return False
     result = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"],
-        cwd=ROOT,
+        cwd=root,
         check=False,
         capture_output=True,
         text=True,
     )
     return result.returncode == 0
+
+
+def commit_in_history(sha: str, root: Path = ROOT) -> bool:
+    """True only when ``sha`` is an ancestor of HEAD (present in repo history)."""
+    if not commit_exists(sha, root):
+        return False
+    result = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", sha, "HEAD"],
+        cwd=root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return result.returncode == 0
+
+
+def validate_commit_bindings(manifest: dict, facts: dict, root: Path = ROOT) -> list[str]:
+    """Fail closed on commits that cannot be verified in this repository.
+
+    The advisory source commit and the baseline must be present in repo
+    history (ancestors of HEAD): a squash-merged or side-branch-only SHA
+    cannot be verified from a fresh clone. Every ``evidence_commits`` entry
+    must at least exist as a commit object; implemented gates additionally
+    require their evidence commits to be in history, so an implemented
+    status is bound to merged, reachable evidence (#348).
+    """
+    errors = []
+    if not commit_in_history(str(manifest.get("baseline_commit", "")), root):
+        errors.append("baseline_commit is not in this repository history")
+    advisory_commit = str(facts.get("advisory_source_commit", ""))
+    if not commit_in_history(advisory_commit, root):
+        errors.append(
+            f"advisory_source_commit {advisory_commit} is not present in this "
+            "repository history; regenerate or rebind the advisory report to a "
+            "reachable commit with identical inputs"
+        )
+    for item in manifest.get("items", []):
+        commits = item.get("evidence_commits")
+        if not isinstance(commits, list):
+            if commits is not None:
+                errors.append(f"{item.get('id')}: evidence_commits must be a list")
+            continue
+        for entry in commits:
+            if not isinstance(entry, str) or not SHA40.fullmatch(entry):
+                errors.append(f"{item.get('id')}: evidence_commits entry is not a full SHA: {entry!r}")
+            elif item.get("status") == "Implemented with evidence":
+                if not commit_in_history(entry, root):
+                    errors.append(f"{item.get('id')}: implemented evidence commit not in repository history: {entry}")
+            elif not commit_exists(entry, root):
+                errors.append(f"{item.get('id')}: evidence commit does not exist in this repository: {entry}")
+    return errors
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -207,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
             "sbom_marks_python_unresolved": facts["sbom_marks_python_unresolved"],
             "python_lock_schema": facts["python_lock_schema"],
             "cargo_versions": {name: values[0] if len(values) == 1 else values for name, values in facts["cargo_versions"].items()},
+            "cargo_lockfiles": facts["cargo_lockfiles"],
         }
         if not commit_exists(manifest.get("baseline_commit", "")):
             baseline = subprocess.run(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
@@ -216,8 +325,7 @@ def main(argv: list[str] | None = None) -> int:
     errors = validate(manifest, facts)
     errors.extend(validate_evidence_paths(manifest, ROOT))
     errors.extend(validate_document(manifest, DOC_PATH.read_text(encoding="utf-8")))
-    if not commit_exists(manifest.get("baseline_commit", "")):
-        errors.append("baseline_commit is not in this repository")
+    errors.extend(validate_commit_bindings(manifest, facts, ROOT))
     if args.strict:
         pending = [item["id"] for item in manifest.get("items", []) if item.get("status") != "Implemented with evidence"]
         if pending:
