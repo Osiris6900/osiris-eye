@@ -50,6 +50,12 @@ def fake_transport(url: str, timeout: float) -> bytes:
     raise RuntimeError("watch_source_unavailable")
 
 
+# The fetch-latency stamp is part of the payload hash used for dedupe,
+# bucketed at 5 ms. With a real clock, a loaded runner can push one
+# fake fetch over a bucket boundary between cycles and defeat dedupe,
+# so dedupe-sensitive tests freeze the latency clock (elapsed = 0).
+FROZEN_CLOCK = lambda: 1000.0  # noqa: E731
+
 WATCHLIST = {
     PROVIDER_BINANCE: ("BTCUSDT",),
     PROVIDER_FRANKFURTER: ("EUR",),
@@ -96,10 +102,10 @@ def test_cycle_mirrors_into_store_through_gates(bridge_on, store, monkeypatch):
     monkeypatch.setenv(INGEST_ENV, "1")
     lines: list[str] = []
     first = broadcast_cycle(
-        lines.append, store=store, watchlist=WATCHLIST, transport=fake_transport
+        lines.append, store=store, watchlist=WATCHLIST, transport=fake_transport, clock=FROZEN_CLOCK
     )
     second = broadcast_cycle(
-        lines.append, store=store, watchlist=WATCHLIST, transport=fake_transport
+        lines.append, store=store, watchlist=WATCHLIST, transport=fake_transport, clock=FROZEN_CLOCK
     )
     assert first["ingested_local"] == 3
     assert second["ingested_local"] == 0
@@ -138,6 +144,7 @@ def test_run_bridge_cycles_and_sleep(bridge_on, store):
     result = run_bridge(
         lines.append, store=store, watchlist=WATCHLIST, transport=fake_transport,
         interval_seconds=MIN_INTERVAL_SECONDS, max_cycles=3, sleep=sleeps.append,
+        clock=FROZEN_CLOCK,
     )
     assert result["cycles"] == 3
     assert len(lines) == 3
@@ -165,10 +172,10 @@ def test_ingestion_kill_switch_prevents_broadcast(bridge_on, store, monkeypatch)
 def test_duplicate_observations_never_rebroadcast(bridge_on, store):
     lines = []
     first = broadcast_cycle(
-        lines.append, store=store, watchlist=WATCHLIST, transport=fake_transport
+        lines.append, store=store, watchlist=WATCHLIST, transport=fake_transport, clock=FROZEN_CLOCK
     )
     second = broadcast_cycle(
-        lines.append, store=store, watchlist=WATCHLIST, transport=fake_transport
+        lines.append, store=store, watchlist=WATCHLIST, transport=fake_transport, clock=FROZEN_CLOCK
     )
     assert first["broadcast"] == 3
     assert second["broadcast"] == 0

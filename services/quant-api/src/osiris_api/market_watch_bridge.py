@@ -51,6 +51,7 @@ def broadcast_cycle(
     transport: Transport = _http_get,
     timeout_seconds: float = 8.0,
     now: datetime | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """One cycle: collect world-market observations and push each to the
     node (one JSON line) only after successful gated local ingestion."""
@@ -63,7 +64,7 @@ def broadcast_cycle(
     roaming = transport if isinstance(transport, RoamingTransport) else RoamingTransport(transport)
     collected = collect_market_observations(
         watchlist=watchlist, transport=roaming,
-        timeout_seconds=timeout_seconds, now=now,
+        timeout_seconds=timeout_seconds, now=now, clock=clock,
     )
     broadcast = 0
     ingested = 0
@@ -108,6 +109,7 @@ def run_bridge(
     max_cycles: int = 1,
     timeout_seconds: float = 8.0,
     sleep: SleepFn = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """Run the autonomous loop: ``max_cycles`` cycles, ``interval_seconds``
     apart. Every bound is validated up front; nothing runs unbounded by
@@ -129,7 +131,7 @@ def run_bridge(
         summaries.append(broadcast_cycle(
             write_line,
             store=store, watchlist=watchlist, transport=roaming,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=timeout_seconds, clock=clock,
         ))
         sleep(interval_seconds)
     return {
