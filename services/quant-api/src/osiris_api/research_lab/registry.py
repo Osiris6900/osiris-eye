@@ -1,5 +1,10 @@
 """#400 reproducible experiment registry keyed by config hash.
 
+Experiment IDs are the full SHA-256 of the canonical config (v2). The
+pre-R3 ID truncated the hash to 16 hex chars (64 bits), where birthday
+collisions merge distinct experiments; ``legacy_experiment_id`` (that
+prefix) is still returned and accepted for lookup only when unambiguous.
+
 Immutable: re-recording the same config with identical metrics is idempotent,
 but different metrics for an existing experiment id raise instead of silently
 overwriting the earlier record (the control-plane registry is the durable
@@ -35,14 +40,38 @@ def _canonical(value, _depth=0):
     raise ValueError("config/metrics must be JSON data")
 
 
+EXPERIMENT_ID_VERSION = 2
+_LEGACY_ID_LEN = 16
+
+
+def experiment_id_for(cfg: dict) -> str:
+    return hashlib.sha256(
+        json.dumps(cfg, sort_keys=True).encode()).hexdigest()
+
+
+def _resolve_key(store: dict, eid):
+    """Exact key wins; a legacy 16-hex prefix resolves only if unambiguous."""
+    if not isinstance(eid, str):
+        return None
+    if eid in store:
+        return eid
+    if len(eid) == _LEGACY_ID_LEN and all(c in "0123456789abcdef" for c in eid):
+        matches = [k for k in store
+                   if len(k) == 64 and k.startswith(eid)]
+        if len(matches) > 1:
+            raise ValueError("ambiguous_legacy_experiment_id")
+        if matches:
+            return matches[0]
+    return None
+
+
 class ExperimentRegistry:
     def __init__(self) -> None:
         self.store: Dict[str, dict] = {}
 
     @staticmethod
     def _id(cfg: dict) -> str:
-        return hashlib.sha256(
-            json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:16]
+        return experiment_id_for(cfg)
 
     def record(self, cfg: dict, metrics: dict) -> dict:
         if not isinstance(cfg, dict) or not cfg:
@@ -51,14 +80,30 @@ class ExperimentRegistry:
             raise ValueError("metrics must be a dict")
         cfg, metrics = _canonical(cfg), _canonical(metrics)
         eid = self._id(cfg)
+        legacy_id = eid[:_LEGACY_ID_LEN]
         existing = self.store.get(eid)
+        if existing is None and legacy_id in self.store:
+            legacy = self.store[legacy_id]
+            if json.dumps(legacy.get("config"), sort_keys=True) == \
+                    json.dumps(cfg, sort_keys=True):
+                # Same experiment recorded under a truncated ID: migrate.
+                existing = self.store[eid] = self.store.pop(legacy_id)
+            # else: truncated-ID collision with a different config; the
+            # legacy record is left untouched and this experiment gets its
+            # own full-hash key instead of being merged into it.
         if existing is not None:
+            if json.dumps(existing.get("config"), sort_keys=True) != \
+                    json.dumps(cfg, sort_keys=True):
+                raise ValueError("experiment_id_collision")
             # Canonical comparison: {"m": True} is not {"m": 1}.
             if json.dumps(existing["metrics"], sort_keys=True) != \
                     json.dumps(metrics, sort_keys=True):
                 raise ValueError(
                     "experiment already recorded with different metrics (immutable)")
-            return {"experiment_id": eid, "reproducible": True,
+            return {"experiment_id": eid,
+                    "experiment_id_version": EXPERIMENT_ID_VERSION,
+                    "legacy_experiment_id": legacy_id,
+                    "reproducible": True,
                     "already_recorded": True,
                     "recorded_at": existing["recorded_at"],
                     "live_trading_authorized": False}
@@ -66,10 +111,14 @@ class ExperimentRegistry:
         self.store[eid] = {"config": copy.deepcopy(cfg),
                            "metrics": copy.deepcopy(metrics),
                            "recorded_at": recorded_at}
-        return {"experiment_id": eid, "reproducible": True,
+        return {"experiment_id": eid,
+                "experiment_id_version": EXPERIMENT_ID_VERSION,
+                "legacy_experiment_id": legacy_id,
+                "reproducible": True,
                 "already_recorded": False, "recorded_at": recorded_at,
                 "live_trading_authorized": False}
 
     def get(self, eid: str) -> Optional[dict]:
-        record = self.store.get(eid)
+        key = _resolve_key(self.store, eid)
+        record = self.store.get(key) if key is not None else None
         return copy.deepcopy(record) if record is not None else None

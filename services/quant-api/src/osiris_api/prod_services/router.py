@@ -91,10 +91,13 @@ def r_sig(p: dict[str, Any] = Body(...)):
                     p["strategy_id"])
 
 
-@router.post("/execution/tca/calibrated")
+@router.post("/execution/tca/estimate")
+@router.post("/execution/tca/calibrated")  # legacy path; label is evidence-gated
 def r_tca(p: dict[str, Any] = Body(...)):
     _require(p, "qty", "adv", "sigma")
-    return _guarded(tca_service.tca_calibrated, p["qty"], p["adv"], p["sigma"])
+    return _guarded(tca_service.tca_estimate, p["qty"], p["adv"], p["sigma"],
+                    p.get("k", 0.5),
+                    calibration_evidence=p.get("calibration_evidence"))
 
 
 @router.post("/stress/scenarios")

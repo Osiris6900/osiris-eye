@@ -3,6 +3,14 @@
 Immutable like the control-plane registry: same config + same metrics is
 idempotent, different metrics raise. Writes are atomic (tmp + replace) and a
 corrupt store fails closed instead of being silently overwritten.
+
+Experiment IDs are the full SHA-256 of the canonical config (v2). The
+pre-R3 ID truncated the hash to 16 hex chars (64 bits), where birthday
+collisions merge distinct experiments. Stores keyed by truncated IDs are
+migrated on re-record of the same config; a truncated key whose config
+differs is a collision and is never merged into. ``legacy_experiment_id``
+(the old prefix) is still returned and accepted for lookup only when
+unambiguous.
 """
 import copy
 import hashlib
@@ -35,6 +43,31 @@ def _canonical(value, _depth=0):
     raise ValueError("config/metrics must be JSON data")
 
 
+EXPERIMENT_ID_VERSION = 2
+_LEGACY_ID_LEN = 16
+
+
+def experiment_id_for(cfg: dict) -> str:
+    return hashlib.sha256(
+        json.dumps(cfg, sort_keys=True).encode()).hexdigest()
+
+
+def _resolve_key(store: dict, eid):
+    """Exact key wins; a legacy 16-hex prefix resolves only if unambiguous."""
+    if not isinstance(eid, str):
+        return None
+    if eid in store:
+        return eid
+    if len(eid) == _LEGACY_ID_LEN and all(c in "0123456789abcdef" for c in eid):
+        matches = [k for k in store
+                   if len(k) == 64 and k.startswith(eid)]
+        if len(matches) > 1:
+            raise ValueError("ambiguous_legacy_experiment_id")
+        if matches:
+            return matches[0]
+    return None
+
+
 class ProductionExperimentRegistry:
     def __init__(self, path: str = None):
         self.path = Path(path or os.getenv("OSIRIS_EXPERIMENT_DB", "./experiments.json"))
@@ -63,26 +96,51 @@ class ProductionExperimentRegistry:
         if not isinstance(operator, str) or not operator.strip():
             raise ValueError("operator required")
         cfg, metrics = _canonical(cfg), _canonical(metrics)
-        eid = hashlib.sha256(
-            json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:16]
+        eid = experiment_id_for(cfg)
+        legacy_id = eid[:_LEGACY_ID_LEN]
         existing = self.store.get(eid)
+        migrated = False
+        if existing is None and legacy_id in self.store:
+            legacy = self.store[legacy_id]
+            if isinstance(legacy, dict) and \
+                    json.dumps(legacy.get("config"), sort_keys=True) == \
+                    json.dumps(cfg, sort_keys=True):
+                # Same experiment recorded under a truncated ID: migrate.
+                existing = self.store[eid] = self.store.pop(legacy_id)
+                migrated = True
+            # else: truncated-ID collision with a different config; the
+            # legacy record is left untouched and this experiment gets its
+            # own full-hash key instead of being merged into it.
         if existing is not None:
+            if not isinstance(existing, dict) or \
+                    json.dumps(existing.get("config"), sort_keys=True) != \
+                    json.dumps(cfg, sort_keys=True):
+                raise ValueError("experiment_id_collision")
             if json.dumps(existing.get("metrics"), sort_keys=True) != \
                     json.dumps(metrics, sort_keys=True):
                 raise ValueError(
                     "experiment already recorded with different metrics (immutable)")
-            return {"experiment_id": eid, "reproducible": True, "persisted": True,
+            if migrated:
+                self._persist()
+            return {"experiment_id": eid,
+                    "experiment_id_version": EXPERIMENT_ID_VERSION,
+                    "legacy_experiment_id": legacy_id,
+                    "reproducible": True, "persisted": True,
                     "already_recorded": True,
                     "live_trading_authorized": False}
         self.store[eid] = {"config": copy.deepcopy(cfg),
                            "metrics": copy.deepcopy(metrics),
                            "operator": operator, "recorded_at": time.time()}
         self._persist()
-        return {"experiment_id": eid, "reproducible": True, "persisted": True,
+        return {"experiment_id": eid,
+                "experiment_id_version": EXPERIMENT_ID_VERSION,
+                "legacy_experiment_id": legacy_id,
+                "reproducible": True, "persisted": True,
                 "already_recorded": False, "live_trading_authorized": False}
 
     def get(self, eid: str):
-        record = self.store.get(eid)
+        key = _resolve_key(self.store, eid)
+        record = self.store.get(key) if key is not None else None
         return copy.deepcopy(record) if record is not None else None
 
     def list(self):
