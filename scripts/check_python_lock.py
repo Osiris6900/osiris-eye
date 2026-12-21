@@ -18,15 +18,19 @@ license review (scripts/check_license_provenance.py).
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
+import re
 from pathlib import Path
 import sys
 import tomllib
 
 try:  # packaging is not guaranteed importable; pip always vendors it
+    from packaging.markers import InvalidMarker, Marker
     from packaging.requirements import Requirement
     from packaging.version import InvalidVersion, Version
 except ImportError:  # pragma: no cover - exercised only where packaging is absent
+    from pip._vendor.packaging.markers import InvalidMarker, Marker
     from pip._vendor.packaging.requirements import Requirement
     from pip._vendor.packaging.version import InvalidVersion, Version
 
@@ -63,6 +67,11 @@ def deployment_requirements(pyproject: Path) -> list[Requirement]:
     requirements = []
     for raw in declared:
         requirement = Requirement(raw)
+        if requirement.url is not None:
+            # A direct-URL requirement installs from that URL, not from the
+            # hashed lock entry of the same name; the lock cannot vouch
+            # for it.
+            raise ValueError(f"deployment requirement must not use a direct URL: {raw}")
         if requirement.marker is not None:
             raise ValueError(f"deployment requirement must not carry an environment marker: {raw}")
         requirements.append(requirement)
@@ -87,11 +96,40 @@ def check_lock(lock_path: Path, pyproject: Path) -> list[str]:
             f"!= current {expected_digest}; re-run scripts/resolve_python_lock.py"
         )
 
+    if not re.fullmatch(r"\d+\.\d+", header["python_version"]):
+        raise ValueError(f"{lock_path}: header python_version is not major.minor")
+    try:
+        generated_at = datetime.fromisoformat(
+            header["generated_at"].replace("Z", "+00:00")
+        )
+    except ValueError as error:
+        raise ValueError(f"{lock_path}: header generated_at is not a timestamp") from error
+    if generated_at.tzinfo is None or generated_at > datetime.now(timezone.utc) + timedelta(days=1):
+        raise ValueError(f"{lock_path}: header generated_at is naive or in the future")
+
     for entry in entries:
         try:
-            Version(entry.version)
+            version = Version(entry.version)
         except InvalidVersion as error:
             raise ValueError(f"{lock_path}: {entry.name} has invalid PEP 440 version {entry.version!r}") from error
+        if version.is_prerelease or version.is_devrelease or version.local is not None:
+            raise ValueError(
+                f"{lock_path}: {entry.name}=={entry.version} is not a stable "
+                "release; the deployment lock must not pin pre/dev/local builds"
+            )
+        if entry.marker is not None:
+            # pip skips a requirement whose marker is false here, so a
+            # locked entry with an excluding marker would silently not be
+            # installed while the lock claims it is resolved.
+            try:
+                marker = Marker(entry.marker.lstrip(";").strip())
+            except InvalidMarker as error:
+                raise ValueError(f"{lock_path}: {entry.name} has invalid marker {entry.marker!r}") from error
+            if not marker.evaluate():
+                raise ValueError(
+                    f"{lock_path}: {entry.name} marker {entry.marker!r} excludes "
+                    "this environment; pip would skip the locked distribution"
+                )
 
     for requirement in deployment_requirements(pyproject):
         entry = by_name.get(normalize_name(requirement.name))

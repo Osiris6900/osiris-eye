@@ -16,7 +16,11 @@ LOCK = ROOT / "services/p2p-node/Cargo.lock"
 def lock_text(packages):
     lines = ["version = 4", ""]
     for name, version in packages:
-        lines += ["[[package]]", f'name = "{name}"', f'version = "{version}"', ""]
+        lines += [
+            "[[package]]", f'name = "{name}"', f'version = "{version}"',
+            'source = "registry+https://github.com/rust-lang/crates.io-index"',
+            'checksum = "' + "a" * 64 + '"', "",
+        ]
     return "\n".join(lines)
 
 
@@ -115,6 +119,20 @@ class VulnerableLockRatchetTests(unittest.TestCase):
         path = Path(directory.name) / "Cargo.lock"
         path.write_text(lock_text(packages))
         return path
+
+    def test_fixed_version_from_non_registry_source_is_blocked(self):
+        # A git/path/vendored copy claiming the fixed version is not bound
+        # to the reviewed crates.io release.
+        for package in (
+            {"name": "hickory-proto", "version": "0.26.1",
+             "source": "git+https://example.invalid/fork#abc"},
+            {"name": "hickory-proto", "version": "0.26.1"},
+            {"name": "hickory-proto", "version": "0.26.1",
+             "source": "registry+https://github.com/rust-lang/crates.io-index"},
+        ):
+            blocked, _maintenance = ratchet.inspect({"package": [package]})
+            self.assertEqual(len(blocked), 1, package)
+            self.assertIn("non-registry", blocked[0][3])
 
     def test_malformed_lock_fails_closed(self):
         with self.assertRaises(ValueError):

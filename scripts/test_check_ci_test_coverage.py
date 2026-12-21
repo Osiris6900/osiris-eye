@@ -141,6 +141,71 @@ class CoverageTests(unittest.TestCase):
         self.assertTrue(
             any("stale PENDING_WORKFLOW_WIRING" in e and "test_gone" in e
                 for e in errors), errors)
+    def test_mention_without_execution_does_not_count(self):
+        # echo/comment/cat mentions, masked failures, dead code and
+        # failure-swallowing steps must not mark a test as exercised.
+        variants = [
+            "      - run: echo scripts/test_orphan.py\n",
+            "      - run: python scripts/test_alpha.py # scripts/test_orphan.py\n",
+            "      - run: python scripts/test_orphan.py || true\n",
+            "      - run: python scripts/test_orphan.py; true\n",
+            "      - run: false && python scripts/test_orphan.py\n",
+            "      - run: |\n          set +e\n          python scripts/test_orphan.py\n",
+            "      - run: |\n          if false; then\n            python scripts/test_orphan.py\n          fi\n",
+            "      - if: false\n        run: python scripts/test_orphan.py\n",
+            "      - continue-on-error: true\n        run: python scripts/test_orphan.py\n",
+        ]
+        files = {
+            "scripts/test_alpha.py": "",
+            "scripts/test_orphan.py": "",
+            "crates/kernel/Cargo.toml": "",
+        }
+        for variant in variants:
+            with self.subTest(variant=variant):
+                errors = self.check(workflow=WORKFLOW + variant, files=files)
+                self.assertTrue(any("test_orphan.py" in e for e in errors), errors)
+
+    def test_disabled_job_and_dispatch_only_workflow_do_not_count(self):
+        files = {
+            "scripts/test_alpha.py": "",
+            "scripts/test_orphan.py": "",
+            "crates/kernel/Cargo.toml": "",
+        }
+        dead_job = WORKFLOW + (
+            "  dead:\n    if: false\n    runs-on: ubuntu-latest\n"
+            "    steps:\n      - run: python scripts/test_orphan.py\n"
+        )
+        errors = self.check(workflow=dead_job, files=files)
+        self.assertTrue(any("test_orphan.py" in e for e in errors), errors)
+        dispatch_only = WORKFLOW.replace("on: [push]", "on: [workflow_dispatch]")
+        errors = self.check(workflow=dispatch_only, files=files)
+        self.assertTrue(errors, "dispatch-only coverage must not pass")
+
+    def test_same_basename_in_another_directory_is_not_covered(self):
+        files = {
+            "scripts/test_alpha.py": "",
+            "tests/test_alpha.py": "",
+            "crates/kernel/Cargo.toml": "",
+        }
+        errors = self.check(files=files)
+        self.assertTrue(any("tests/test_alpha.py" in e for e in errors), errors)
+        self.assertFalse(any("scripts/test_alpha.py" in e for e in errors), errors)
+
+    def test_cargo_metadata_does_not_cover_a_manifest(self):
+        workflow = WORKFLOW + (
+            "      - run: cargo metadata --manifest-path apps/gui/Cargo.toml\n"
+            "      - run: echo cargo test --manifest-path apps/other/Cargo.toml\n"
+        )
+        files = {
+            "scripts/test_alpha.py": "",
+            "crates/kernel/Cargo.toml": "",
+            "apps/gui/Cargo.toml": "",
+            "apps/other/Cargo.toml": "",
+        }
+        errors = self.check(workflow=workflow, files=files)
+        self.assertTrue(any("apps/gui/Cargo.toml" in e for e in errors), errors)
+        self.assertTrue(any("apps/other/Cargo.toml" in e for e in errors), errors)
+
 
     def test_real_repository_is_fully_covered(self):
         self.assertEqual(coverage.check(coverage.ROOT), [])

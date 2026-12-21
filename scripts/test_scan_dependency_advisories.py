@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timedelta, timezone
 import io
 import json
 from pathlib import Path
@@ -69,6 +70,7 @@ checksum = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 "": {"name": "web", "version": "1.0.0"},
                 "node_modules/example": {
                     "version": "4.5.6",
+                    "resolved": "https://registry.npmjs.org/example/-/example-4.5.6.tgz",
                     "license": "MIT",
                     "integrity": f"sha512-{integrity}",
                 },
@@ -92,7 +94,7 @@ dependencies = ["fastapi>=0.110,<1"]
             maintenance or {},
             "212cad687b69ed421c0778699e451955576739c9",
             client,
-            queried_at="2026-11-08T00:00:00Z",
+            queried_at=datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
             batch_size=1,
         )
 
@@ -138,7 +140,7 @@ dependencies = ["fastapi>=0.110,<1"]
         self.assertEqual(report["coverage"]["PyPI"]["status"], "unresolved")
         self.assertEqual(report["coverage"]["PyPI"]["packages"], 0)
         self.assertEqual(report["query"]["batches"], 2)
-        self.assertEqual(report["query"]["queried_at"], "2026-11-08T00:00:00Z")
+        self.assertTrue(report["query"]["queried_at"].endswith("Z"))
         scan.validate_report(report, self.cargo, self.npm, self.pyproject)
 
     def test_stale_report_fails_closed(self):
@@ -180,6 +182,48 @@ dependencies = ["fastapi>=0.110,<1"]
         report["summary"]["queried_packages"] += 1
         with self.assertRaisesRegex(ValueError, "summary is inconsistent"):
             scan.validate_report(report, self.cargo, self.npm, self.pyproject)
+
+    def test_stale_or_future_report_timestamp_fails_closed(self):
+        report = self.build(FakeClient())
+        old = datetime.now(timezone.utc) - timedelta(days=scan.MAX_REPORT_AGE_DAYS + 1)
+        report["query"]["queried_at"] = old.isoformat().replace("+00:00", "Z")
+        with self.assertRaisesRegex(ValueError, "stale"):
+            scan.validate_report(report, self.cargo, self.npm, self.pyproject)
+        future = datetime.now(timezone.utc) + timedelta(days=30)
+        report["query"]["queried_at"] = future.isoformat().replace("+00:00", "Z")
+        with self.assertRaisesRegex(ValueError, "future"):
+            scan.validate_report(report, self.cargo, self.npm, self.pyproject)
+
+    def test_maintenance_downgrade_must_match_reviewed_config(self):
+        records = {"RUSTSEC-maint": advisory("RUSTSEC-maint")}
+        client = FakeClient([(self.package, "RUSTSEC-maint")], records)
+        report = self.build(client, {"RUSTSEC-maint": {"reason": "maintenance only"}})
+        # Self-attested evidence without the reviewed config is rejected.
+        with self.assertRaisesRegex(ValueError, "reviewed"):
+            scan.validate_report(report, self.cargo, self.npm, self.pyproject)
+        scan.validate_report(
+            report, self.cargo, self.npm, self.pyproject,
+            maintenance_only={"RUSTSEC-maint": {"reason": "maintenance only"}},
+        )
+
+    def test_duplicate_finding_fails_closed(self):
+        records = {"GHSA-one": advisory("GHSA-one")}
+        report = self.build(FakeClient([(self.package, "GHSA-one")], records))
+        report["findings"].append(dict(report["findings"][0]))
+        report["summary"]["advisory_groups"] = 2
+        report["summary"]["vulnerability_groups"] = 2
+        report["summary"]["raw_advisory_matches"] = 2
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            scan.validate_report(report, self.cargo, self.npm, self.pyproject)
+
+    def test_npm_package_repointed_off_registry_fails_closed(self):
+        document = json.loads(self.npm.read_text())
+        document["packages"]["node_modules/example"]["resolved"] = (
+            "https://example.invalid/example-4.5.6.tgz"
+        )
+        self.npm.write_text(json.dumps(document))
+        with self.assertRaisesRegex(ValueError, "registry.npmjs.org"):
+            self.build(FakeClient())
 
     def test_validation_rejects_invalid_timestamp(self):
         report = self.build(FakeClient())
@@ -224,7 +268,7 @@ class PythonLockScanTests(AdvisoryScanTests):
             maintenance or {},
             "212cad687b69ed421c0778699e451955576739c9",
             client,
-            queried_at="2026-11-08T00:00:00Z",
+            queried_at=datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
             batch_size=2,
             python_lock=self.python_lock,
         )

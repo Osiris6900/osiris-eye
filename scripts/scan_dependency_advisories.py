@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -34,7 +34,16 @@ MAINTENANCE_SCHEMA = "osiris.osv-maintenance-only.v1"
 API_BASE = "https://api.osv.dev/v1"
 USER_AGENT = "osiris-eye-dependency-advisory-scan (https://github.com/Osiris6900/osiris-eye)"
 COMMIT_RE = re.compile(r"[0-9a-f]{40}\Z")
-ADDITIONAL_CARGO_LOCKS = ("crates/native-feed/Cargo.lock", "crates/risk-kernel/Cargo.lock")
+ADDITIONAL_CARGO_LOCKS = (
+    "crates/native-feed/Cargo.lock",
+    "crates/risk-kernel/Cargo.lock",
+    # The fuzz workspace resolves its own graph; leaving it out left
+    # dozens of locked crates unscanned by OSV.
+    "services/p2p-node/fuzz/Cargo.lock",
+)
+# A retained report older than this is stale evidence: new advisories
+# against unchanged locks must not pass CI indefinitely.
+MAX_REPORT_AGE_DAYS = 90
 
 
 def cargo_lock_inputs(root: Path) -> dict[str, Path]:
@@ -94,8 +103,25 @@ def locked_packages(
     return [unique[key] for key in sorted(unique)]
 
 
+def _strict_json(text: str, path: Path):
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"{path}: duplicate JSON key: {key}")
+            result[key] = value
+        return result
+
+    def invalid_constant(value):
+        raise ValueError(f"{path}: non-finite JSON constant: {value}")
+
+    return json.loads(
+        text, object_pairs_hook=unique_object, parse_constant=invalid_constant
+    )
+
+
 def load_maintenance_only(path: Path) -> dict[str, dict[str, str]]:
-    document = json.loads(path.read_text())
+    document = _strict_json(path.read_text(), path)
     if not isinstance(document, dict) or document.get("schema") != MAINTENANCE_SCHEMA:
         raise ValueError(f"{path}: unsupported maintenance-only advisory configuration")
     advisories = document.get("advisories")
@@ -254,7 +280,24 @@ def group_matches(
         for root, group_matched_ids in matched_components.items():
             all_ids = sorted(components[root])
             maintenance_ids = sorted(set(all_ids).intersection(maintenance_only))
-            classification = "maintenance-only" if maintenance_ids else "vulnerability"
+            # Downgrading a whole alias component because *one* id is
+            # maintenance-listed would hide a real vulnerability grouped
+            # with it. Every matched id must itself (or via its aliases)
+            # be maintenance-listed.
+            def _maintenance_covered(advisory_id: str) -> bool:
+                if advisory_id in maintenance_only:
+                    return True
+                return bool(
+                    set(records[advisory_id].get("aliases", []))
+                    .intersection(maintenance_only)
+                )
+
+            classification = (
+                "maintenance-only"
+                if maintenance_ids
+                and all(_maintenance_covered(i) for i in group_matched_ids)
+                else "vulnerability"
+            )
             finding = {
                 "ecosystem": key[0],
                 "name": key[1],
@@ -366,6 +409,8 @@ def validate_report(
     pyproject: Path,
     python_lock: Path | None = None,
     additional_cargo_locks: dict[str, Path] | None = None,
+    maintenance_only: dict[str, dict[str, str]] | None = None,
+    now: datetime | None = None,
 ) -> None:
     if not isinstance(report, dict) or report.get("schema") != SCHEMA:
         raise ValueError("checked-in advisory report has an unsupported schema")
@@ -417,6 +462,14 @@ def validate_report(
         raise ValueError("advisory report query timestamp is invalid") from error
     if parsed_timestamp.tzinfo is None or parsed_timestamp.utcoffset() is None:
         raise ValueError("advisory report query timestamp must include a timezone")
+    current = now or datetime.now(timezone.utc)
+    if parsed_timestamp > current + timedelta(days=1):
+        raise ValueError("advisory report query timestamp is in the future")
+    if current - parsed_timestamp > timedelta(days=MAX_REPORT_AGE_DAYS):
+        raise ValueError(
+            f"advisory report is stale: queried {timestamp}, more than "
+            f"{MAX_REPORT_AGE_DAYS} days ago; regenerate it against OSV"
+        )
     batch_size = query.get("batch_size")
     if type(batch_size) is not int or not 1 <= batch_size <= 1000:
         raise ValueError("advisory report batch size is invalid")
@@ -427,6 +480,8 @@ def validate_report(
     if not isinstance(findings, list):
         raise ValueError("advisory report findings must be a list")
     affected_packages = set()
+    seen_findings = set()
+    seen_matched = set()
     raw_matches = 0
     classifications = defaultdict(int)
     for finding in findings:
@@ -450,6 +505,16 @@ def validate_report(
                 or not all(isinstance(value, str) and value for value in matched_ids) \
                 or matched_ids != sorted(set(matched_ids)) or not set(matched_ids).issubset(ids):
             raise ValueError("advisory report matched IDs are inconsistent")
+        finding_key = (key, tuple(matched_ids))
+        if finding_key in seen_findings:
+            raise ValueError("advisory report contains a duplicate finding")
+        seen_findings.add(finding_key)
+        for matched_id in matched_ids:
+            if (key, matched_id) in seen_matched:
+                raise ValueError(
+                    "advisory report matches one advisory in two findings"
+                )
+            seen_matched.add((key, matched_id))
         raw_matches += len(matched_ids)
         records = finding.get("records")
         if not isinstance(records, list) \
@@ -463,6 +528,17 @@ def validate_report(
                                and isinstance(item.get("reason"), str) and item["reason"].strip()
                                for item in evidence):
                 raise ValueError("maintenance-only findings require explicit evidence")
+            # The report must not attest its own downgrade: every evidence
+            # entry must match the reviewed maintenance-only configuration
+            # exactly. Without a configuration, no downgrade is accepted.
+            configured = maintenance_only or {}
+            for item in evidence:
+                entry = configured.get(item["id"])
+                if entry is None or entry.get("reason") != item["reason"]:
+                    raise ValueError(
+                        "maintenance-only evidence is not in the reviewed "
+                        f"configuration: {item['id']}"
+                    )
         elif evidence is not None:
             raise ValueError("vulnerability findings cannot have maintenance-only evidence")
 
@@ -553,7 +629,7 @@ def main() -> None:
                             root / "services/quant-api/pyproject.toml", args.python_lock, extra_locks)
         source_commit = args.source_commit
         if args.check:
-            report = json.loads(args.check.read_text())
+            report = _strict_json(args.check.read_text(), args.check)
             source_commit = report.get("source", {}).get("commit")
         if not isinstance(source_commit, str) or not COMMIT_RE.fullmatch(source_commit):
             raise ValueError("source commit must be a full lowercase 40-character Git SHA")
@@ -571,7 +647,8 @@ def main() -> None:
                 additional_cargo_locks=extra_locks,
             )
         validate_report(report, root / "services/p2p-node/Cargo.lock", root / "apps/web/package-lock.json",
-                        root / "services/quant-api/pyproject.toml", args.python_lock, extra_locks)
+                        root / "services/quant-api/pyproject.toml", args.python_lock, extra_locks,
+                        maintenance_only=load_maintenance_only(args.maintenance_only))
         if report["source"]["inputs"] != committed_inputs:
             raise ValueError("source commit does not match scanned dependency inputs")
         if not args.check:

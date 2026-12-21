@@ -14,6 +14,20 @@ class PinAuditTests(unittest.TestCase):
         self.assertEqual(classify("docker://alpine:latest"), "mutable")
         self.assertEqual(classify("actions/checkout"), "invalid")
 
+    def test_empty_directory_is_not_a_pass(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaises(ValueError):
+                audit(Path(temp))
+
+    def test_flow_style_references_on_one_line_all_counted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "ci.yml"
+            path.write_text(
+                "jobs: {a: {steps: [{uses: evil/one@v1}, {uses: evil/two@v2}]}}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(audit(Path(temp))["counts"]["mutable"], 2)
+
     def test_scans_job_and_step_uses(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "ci.yml"

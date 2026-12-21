@@ -164,6 +164,31 @@ def test_analyst_allowed_every_gated_route(client):
         assert TOKENS["analyst"] not in response.text, path
 
 
+def test_gated_experiment_get_accepts_canonical_and_legacy_ids(client):
+    recorded = client.post(
+        "/research-lab/experiments/record",
+        json={"config": {"run": f"legacy-{_SUFFIX}"},
+              "metrics": {"sharpe": 1.0}})
+    assert recorded.status_code == 200, recorded.text
+    body = recorded.json()
+    assert len(body["experiment_id"]) == 64
+    for supplied in (body["experiment_id"], body["legacy_experiment_id"]):
+        response = client.post("/research-lab/gated/experiments/get",
+                               json={"experiment_id": supplied},
+                               headers=ANALYST)
+        assert response.status_code == 200, response.text
+        # Legacy lookups report the canonical full-hash ID, never the
+        # truncated prefix as if it were the experiment's identity.
+        assert response.json()["experiment_id"] == body["experiment_id"]
+        assert response.json()["live_trading_authorized"] is False
+    for supplied in ("0" * 15, "0" * 17, "0" * 63, "0" * 65,
+                     "A" * 64, "g" * 16, 123):
+        response = client.post("/research-lab/gated/experiments/get",
+                               json={"experiment_id": supplied},
+                               headers=ANALYST)
+        assert response.status_code == 422, (supplied, response.text)
+
+
 @pytest.mark.parametrize("path,payload", _gated_cases(),
                          ids=[p for p, _ in _gated_cases()])
 def test_viewer_denied_every_gated_route(client, path, payload):

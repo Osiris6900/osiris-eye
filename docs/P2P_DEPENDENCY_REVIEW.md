@@ -112,11 +112,12 @@ inconsistent. The checks derive expected counts from the current lock inputs;
 they do not require a fixed number of advisories after remediation.
 
 The retained report is `docs/P2P_DEPENDENCY_ADVISORIES.json`, queried at
-`2026-12-21T14:02:30Z` with source commit
-`0f12958c62f0b7fbbc08becad5d383cb21804222`. That commit contains every hashed
-input: all three Cargo locks, the npm lock, `services/quant-api/pyproject.toml`,
-and `services/quant-api/requirements-lock.txt`. The query covered 609 packages
-(446 crates.io, 139 npm, 24 PyPI) and returned 0 vulnerability groups and
+`2026-12-21T17:23:45Z` with source commit
+`33f07a287a93b0847c9b95e8627676d784fc6319`. That commit contains every hashed
+input: all four Cargo locks (including `services/p2p-node/fuzz/Cargo.lock`),
+the npm lock, `services/quant-api/pyproject.toml`,
+and `services/quant-api/requirements-lock.txt`. The query covered 661 packages
+(498 crates.io, 139 npm, 24 PyPI) and returned 0 vulnerability groups and
 0 maintenance-only groups; `--fail-on-vulnerability` exited 0. Python
 deployment coverage is `scanned`, not `unresolved`. `libsqlite3-sys` 0.39.1,
 `rusqlite` 0.41.1, `pastey` 0.2.3, and `vite` 8.3.7 were in that query and
