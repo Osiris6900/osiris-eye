@@ -138,6 +138,33 @@ def validate(manifest: dict, facts: dict) -> list[str]:
     return errors
 
 
+def validate_evidence_paths(manifest: dict, root: Path) -> list[str]:
+    """Local evidence entries must point at files that still exist.
+
+    Entries are either URLs, retained-artifact names (which contain spaces,
+    e.g. ``capacity-report-<run>-1 (downloaded ZIP SHA-256: ...)``), or
+    repository-relative paths. Only the last kind can be checked offline;
+    a renamed or deleted evidence file must fail the inventory check
+    instead of leaving a dangling pointer in the ledger (#348).
+    """
+    errors = []
+    for item in manifest.get("items", []):
+        evidence = item.get("evidence")
+        if not isinstance(evidence, list):
+            continue
+        for entry in evidence:
+            if not isinstance(entry, str) or entry.startswith(("http://", "https://")):
+                continue
+            if "/" not in entry or any(char.isspace() for char in entry):
+                continue  # retained-artifact name, not a repository path
+            relative = Path(entry)
+            if relative.is_absolute() or ".." in relative.parts:
+                errors.append(f"{item.get('id')}: evidence path must stay in the repository: {entry}")
+            elif not (root / relative).is_file():
+                errors.append(f"{item.get('id')}: evidence path does not exist: {entry}")
+    return errors
+
+
 def validate_document(manifest: dict, document: str) -> list[str]:
     errors = []
     for item in manifest["items"]:
@@ -187,6 +214,7 @@ def main(argv: list[str] | None = None) -> int:
         args.manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         print(f"Refreshed inventory facts in {args.manifest}; review and commit this change before CI.")
     errors = validate(manifest, facts)
+    errors.extend(validate_evidence_paths(manifest, ROOT))
     errors.extend(validate_document(manifest, DOC_PATH.read_text(encoding="utf-8")))
     if not commit_exists(manifest.get("baseline_commit", "")):
         errors.append("baseline_commit is not in this repository")

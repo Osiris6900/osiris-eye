@@ -1,4 +1,5 @@
 """#377 Data quality engine — completeness + freshness + outliers."""
+from typing import Dict
 from datetime import datetime, timezone
 from typing import Dict
 def score(records, as_of: str, max_age_seconds: float = 300.0, z: float = 4.0) -> Dict:

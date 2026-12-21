@@ -1,4 +1,5 @@
 """#389 square-root impact TCA (complements analyze_execution_quality)."""
+from typing import Dict
 import math
 from typing import Dict
 def square_root_impact(qty: float, adv: float, sigma: float, k: float = 0.5) -> float:
