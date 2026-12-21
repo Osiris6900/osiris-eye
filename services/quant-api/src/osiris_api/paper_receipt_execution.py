@@ -233,11 +233,50 @@ def execute_receipted_observation(
             raise ValueError("receipt_paper_origin_unbound")
         stored_trace = prior.get("intent_trace")
         if stored_trace is not None:
+            if (
+                not isinstance(stored_trace, dict)
+                or stored_trace.get("paper_order_trace_id") != trace_id
+                or stored_trace.get("fingerprint") != fingerprint
+                or stored_trace.get("event_id") != event.get("event_id")
+            ):
+                raise ValueError("receipt_intent_trace_missing")
             durable = read_receipt_intent_trace(
                 stored_trace["event_id"], stored_trace["paper_order_trace_id"]
             )
             if durable != stored_trace:
                 raise ValueError("receipt_intent_trace_missing")
+        else:
+            # A decision saved before intent traces existed must not replay
+            # untraced forever. Rebuild the trace from the *original*
+            # decision (its workflow status and order state), never from
+            # current risk, and commit it durably; anything missing fails
+            # closed instead of returning an unlinked replay.
+            prior_workflow = prior.get("workflow")
+            prior_order = prior.get("order")
+            if not isinstance(prior_workflow, dict) or not isinstance(prior_order, dict):
+                raise ValueError("receipt_intent_trace_missing")
+            intent = prior_workflow.get("paper_order_intent")
+            if not isinstance(intent, dict) or not isinstance(intent.get("status"), str):
+                raise ValueError("receipt_intent_trace_missing")
+            if actual is None and prior_order.get("state") not in (None, "not_submitted"):
+                # The saved decision claims a submitted/filled order that the
+                # canonical ledger no longer holds: account deltas cannot be
+                # reconciled, so do not present the replay as traced.
+                raise ValueError("receipt_intent_trace_missing")
+            stored_trace = commit_receipt_intent_trace(
+                event=event,
+                trace_id=trace_id,
+                strategy_id=strategy_id,
+                observation_key=observation_key,
+                side=side,
+                quantity=execution._canonical(qty),
+                price=execution._canonical(price),
+                fee=execution._canonical(cost),
+                intent_status=intent["status"],
+                order_state=durable_order_state(actual if actual is not None else prior_order),
+                fingerprint=fingerprint,
+            )
+            prior = {**prior, "intent_trace": stored_trace}
         return {
             **_account_result({**prior, "replayed": True}),
             "current_risk": workflow["risk"],

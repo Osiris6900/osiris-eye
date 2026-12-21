@@ -524,3 +524,94 @@ def test_second_writer_cannot_commit_another_intent_trace(flow):
         run(flow, strategy_id="other-host-strategy")
     assert execution.snapshot()["fill_count"] == 1
     assert len(list_receipt_intent_traces()) == 1
+
+
+def test_intent_trace_rejects_ambiguous_amounts_and_status_state_conflicts(flow):
+    _scheduler, _consumer, _store, event, _args = flow
+    from osiris_api.receipt_intent_trace import commit_receipt_intent_trace
+
+    base = {
+        "event": {**event, "rust_pid": 123, "rust_uid": 1000},
+        "trace_id": "receipt-paper-fixture",
+        "strategy_id": "fixture-v1",
+        "observation_key": "synthetic:TEST:" + "c" * 64,
+        "side": "BUY",
+        "quantity": "1",
+        "price": "100",
+        "fee": "1",
+        "intent_status": "PAPER_INTENT_APPROVED",
+        "order_state": "filled",
+        "fingerprint": "d" * 64,
+    }
+    for changes in (
+        {"quantity": "1.2.3"},
+        {"price": "100..5"},
+        {"intent_status": "BLOCKED_BY_RISK"},
+        {"intent_status": "PAPER_HOLD"},
+        {"event": {**base["event"], "sender_peer_id": "recipient"}},
+    ):
+        with pytest.raises(ValueError):
+            commit_receipt_intent_trace(**{**base, **changes})
+    assert list_receipt_intent_traces() == []
+
+
+def test_tampered_trace_with_recomputed_digests_still_fails_closed(flow):
+    ready(flow)
+    first = run(flow)
+    trace = first["intent_trace"]
+    # Attacker with DB write access recomputes the unkeyed intent digest for
+    # a risk-blocked status on a filled order; field validation must reject.
+    forged = paper_intent_id(
+        event_id=trace["event_id"],
+        ledger_correlation_id=trace["ledger_correlation_id"],
+        paper_order_trace_id=trace["paper_order_trace_id"],
+        strategy_id=trace["strategy_id"],
+        observation_key=trace["observation_key"],
+        side=trace["side"],
+        quantity="1.2.3",
+        price=trace["price"],
+        fee=trace["fee"],
+        intent_status="BLOCKED_BY_RISK",
+        order_state="filled",
+    )
+    path = os.environ["OSIRIS_PAPER_EXECUTION_DB"]
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "UPDATE receipt_paper_intent_traces SET quantity=?, intent_status=?, "
+            "paper_intent_id=? WHERE event_id=?",
+            ("1.2.3", "BLOCKED_BY_RISK", forged, trace["event_id"]),
+        )
+    with pytest.raises(ValueError, match="receipt_intent_trace_corrupt"):
+        list_receipt_intent_traces(trace["event_id"])
+    with pytest.raises(ValueError, match="receipt_intent_trace_corrupt"):
+        run(flow)
+    assert execution.snapshot()["fill_count"] == 1
+
+
+def test_legacy_untraced_decision_is_traced_from_original_outcome_on_replay(flow):
+    ready(flow)
+    first = run(flow)
+    trace = first["intent_trace"]
+    path = os.environ["OSIRIS_PAPER_EXECUTION_DB"]
+    with sqlite3.connect(path) as conn:
+        conn.execute("DELETE FROM receipt_paper_intent_traces")
+        row = conn.execute(
+            "SELECT result FROM paper_pipeline_decisions WHERE run_id=?",
+            (first["trace_id"],),
+        ).fetchone()
+        saved = json.loads(row[0])
+        del saved["intent_trace"]
+        conn.execute(
+            "UPDATE paper_pipeline_decisions SET result=? WHERE run_id=?",
+            (json.dumps(saved), first["trace_id"]),
+        )
+    assert list_receipt_intent_traces() == []
+    # Current risk is now blocked; the rebuilt trace must still record the
+    # original approved/filled outcome, not re-authorize or relabel it.
+    execution.set_kill_switch(True)
+    replay = run(flow)
+    assert replay["replayed"] is True
+    assert replay["intent_trace"] == trace
+    assert replay["new_execution_authorized"] is False
+    assert list_receipt_intent_traces(trace["event_id"]) == [trace]
+    assert execution.snapshot()["fill_count"] == 1

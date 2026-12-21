@@ -72,7 +72,9 @@ class ReceiptArtifactTests(unittest.TestCase):
                                    "live_execution": False, "broker_order_submitted": False},
                 "receipt": {"event_id": str(index + 1) * 64, "envelope_sha256": "a" * 64,
                             "message_id": "message-" + str(index), "recipient_peer_id": "recipient",
-                            "sender_peer_id": "sender", "rust_pid": 123, "rust_uid": 1000, "accepted_at": 10}})
+                            "sender_peer_id": "sender", "rust_pid": 123, "rust_uid": 1000, "accepted_at": 10},
+                "intent_trace": self.intent_trace(index, identifier, side, price)})
+
         final_account = {"mode": "paper_only", "live_execution": False, "broker_order_submitted": False,
                          "initialized": True, "kill_switch_active": True, "initial_cash": "1000",
                          "cash": "1018", "realized_pnl": "18", "unrealized_pnl": "0", "fill_count": 2,
@@ -86,6 +88,33 @@ class ReceiptArtifactTests(unittest.TestCase):
                 "started_at": "2026-11-13T00:00:00+00:00", "completed_at": "2026-11-13T00:00:10+00:00",
                 "traces": traces, "final_account": final_account}
 
+
+    @staticmethod
+    def intent_trace(index, identifier, side, price):
+        def hashed(material):
+            return verifier.digest(json.dumps(material, sort_keys=True, separators=(",", ":")).encode())
+
+        correlation = hashed({"schema": "osiris.receipt-ledger-correlation.v1",
+                              "message_id": "message-" + str(index), "recipient_peer_id": "recipient",
+                              "envelope_sha256": "a" * 64})
+        return {"schema": "osiris.receipt-intent-trace.v1", "event_id": str(index + 1) * 64,
+                "paper_order_trace_id": identifier, "ledger_correlation_id": correlation,
+                "paper_intent_id": hashed({"schema": "osiris.receipt-paper-intent.v1",
+                                           "event_id": str(index + 1) * 64,
+                                           "ledger_correlation_id": correlation,
+                                           "paper_order_trace_id": identifier,
+                                           "strategy_id": "fixture-v1",
+                                           "observation_key": "synthetic:TEST:" + "c" * 64,
+                                           "side": side, "quantity": "2", "price": price, "fee": "1",
+                                           "intent_status": "PAPER_INTENT_APPROVED",
+                                           "order_state": "filled"}),
+                "message_id": "message-" + str(index), "recipient_peer_id": "recipient",
+                "envelope_sha256": "a" * 64, "sender_peer_id": "sender", "rust_pid": 123,
+                "rust_uid": 1000, "accepted_at": 10, "strategy_id": "fixture-v1",
+                "observation_key": "synthetic:TEST:" + "c" * 64, "side": side, "quantity": "2",
+                "price": price, "fee": "1", "intent_status": "PAPER_INTENT_APPROVED",
+                "order_state": "filled", "fingerprint": str(index + 1) * 64,
+                "live_execution": False, "broker_order_submitted": False}
     def files(self, report=None):
         raw = (json.dumps(self.fixture() if report is None else report, sort_keys=True) + "\n").encode()
         return {"receipt-paper.json": raw, "receipt-paper.json.sha256":
@@ -263,6 +292,32 @@ class ReceiptArtifactTests(unittest.TestCase):
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(report.read_bytes(), saved)
+
+    def test_missing_or_forged_intent_trace_chain_fails(self):
+        mutations = (
+            lambda trace: trace.pop("intent_trace"),
+            lambda trace: trace["intent_trace"].update(live_execution=True),
+            lambda trace: trace["intent_trace"].update(broker_order_submitted=0),
+            lambda trace: trace["intent_trace"].update(paper_intent_id="0" * 64),
+            lambda trace: trace["intent_trace"].update(ledger_correlation_id="0" * 64),
+            lambda trace: trace["intent_trace"].update(fingerprint="0" * 64),
+            lambda trace: trace["intent_trace"].update(event_id="9" * 64),
+            lambda trace: trace["intent_trace"].update(quantity="3"),
+            lambda trace: trace["intent_trace"].update(intent_status="BLOCKED_BY_RISK"),
+            lambda trace: trace["intent_trace"].update(order_state="not_submitted"),
+            lambda trace: trace["receipt"].update(sender_peer_id="recipient"),
+        )
+        for mutate in mutations:
+            report = self.fixture()
+            mutate(report["traces"][0])
+            with self.assertRaises(ValueError):
+                self.verify(report)
+        # One receipt message cannot underpin both traces.
+        report = self.fixture()
+        report["traces"][1]["receipt"]["message_id"] = report["traces"][0]["receipt"]["message_id"]
+        report["traces"][1]["intent_trace"]["message_id"] = report["traces"][0]["receipt"]["message_id"]
+        with self.assertRaises(ValueError):
+            self.verify(report)
 
 
 if __name__ == "__main__":
