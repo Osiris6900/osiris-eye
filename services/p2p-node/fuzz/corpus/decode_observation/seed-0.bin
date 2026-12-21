@@ -1,0 +1,1 @@
+{"schema": "osiris.observation.v1", "instrument": "BTC-USD", "observed_at": "2026-11-03T00:00:00Z", "provider": "coinbase-public", "payload_sha256": "6f06dd0e26608013eff30bb1e951cda7de3fdd9e78e907470e0dd5c0ed25e273", "payload": "test-payload"}
