@@ -1,12 +1,14 @@
-use std::{collections::HashSet, env, error::Error, fs, io::Write, path::PathBuf, time::Duration};
+use std::{collections::HashSet, env, error::Error, io::Write, path::PathBuf, time::Duration};
 
 use futures::StreamExt;
 use libp2p::{
+    connection_limits,
     core::{transport::OrTransport, upgrade, Transport},
     gossipsub, identity, noise, relay,
     swarm::{Config, NetworkBehaviour, Swarm, SwarmEvent},
     tcp, yamux, Multiaddr, PeerId,
 };
+use osiris_p2p_node::identity_file::{read_private_file, write_new_private_file};
 
 const TOPIC: &str = "osiris/observations/1";
 
@@ -17,17 +19,12 @@ fn load_or_create_identity(role: &str) -> Result<identity::Keypair, Box<dyn Erro
         .unwrap_or_else(|| PathBuf::from(default_name));
 
     if path.exists() {
-        let encoded = fs::read(&path)?;
+        let encoded = read_private_file(&path)?;
         return Ok(identity::Keypair::from_protobuf_encoding(&encoded)?);
     }
 
     let key = identity::Keypair::generate_ed25519();
-    fs::write(&path, key.to_protobuf_encoding()?)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    }
+    write_new_private_file(&path, &key.to_protobuf_encoding()?)?;
     eprintln!("Created relay-client identity at {} (keep this file private)", path.display());
     Ok(key)
 }
@@ -38,16 +35,32 @@ fn parse_trusted_peers() -> Result<Option<HashSet<PeerId>>, Box<dyn Error>> {
     let Some(raw) = env::var_os("OSIRIS_RELAY_TRUSTED_PEERS") else {
         return Ok(None);
     };
+    // Invalid UTF-8 or malformed separators must fail closed, never
+    // become a silently different allowlist.
+    let raw = raw
+        .into_string()
+        .map_err(|_| "OSIRIS_RELAY_TRUSTED_PEERS must contain valid UTF-8 peer IDs")?;
+    parse_trusted_peer_list(&raw).map(Some)
+}
 
-    let raw = raw.to_string_lossy();
+fn parse_trusted_peer_list(raw: &str) -> Result<HashSet<PeerId>, Box<dyn Error>> {
+    if raw.len() > 16_384 {
+        return Err("OSIRIS_RELAY_TRUSTED_PEERS exceeds maximum size".into());
+    }
     let mut peers = HashSet::new();
-    for entry in raw.split(',').map(str::trim).filter(|entry| !entry.is_empty()) {
+    for entry in raw.split(',').map(str::trim) {
+        if entry.is_empty() || entry.len() > 128 {
+            return Err("OSIRIS_RELAY_TRUSTED_PEERS contains a malformed peer ID".into());
+        }
         peers.insert(entry.parse::<PeerId>()?);
+        if peers.len() > 128 {
+            return Err("OSIRIS_RELAY_TRUSTED_PEERS exceeds maximum peer count".into());
+        }
     }
     if peers.is_empty() {
         return Err("OSIRIS_RELAY_TRUSTED_PEERS was set but contained no peer IDs".into());
     }
-    Ok(Some(peers))
+    Ok(peers)
 }
 
 fn is_trusted_peer(peer: &PeerId, trusted_peers: &Option<HashSet<PeerId>>) -> bool {
@@ -72,6 +85,15 @@ mod tests {
     }
 
     #[test]
+    fn trusted_peer_list_fails_closed_on_malformed_entries() {
+        let peer = PeerId::random();
+        assert!(super::parse_trusted_peer_list(&peer.to_string()).is_ok());
+        for raw in ["", " ", ",", &format!("{peer},"), &format!(",{peer}"), "not-a-peer"] {
+            assert!(super::parse_trusted_peer_list(raw).is_err(), "accepted {raw:?}");
+        }
+    }
+
+    #[test]
     fn allowlist_accepts_listed_peer() {
         let allowed = PeerId::random();
         let trusted = Some(HashSet::from([allowed]));
@@ -90,6 +112,7 @@ macro_rules! emit {
 struct Behaviour {
     relay: relay::client::Behaviour,
     gossipsub: gossipsub::Behaviour,
+    connection_limits: connection_limits::Behaviour,
 }
 
 #[tokio::main]
@@ -120,7 +143,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let topic = gossipsub::IdentTopic::new(TOPIC);
     gossipsub.subscribe(&topic)?;
 
-    let behaviour = Behaviour { relay: relay_behaviour, gossipsub };
+    let behaviour = Behaviour {
+        relay: relay_behaviour,
+        gossipsub,
+        connection_limits: connection_limits::Behaviour::new(
+            connection_limits::ConnectionLimits::default()
+                .with_max_pending_incoming(Some(16))
+                .with_max_pending_outgoing(Some(16))
+                .with_max_established_per_peer(Some(4))
+                .with_max_established(Some(64)),
+        ),
+    };
     let mut swarm = Swarm::new(
         transport,
         behaviour,
@@ -222,13 +255,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 }
             }
             SwarmEvent::Behaviour(BehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message, .. })) => {
-                if !is_trusted_peer(&propagation_source, &trusted_peers) {
+                let authenticated_source = message.source.unwrap_or(propagation_source);
+                if !is_trusted_peer(&propagation_source, &trusted_peers)
+                    || !is_trusted_peer(&authenticated_source, &trusted_peers)
+                {
                     emit!("message_rejected peer={propagation_source} reason=not_in_trusted_peer_allowlist");
                     continue;
                 }
-                let payload = String::from_utf8_lossy(&message.data);
-                if payload.contains("three-process-relay-ok") {
-                    emit!("relay_observation_received peer={propagation_source} payload={payload}");
+                // Peer-controlled bytes are never printed raw (log
+                // forging); the marker check runs on the bytes.
+                const MARKER: &[u8] = b"three-process-relay-ok";
+                if message.data.windows(MARKER.len()).any(|window| window == MARKER) {
+                    emit!("relay_observation_received peer={propagation_source} bytes={}", message.data.len());
                     return Ok(());
                 }
             }

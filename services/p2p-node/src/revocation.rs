@@ -1,4 +1,4 @@
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use libp2p::PeerId;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -65,9 +65,15 @@ impl SignedRevocationRecord {
             return Err("revocation authority key mismatch".into());
         }
         let key = VerifyingKey::from_bytes(&configured)?;
+        // A weak (small-order) authority key admits forged signatures for
+        // arbitrary records under non-strict verification; it must never
+        // be a trust root. verify_strict also rejects small-order R.
+        if key.is_weak() {
+            return Err("revocation authority key is weak".into());
+        }
         let signature_bytes = decode_hex::<64>(&self.signature)?;
         let signature = Signature::from_bytes(&signature_bytes);
-        key.verify(&self.payload()?, &signature)
+        key.verify_strict(&self.payload()?, &signature)
             .map_err(|_| "invalid revocation signature")?;
         Ok(self.peer_id.parse::<PeerId>()?)
     }
@@ -122,6 +128,24 @@ pub fn apply_synced_revocation(
     }
 }
 
+
+/// Result of applying one snapshot/page. Invalid records never change
+/// state; they are counted so the caller can penalize the sender once
+/// per message instead of logging (and persisting) per record.
+#[derive(Debug, Default)]
+pub struct RevocationBatchOutcome {
+    pub applied: Vec<(PeerId, SignedRevocationRecord)>,
+    pub stale: usize,
+    pub invalid: usize,
+}
+
+pub fn apply_synced_revocations(
+    registry: &mut RevocationRegistry,
+    records: Vec<SignedRevocationRecord>,
+    persist: bool,
+) -> Result<RevocationBatchOutcome, Box<dyn Error>> {
+    registry.apply_batch(records, persist)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
@@ -199,7 +223,10 @@ pub struct RevocationRegistry {
 impl RevocationRegistry {
     pub fn open(path: PathBuf, authority_hex: String) -> Result<Self, Box<dyn Error>> {
         // Validate the configured trust root before reading any records.
-        VerifyingKey::from_bytes(&decode_hex::<32>(&authority_hex)?)?;
+        let authority = VerifyingKey::from_bytes(&decode_hex::<32>(&authority_hex)?)?;
+        if authority.is_weak() {
+            return Err("revocation authority key is weak".into());
+        }
         let mut registry = Self { path, authority_hex, records: HashMap::new() };
         if registry.path.exists() {
             let file = fs::File::open(&registry.path)?;
@@ -243,6 +270,61 @@ impl RevocationRegistry {
             self.records.insert(peer_id, record);
         }
         Ok(true)
+    }
+
+    /// Apply a snapshot/page with at most one durable persist.
+    ///
+    /// Records already superseded by a stored sequence for the same peer
+    /// are counted stale without signature verification: they cannot
+    /// change state either way, and re-verifying a full replayed
+    /// snapshot (up to the 16,384-record cap) would let any admitted
+    /// peer burn ~a second of event-loop CPU per message. Every record
+    /// that could change state is still fully verified, and a persist
+    /// failure commits nothing.
+    pub fn apply_batch(
+        &mut self,
+        records: Vec<SignedRevocationRecord>,
+        persist: bool,
+    ) -> Result<RevocationBatchOutcome, Box<dyn Error>> {
+        let mut outcome = RevocationBatchOutcome::default();
+        let mut candidate = self.records.clone();
+        for record in records {
+            if record.sequence > 0
+                && record.schema == SCHEMA
+                && candidate.get(&record.peer_id)
+                    .is_some_and(|old| record.sequence <= old.sequence)
+            {
+                outcome.stale += 1;
+                continue;
+            }
+            let peer = match record.verify(&self.authority_hex) {
+                Ok(peer) => peer,
+                Err(_) => {
+                    outcome.invalid += 1;
+                    continue;
+                }
+            };
+            let peer_id = peer.to_string();
+            if candidate.get(&peer_id)
+                .is_some_and(|old| record.sequence <= old.sequence)
+            {
+                outcome.stale += 1;
+                continue;
+            }
+            if !candidate.contains_key(&peer_id) && candidate.len() >= MAX_REGISTRY_RECORDS {
+                outcome.invalid += 1;
+                continue;
+            }
+            candidate.insert(peer_id, record.clone());
+            outcome.applied.push((peer, record));
+        }
+        if !outcome.applied.is_empty() {
+            if persist {
+                self.persist_records(&candidate)?;
+            }
+            self.records = candidate;
+        }
+        Ok(outcome)
     }
 
     pub fn records(&self) -> Vec<SignedRevocationRecord> {
@@ -336,6 +418,67 @@ mod tests {
         record
     }
 
+
+    #[test]
+    fn weak_authority_key_is_rejected_and_cannot_forge_revocation() {
+        // Identity point (small order): with non-strict verification the
+        // signature R=[1]B, S=1 satisfies [S]B = R + [k]A for every message
+        // because [k]A is the identity. A weak configured authority must
+        // therefore never be accepted as a trust root.
+        let mut weak = [0u8; 32];
+        weak[0] = 1;
+        let authority = encode_hex(&weak);
+        let mut signature = [0u8; 64];
+        signature[0] = 0x58;
+        for byte in &mut signature[1..32] { *byte = 0x66; }
+        signature[32] = 1;
+        let record = SignedRevocationRecord {
+            schema: SCHEMA.into(),
+            authority_key: authority.clone(),
+            peer_id: PeerId::random().to_string(),
+            sequence: 1,
+            issued_at: 1_700_000_000,
+            reason_code: "forged".into(),
+            signature: encode_hex(&signature),
+        };
+        assert!(record.verify(&authority).is_err(), "weak authority signature verified");
+        let path = std::env::temp_dir().join(format!("osiris-revocations-weak-{}", std::process::id()));
+        assert!(RevocationRegistry::open(path, authority).is_err());
+    }
+
+    #[test]
+    fn batch_apply_persists_once_and_counts_stale_and_invalid() {
+        let key = SigningKey::from_bytes(&[41u8; 32]);
+        let authority = encode_hex(key.verifying_key().as_bytes());
+        let path = std::env::temp_dir().join(format!("osiris-revocations-batch-{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let peers = [PeerId::random(), PeerId::random(), PeerId::random()];
+        let mut forged = signed_record(&key, PeerId::random(), 1);
+        forged.reason_code = "forged".into();
+        let mut registry = RevocationRegistry::open(path.clone(), authority.clone()).unwrap();
+        let outcome = registry.apply_batch(vec![
+            signed_record(&key, peers[0], 2),
+            signed_record(&key, peers[1], 1),
+            signed_record(&key, peers[0], 1),
+            forged,
+        ], true).unwrap();
+        assert_eq!(outcome.applied.len(), 2);
+        assert_eq!(outcome.stale, 1);
+        assert_eq!(outcome.invalid, 1);
+        drop(registry);
+        // Both applied records are durable after the single batch persist.
+        let mut reopened = RevocationRegistry::open(path.clone(), authority).unwrap();
+        assert_eq!(reopened.records().len(), 2);
+        // A replayed snapshot is all stale and changes nothing.
+        let replay = reopened.apply_batch(vec![
+            signed_record(&key, peers[0], 2),
+            signed_record(&key, peers[1], 1),
+        ], true).unwrap();
+        assert!(replay.applied.is_empty());
+        assert_eq!(replay.stale, 2);
+        assert_eq!(replay.invalid, 0);
+        let _ = fs::remove_file(path);
+    }
 
     #[test]
     fn persisted_revocation_survives_restart_and_keeps_sequence_floor() {

@@ -1,11 +1,12 @@
-use std::{env, error::Error, fs, path::PathBuf, time::Duration};
+use std::{collections::HashSet, env, error::Error, path::PathBuf, time::Duration};
 
 use futures::StreamExt;
 use libp2p::{
-    identify, identity, noise, relay,
+    connection_limits, identify, identity, noise, relay,
     swarm::{NetworkBehaviour, SwarmEvent},
     tcp, yamux, Multiaddr, PeerId, SwarmBuilder,
 };
+use osiris_p2p_node::identity_file::{read_private_file, write_new_private_file};
 
 const PROTOCOL_VERSION: &str = "/osiris-eye/relay/1.0.0";
 
@@ -13,6 +14,25 @@ const PROTOCOL_VERSION: &str = "/osiris-eye/relay/1.0.0";
 struct RelayBehaviour {
     relay: relay::Behaviour,
     identify: identify::Behaviour,
+    connection_limits: connection_limits::Behaviour,
+}
+
+/// An identify-observed address is peer-supplied. Only a plain
+/// IP/TCP endpoint may become an advertised external address;
+/// anything else (DNS names, circuit addresses, unspecified or
+/// multicast IPs) would let a peer redirect reservation clients or
+/// point them at internal services.
+fn acceptable_observed_address(address: &Multiaddr) -> bool {
+    use libp2p::multiaddr::Protocol;
+    let protocols: Vec<_> = address.iter().collect();
+    let host_ok = match protocols.first() {
+        Some(Protocol::Ip4(ip)) => !ip.is_unspecified() && !ip.is_multicast(),
+        Some(Protocol::Ip6(ip)) => !ip.is_unspecified() && !ip.is_multicast(),
+        _ => false,
+    };
+    host_ok
+        && protocols.len() == 2
+        && matches!(protocols.get(1), Some(Protocol::Tcp(port)) if *port != 0)
 }
 
 fn load_or_create_identity() -> Result<identity::Keypair, Box<dyn Error>> {
@@ -21,16 +41,11 @@ fn load_or_create_identity() -> Result<identity::Keypair, Box<dyn Error>> {
         .unwrap_or_else(|| PathBuf::from(".osiris-relay-key"));
 
     if path.exists() {
-        return Ok(identity::Keypair::from_protobuf_encoding(&fs::read(path)?)?);
+        return Ok(identity::Keypair::from_protobuf_encoding(&read_private_file(&path)?)?);
     }
 
     let key = identity::Keypair::generate_ed25519();
-    fs::write(&path, key.to_protobuf_encoding()?)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    }
+    write_new_private_file(&path, &key.to_protobuf_encoding()?)?;
     eprintln!("Created relay identity at {} (keep this file private)", path.display());
     Ok(key)
 }
@@ -43,7 +58,7 @@ fn env_usize(name: &str, default: usize) -> Result<usize, Box<dyn Error>> {
     }
 }
 
-/// Translate an exact operator limit to libp2p-relay 0.21's raw configuration.
+/// Translate an exact operator limit to libp2p-relay 0.22 (locked)'s raw configuration.
 /// Upstream denies only when `current > configured` before insertion, so the
 /// raw value must be one lower. Zero operator limits fail closed: setting the
 /// global limit to zero is the explicit way to deny all reservations/circuits.
@@ -69,6 +84,19 @@ mod tests {
         assert_eq!(libp2p_per_peer_limit(2), Ok(1));
         assert_eq!(libp2p_per_peer_limit(64), Ok(63));
         assert_eq!(libp2p_per_peer_limit(usize::MAX), Ok(usize::MAX - 1));
+    }
+
+    #[test]
+    fn observed_addresses_must_be_plain_ip_tcp_endpoints() {
+        use super::acceptable_observed_address;
+        let addr = |raw: &str| raw.parse::<libp2p::Multiaddr>().unwrap();
+        assert!(acceptable_observed_address(&addr("/ip4/203.0.113.7/tcp/4001")));
+        assert!(acceptable_observed_address(&addr("/ip6/2001:db8::1/tcp/4001")));
+        assert!(!acceptable_observed_address(&addr("/dns4/example.com/tcp/4001")));
+        assert!(!acceptable_observed_address(&addr("/ip4/0.0.0.0/tcp/4001")));
+        assert!(!acceptable_observed_address(&addr("/ip4/224.0.0.1/tcp/4001")));
+        assert!(!acceptable_observed_address(&addr("/ip4/203.0.113.7/tcp/0")));
+        assert!(!acceptable_observed_address(&addr("/ip4/203.0.113.7/tcp/4001/p2p-circuit")));
     }
 
     #[test]
@@ -108,6 +136,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 PROTOCOL_VERSION.to_owned(),
                 key.public(),
             )),
+            // Reservation/circuit quotas bound relay work, but without
+            // connection limits a peer flood could exhaust sockets and
+            // Noise handshakes before quotas ever apply.
+            connection_limits: connection_limits::Behaviour::new(
+                connection_limits::ConnectionLimits::default()
+                    .with_max_pending_incoming(Some(32))
+                    .with_max_pending_outgoing(Some(32))
+                    .with_max_established_incoming(Some(256))
+                    .with_max_established_outgoing(Some(64))
+                    .with_max_established_per_peer(Some(8))
+                    .with_max_established(Some(256)),
+            ),
         })?
         .with_swarm_config(|config| {
             config.with_idle_connection_timeout(Duration::from_secs(120))
@@ -129,6 +169,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         env_usize("OSIRIS_RELAY_MAX_CIRCUITS_PER_PEER", 2)?);
     println!("WARNING: public exposure requires firewalling, monitoring, abuse response and a reachable host.");
 
+    // Distinct identify-observed external addresses are capped: every
+    // peer could otherwise add unbounded advertised addresses.
+    let mut observed_external: HashSet<Multiaddr> = HashSet::new();
     loop {
         match swarm.select_next_some().await {
             SwarmEvent::NewListenAddr { address, .. } => {
@@ -151,7 +194,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 identify::Event::Received { peer_id, info, .. }
             )) => {
                 println!("identify_received peer={peer_id} observed_addr={}", info.observed_addr);
-                swarm.add_external_address(info.observed_addr);
+                if acceptable_observed_address(&info.observed_addr)
+                    && (observed_external.contains(&info.observed_addr)
+                        || observed_external.len() < 4)
+                {
+                    observed_external.insert(info.observed_addr.clone());
+                    swarm.add_external_address(info.observed_addr);
+                }
             }
             _ => {}
         }

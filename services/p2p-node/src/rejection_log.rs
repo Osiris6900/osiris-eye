@@ -126,7 +126,10 @@ impl RejectionLogThrottle {
     }
 }
 
-fn log_token(value: &str) -> String {
+/// Sanitize one peer-controlled token for `key=value` log lines:
+/// strips control/whitespace/`=` so a value cannot forge extra fields
+/// or whole log lines.
+pub(crate) fn log_token(value: &str) -> String {
     let token: String = value
         .chars()
         .filter(|ch| !ch.is_control() && !ch.is_whitespace() && *ch != '=')

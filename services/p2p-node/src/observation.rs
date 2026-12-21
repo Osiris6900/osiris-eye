@@ -27,10 +27,17 @@ impl ObservationEnvelope {
         if self.schema != "osiris.observation.v1" {
             return Err("unsupported_schema");
         }
-        if self.instrument.trim().is_empty() || self.instrument.len() > 64 {
+        // Control characters (including newlines) in free-text fields are
+        // log-forging material for every downstream consumer that prints
+        // them; no legitimate instrument or provider name contains them.
+        if self.instrument.trim().is_empty() || self.instrument.len() > 64
+            || self.instrument.chars().any(char::is_control)
+        {
             return Err("invalid_instrument");
         }
-        if self.provider.trim().is_empty() || self.provider.len() > 64 {
+        if self.provider.trim().is_empty() || self.provider.len() > 64
+            || self.provider.chars().any(char::is_control)
+        {
             return Err("invalid_provider");
         }
         if self.observed_at.trim().is_empty() || self.observed_at.len() > 40 {
@@ -98,6 +105,17 @@ mod tests {
             payload_sha256,
             payload: "mid=101.25".into(),
         }
+    }
+
+    #[test]
+    fn control_characters_in_free_text_fields_are_rejected() {
+        let digest = format!("{:x}", Sha256::digest(b"mid=101.25"));
+        let mut forged = envelope(digest.clone());
+        forged.instrument = "BTC-USD\nobservation_received peer=victim".into();
+        assert_eq!(forged.validate(), Err("invalid_instrument"));
+        let mut forged = envelope(digest);
+        forged.provider = "coinbase\u{1b}[2K".into();
+        assert_eq!(forged.validate(), Err("invalid_provider"));
     }
 
     #[test]
