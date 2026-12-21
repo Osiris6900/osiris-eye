@@ -8,12 +8,17 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from . import paper_execution as ledger
 
-_SUBMIT_STATES = frozenset({"accepted", "partially_filled", "filled", "cancelled"})
+# Every stored state except transient "new" was a submitted order;
+# excluding rejected/expired would dilute the cancel ratio.  A state
+# outside this set is corrupt evidence, not an order to silently skip.
+_SUBMIT_STATES = frozenset(
+    {"accepted", "partially_filled", "filled", "cancelled",
+     "rejected", "expired"})
 _MIN_SUBMITS = 3
 _CANCEL_RATIO = Decimal("0.8")
 _BURST_WINDOW = timedelta(seconds=1)
@@ -28,9 +33,20 @@ def review_paper_journal() -> dict[str, Any]:
         "orders_reviewed": 0,
         "fills_reviewed": 0,
         "finding_type": "review_indicators_not_misconduct_determinations",
+        "determination": "review_required",
         "human_review_required": True,
+        # The paper journal records no jurisdiction, so this report can
+        # never be a jurisdiction-aware legal/compliance clearance.
+        "legal_review_required": True,
+        "jurisdiction": None,
+        "jurisdiction_stated": False,
+        # Head of the verified hash-chained audit log this report was
+        # computed from, binding the report to its immutable evidence.
+        "evidence_audit_seq": None,
+        "evidence_audit_head": None,
         "enforcement_action_taken": False,
         "live_execution": False,
+        "live_trading_authorized": False,
         "source": "paper_journal",
     }
     try:
@@ -62,9 +78,26 @@ def review_paper_journal() -> dict[str, Any]:
             fills = conn.execute(
                 "SELECT symbol, side, quantity, price FROM paper_exec_fills"
             ).fetchall()
+            head = conn.execute(
+                "SELECT seq, row_hash FROM paper_exec_audit "
+                "ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+            if head is not None:
+                report["evidence_audit_seq"] = head["seq"]
+                report["evidence_audit_head"] = head["row_hash"]
         finally:
             conn.close()
-    counted = [row for row in orders if row["state"] in _SUBMIT_STATES]
+    if any(row["state"] not in _SUBMIT_STATES for row in orders):
+        report["reason"] = "unknown_order_state"
+        report["orders_reviewed"] = len(orders)
+        report["fills_reviewed"] = len(fills)
+        return report
+    if any(not _valid_fill(row) for row in fills):
+        report["reason"] = "invalid_fill_record"
+        report["orders_reviewed"] = len(orders)
+        report["fills_reviewed"] = len(fills)
+        return report
+    counted = list(orders)
     missing_time = [row for row in counted if ledger._parse_time(row["created_at"]) is None]
     if missing_time:
         report["reason"] = "timestamp_missing"
@@ -74,12 +107,25 @@ def review_paper_journal() -> dict[str, Any]:
     alerts = _cancel_alerts(counted) + _burst_alerts(counted) + _round_trip_alerts(fills)
     report.update({
         "state": "reviewed",
-        "reason": None,
+        # An empty journal is insufficient evidence, never a clear book.
+        "reason": None if counted else "insufficient_evidence",
+        "determination": "review_required" if alerts or not counted
+        else "no_indicators",
         "alerts": alerts,
         "orders_reviewed": len(counted),
         "fills_reviewed": len(fills),
     })
     return report
+
+
+def _valid_fill(row) -> bool:
+    if row["side"] not in ("BUY", "SELL"):
+        return False
+    try:
+        return Decimal(str(row["quantity"])) > 0 \
+            and Decimal(str(row["price"])) > 0
+    except (InvalidOperation, ValueError):
+        return False
 
 
 def _cancel_alerts(orders) -> list[dict[str, Any]]:

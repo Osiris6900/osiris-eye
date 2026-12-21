@@ -189,7 +189,9 @@ def test_compliance_empty_or_invalid_evidence_is_not_clear():
 
 def test_compliance_burst_needs_a_burst():
     calm = [{"type": "submit", "ts": t} for t in (0, 0.5, 5, 10)]
-    assert compliance.review(calm)["determination"] == "clear"
+    # #383: clear requires a stated, known jurisdiction.
+    assert compliance.review(calm, jurisdiction="IN")["determination"] == "clear"
+    assert compliance.review(calm)["determination"] == "review_required"
     burst = [{"type": "submit", "ts": t / 10} for t in range(6)]
     assert "burst" in compliance.review(burst)["flags"]
 

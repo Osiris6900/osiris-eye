@@ -119,30 +119,84 @@ def offline_rl_evaluation(episodes, max_importance_weight=10.0):
             "warning": "Importance sampling relies on logged-policy support and correct propensities; this is not deployment approval."}
 
 
-def trade_surveillance(events, cancel_ratio_threshold=0.8, burst_window_seconds=1.0):
+def trade_surveillance(events, cancel_ratio_threshold=0.8, burst_window_seconds=1.0,
+                       jurisdiction=None):
+    """Review indicators over caller events (#383).
+
+    Fail-closed: malformed events/thresholds raise instead of being
+    coerced, cancels with no matching submits are flagged, and the
+    cancel ratio is computed per (account, symbol) group -- and overall
+    -- rather than per order_id, where one submit + one cancel per order
+    could never reach the pattern threshold.  An unstated or unknown
+    jurisdiction is itself an alert: jurisdiction-aware surveillance
+    cannot clear activity whose governing jurisdiction is unknown.
+    Indicators only; never a misconduct or legal determination.
+    """
     if not isinstance(events, list) or not events:
         raise ValueError("events must be a non-empty list")
+    for value in (cancel_ratio_threshold, burst_window_seconds):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value):
+            raise ValueError("invalid surveillance thresholds")
     if not 0 < cancel_ratio_threshold <= 1 or burst_window_seconds <= 0:
         raise ValueError("invalid surveillance thresholds")
+    known_jurisdictions = {"IN", "US", "EU", "UK"}
+    normalized = jurisdiction.strip().upper() \
+        if isinstance(jurisdiction, str) and jurisdiction.strip() else None
     by_order = {}
+    groups = {}
     flags = []
+    if normalized is None:
+        flags.append({"indicator": "jurisdiction_not_stated"})
+    elif normalized not in known_jurisdictions:
+        flags.append({"indicator": "unknown_jurisdiction",
+                      "jurisdiction": normalized})
+    previous_ts = None
     for i, e in enumerate(events):
-        order_id = str(e.get("order_id", "")).strip()
-        action = str(e.get("action", "")).lower()
-        ts = float(e.get("timestamp_seconds", float("nan")))
-        qty = float(e.get("quantity", 0))
-        if not order_id or action not in {"submit", "modify", "cancel", "fill"} or not all(math.isfinite(x) for x in [ts, qty]) or qty < 0:
+        if not isinstance(e, dict):
             raise ValueError(f"invalid surveillance event at index {i}")
-        by_order.setdefault(order_id, []).append((ts, action, qty))
+        order_id = e.get("order_id")
+        action = e.get("action")
+        ts = e.get("timestamp_seconds")
+        qty = e.get("quantity", 0)
+        if not isinstance(order_id, str) or not order_id.strip() \
+                or not isinstance(action, str) \
+                or action.lower() not in {"submit", "modify", "cancel", "fill"} \
+                or isinstance(ts, bool) or not isinstance(ts, (int, float)) \
+                or isinstance(qty, bool) or not isinstance(qty, (int, float)) \
+                or not all(math.isfinite(x) for x in [ts, qty]) \
+                or ts < 0 or qty < 0:
+            raise ValueError(f"invalid surveillance event at index {i}")
+        action = action.lower()
+        ts = float(ts)
+        if previous_ts is not None and ts < previous_ts:
+            flags.append({"indicator": "events_out_of_order", "index": i})
+        previous_ts = ts
+        by_order.setdefault(order_id, []).append((ts, action, float(qty)))
+        account, symbol = e.get("account"), e.get("symbol")
+        groups.setdefault(("all", "all"), []).append(action)
+        if account is not None or symbol is not None:
+            groups.setdefault((repr(account), repr(symbol)), []).append(action)
+    for (account, symbol), actions in sorted(groups.items()):
+        cancels = actions.count("cancel")
+        submits = actions.count("submit")
+        scope = {"account": account, "symbol": symbol}
+        if cancels and not submits:
+            flags.append({**scope, "indicator": "cancel_without_submit",
+                          "cancels": cancels, "submits": 0})
+        elif cancels >= 3 and cancels / submits >= cancel_ratio_threshold:
+            flags.append({**scope,
+                          "indicator": "high_cancel_to_submit_ratio",
+                          "ratio": cancels / submits,
+                          "cancels": cancels, "submits": submits})
     for oid, rows in by_order.items():
-        cancels = sum(a == "cancel" for _,a,_ in rows)
-        submits = sum(a == "submit" for _,a,_ in rows)
-        ratio = cancels / max(submits, 1)
-        if submits >= 3 and ratio >= cancel_ratio_threshold:
-            flags.append({"order_id": oid, "indicator": "high_cancel_to_submit_ratio", "ratio": ratio})
-        times = sorted(t for t,_,_ in rows)
+        times = sorted(t for t, _, _ in rows)
         if len(times) >= 3 and any(times[j+2]-times[j] <= burst_window_seconds for j in range(len(times)-2)):
             flags.append({"order_id": oid, "indicator": "rapid_order_event_burst"})
     return {"alerts": flags, "orders_reviewed": len(by_order), "events_reviewed": len(events),
+            "jurisdiction": normalized,
+            "determination": "review_required" if flags else "no_indicators",
             "finding_type": "review_indicators_not_misconduct_determinations",
-            "human_review_required": True, "enforcement_action_taken": False}
+            "human_review_required": True, "legal_review_required": True,
+            "enforcement_action_taken": False, "live_execution": False,
+            "live_trading_authorized": False}
