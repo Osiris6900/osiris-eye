@@ -9,14 +9,20 @@ export function SecuritySetup({ authorization, onAuthorization }: { authorizatio
   const generation = useRef(0);
   const active = useRef<AbortController | null>(null);
   const currentAuthorization = useRef(authorization);
+  const expiryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearExpiry = () => {
+    if (expiryTimer.current) clearTimeout(expiryTimer.current);
+    expiryTimer.current = null;
+  };
   useEffect(() => {
     if (currentAuthorization.current !== authorization) {
       generation.current += 1; active.current?.abort();
       currentAuthorization.current = authorization;
+      clearExpiry();
       setSeed(''); setCode(''); setMessage(''); setError(''); setPending(false);
     }
   }, [authorization]);
-  useEffect(() => () => { generation.current += 1; active.current?.abort(); }, []);
+  useEffect(() => () => { generation.current += 1; active.current?.abort(); clearExpiry(); }, []);
   async function call(action: 'enroll' | 'login' | 'logout') {
     const current = ++generation.current;
     active.current?.abort();
@@ -25,18 +31,38 @@ export function SecuritySetup({ authorization, onAuthorization }: { authorizatio
     try {
       const header = /^(Bearer|Session) /.test(authorization.trim()) ? authorization.trim() : `Bearer ${authorization.trim()}`;
       const response = await fetch(`/api/control-plane/auth/${action}`, { method: 'POST',
-        signal: controller.signal,
+        signal: controller.signal, cache: 'no-store',
         headers: { Authorization: header, 'Content-Type': 'application/json' }, body: JSON.stringify(action === 'login' ? { code } : {}) });
       if (!response.ok) throw new Error(`Authentication request failed (${response.status}).`);
       const result = await response.json();
       if (generation.current !== current || controller.signal.aborted) return;
+      const expiresSeconds = typeof result.expires_seconds === 'number'
+        && Number.isSafeInteger(result.expires_seconds)
+        && result.expires_seconds > 0 && result.expires_seconds <= 3600
+        ? result.expires_seconds : null;
+      clearExpiry();
       if (action === 'enroll') {
         if (typeof result.secret !== 'string' || !/^[A-Z2-7]{32}$/.test(result.secret)) throw new Error('Invalid enrollment response.');
-        setSeed(result.secret); setMessage('Add this key to your authenticator app, then enter its current six-digit code.');
+        const secret = result.secret;
+        setSeed(secret); setMessage('Add this key to your authenticator app, then enter its current six-digit code.');
+        // The setup key must not linger on screen past its validity.
+        expiryTimer.current = setTimeout(() => {
+          setSeed(previous => (previous === secret ? '' : previous));
+          setMessage('Authenticator setup key expired. Enroll again for a new key.');
+        }, (expiresSeconds ?? 600) * 1000);
       } else if (action === 'login') {
         if (typeof result.session_token !== 'string' || result.session_token.length < 32) throw new Error('Invalid session response.');
         currentAuthorization.current = `Session ${result.session_token}`;
-        onAuthorization(currentAuthorization.current); setSeed(''); setCode(''); setMessage('MFA session active for 15 minutes. It stays in memory and expires on reload.');
+        const session = currentAuthorization.current;
+        onAuthorization(session); setSeed(''); setCode('');
+        setMessage(`MFA session active for ${Math.max(1, Math.round((expiresSeconds ?? 900) / 60))} minutes. It stays in memory and expires on reload.`);
+        // Stop presenting (and sending) the session once it expires.
+        expiryTimer.current = setTimeout(() => {
+          if (currentAuthorization.current !== session) return;
+          currentAuthorization.current = '';
+          onAuthorization('');
+          setMessage('MFA session expired. Sign in again.');
+        }, (expiresSeconds ?? 900) * 1000);
       } else { currentAuthorization.current = ''; onAuthorization(''); setSeed(''); setCode(''); setMessage('Session revoked.'); }
     } catch (failure) {
       if (generation.current === current && !controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Authentication unavailable.');

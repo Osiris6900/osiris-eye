@@ -28,6 +28,11 @@ export function amount(value: unknown): string {
   // Preserve the canonical ledger's decimal precision; reject coercions/NaN/Infinity.
   return typeof value === 'string' && /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d{1,4})?$/.test(value) && value.length <= 300 ? value : 'Unavailable';
 }
+/** Cash/balance values: an unknown balance is '??', never a fabricated 0. */
+export function balanceAmount(value: unknown): string {
+  const text = amount(value);
+  return text === 'Unavailable' ? '??' : text;
+}
 export function count(value: unknown): string {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? String(value) : 'Unavailable';
 }
@@ -46,8 +51,17 @@ export function parseDashboard(value: unknown): Dashboard {
     }
     parseConnectionPreferences(current.preferences);
   }
+  // Role and research_access must agree with the server RBAC contract:
+  // viewer is health-only, so a viewer payload claiming research access
+  // (or carrying paper/portfolio balances while denied) is rejected
+  // whole rather than rendered. Canonical balances must never reach a
+  // viewer even if a proxy or backend bug mixes the fields.
+  const researchRoles = ['analyst', 'risk_officer', 'operator', 'security_admin'];
   if (!data || data.schema !== 'osiris.dashboard.v1' || data.live_trading_authorized !== false ||
-      typeof data.role !== 'string' || !['allowed', 'denied'].includes(String(data.research_access)) ||
+      typeof data.role !== 'string' || !['viewer', ...researchRoles].includes(data.role) ||
+      !['allowed', 'denied'].includes(String(data.research_access)) ||
+      (data.research_access === 'allowed' && !researchRoles.includes(data.role)) ||
+      (data.role === 'viewer' && data.research_access !== 'denied') ||
       !object(data.network) || !object(data.feeds) ||
       !Array.isArray(data.providers) || !data.providers.every(item => {
         const p = object(item);
@@ -55,7 +69,7 @@ export function parseDashboard(value: unknown): Dashboard {
           Array.isArray(p.supported_asset_classes) && p.supported_asset_classes.every(c => typeof c === 'string');
       }) || !Number.isFinite(instant(data.generated_at)) || Math.abs(Date.now() - instant(data.generated_at)) > 60_000 ||
       (data.research_access === 'allowed' && ![data.paper, data.risk, data.pipeline].every(object)) ||
-      (data.research_access === 'denied' && [data.paper, data.risk, data.pipeline].some(item => item !== null))) {
+      (data.research_access === 'denied' && [data.paper, data.risk, data.pipeline, data.portfolio ?? null].some(item => item !== null))) {
     throw new Error('Invalid or expired dashboard response.');
   }
   return data as Dashboard;

@@ -36,7 +36,8 @@ async function readResponse(response: Response): Promise<unknown> {
         `${Array.isArray(item.loc) ? item.loc.join('.') : 'Input'}: ${item.msg || 'invalid value'}`
       ).join('; '));
     }
-    throw new Error(typeof detail === 'string' ? detail : `API request failed (${response.status}).`);
+    throw new Error(typeof detail === 'string' && detail.length <= 300
+      ? detail : `API request failed (${response.status}).`);
   }
   return body;
 }
@@ -81,7 +82,7 @@ export default function MarketMechanics() {
     setSelectedId('');
     setInput('');
     const headers: HeadersInit = token ? { Authorization: `Bearer ${token}` } : {};
-    fetch('/api/research/market-mechanics/catalog', { signal: controller.signal, headers })
+    fetch('/api/research/market-mechanics/catalog', { signal: controller.signal, headers, cache: 'no-store' })
       .then(readResponse)
       .then(body => {
         if (disposed) return;
@@ -129,6 +130,7 @@ export default function MarketMechanics() {
         method: 'POST',
         signal: controller.signal,
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        cache: 'no-store',
         body: JSON.stringify(payload),
       });
       const body = await readResponse(response);
@@ -182,7 +184,7 @@ export default function MarketMechanics() {
     </>}
     <details className="mechanics-auth"><summary>API access · optional bearer token</summary>
       <label htmlFor="mechanics-token">Token for a protected research API</label>
-      <div><input id="mechanics-token" type="password" autoComplete="off" value={tokenDraft} onChange={event => setTokenDraft(event.target.value)} placeholder="Bearer token" /><button type="button" onClick={() => { invalidateRun(); setToken(tokenDraft.trim()); setRetry(value => value + 1); }}>Apply & load catalog</button></div>
+      <div><input id="mechanics-token" type="password" autoComplete="off" value={tokenDraft} onChange={event => setTokenDraft(event.target.value)} placeholder="Bearer token" /><button type="button" onClick={() => { invalidateRun(); setToken(tokenDraft.trim()); setTokenDraft(''); setRetry(value => value + 1); }}>Apply & load catalog</button></div>
       <small>Kept in this page's memory only. Sent to the same research API for catalog and diagnostic requests.</small>
     </details>
   </section>;

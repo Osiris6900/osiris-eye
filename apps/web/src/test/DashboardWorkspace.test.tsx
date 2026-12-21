@@ -168,6 +168,22 @@ it.each([
   expect(screen.queryByRole('region', { name: 'Canonical paper account' })).not.toBeInTheDocument();
 });
 
+it('rejects a viewer payload that claims research access or carries balances while denied', async () => {
+  // Defense in depth: role/research_access disagreement must fail
+  // closed so canonical balances can never render for a viewer.
+  expect(() => parseDashboard({ ...snapshot(), role: 'viewer' })).toThrow();
+  expect(() => parseDashboard({
+    ...snapshot(), role: 'viewer', research_access: 'denied',
+    paper: null, risk: null, pipeline: null,
+    portfolio: { state: 'ready', realized_pnl: '12345' },
+  })).toThrow();
+  expect(() => parseDashboard({ ...snapshot(), role: 'superuser' })).toThrow();
+  fetcher.mockResolvedValue(response({ ...snapshot(), role: 'viewer' }));
+  render(<Connected/>);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Invalid or expired');
+  expect(screen.queryByText('798')).not.toBeInTheDocument();
+});
+
 it('renders viewer health while withholding all research views and market requests', async () => {
   const data = { ...snapshot(), role: 'viewer', research_access: 'denied', paper: null, risk: null, pipeline: null };
   fetcher.mockResolvedValue(response(data)); render(<Connected/>);
@@ -295,4 +311,15 @@ it('hides the current snapshot when a malformed response follows a successful re
   fireEvent.click(screen.getByRole('button', { name: 'Refresh dashboard' }));
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Invalid or expired'));
   expect(screen.queryByText('798')).not.toBeInTheDocument();
+});
+
+it('unknown paper cash renders ?? placeholder, never a fabricated zero', async () => {
+  const data = snapshot();
+  (data.paper as Record<string, unknown>).cash = 'not-money';
+  fetcher.mockResolvedValue(response(data));
+  render(<Connected/>);
+  const account = await screen.findByRole('region', { name: 'Canonical paper account' });
+  expect(within(account).getByText('Paper cash').parentElement).toHaveTextContent('??');
+  expect(within(account).queryByText('not-money')).not.toBeInTheDocument();
+  expect(within(account).queryByText('0.00')).not.toBeInTheDocument();
 });

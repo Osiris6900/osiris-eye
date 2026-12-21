@@ -1,6 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { amount, count, object, readApi, Row, rows, textValue } from './dashboardData';
 
+/** Source-supplied links: https only, parseable, no embedded credentials. */
+export function safeSourceUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 2048 || /\s/.test(value)) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || !url.hostname || url.username || url.password) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
 export function SourceViews({ kind, authorization }: { kind: 'options' | 'news'; authorization: string }) {
   const [entity, setEntity] = useState(kind === 'options' ? 'NIFTY' : 'GLOBAL');
   const [data, setData] = useState<Row | null>(null), [error, setError] = useState('');
@@ -52,7 +64,7 @@ export function SourceViews({ kind, authorization }: { kind: 'options' | 'news';
         <p>Rights reference: {textValue(record.rights_reference)} · Independent rights verification pending</p>
         {kind === 'news' ? <>
           <h3>{textValue(payload.title)}</h3>
-          {typeof payload.url === 'string' && /^https:\/\/[^\s]+$/.test(payload.url) && <a href={payload.url} target="_blank" rel="noopener noreferrer">Original source</a>}
+          {safeSourceUrl(payload.url) && <a href={safeSourceUrl(payload.url)!} target="_blank" rel="noopener noreferrer">Original source</a>}
           <p>Source-supplied research sentiment: {typeof payload.sentiment === 'number' && Number.isFinite(payload.sentiment) && Math.abs(payload.sentiment) <= 1 ? payload.sentiment : 'Unavailable'}</p>
         </> : <>
           <h3>{textValue(payload.underlying)} · Expiry {textValue(payload.expiry)} · {textValue(payload.currency)}</h3>

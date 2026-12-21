@@ -4,7 +4,8 @@ import { PaperPipelinePanel } from '../PaperPipelinePanel';
 
 const response = (body: unknown, ok = true) => ({ ok, json: async () => body });
 const status = {
-  mode: 'offline-paper', feed: 'valid', proposal: 'approved', risk: 'pass', order: 'filled',
+  mode: 'offline-paper', live_execution: false, live_trading_authorized: false,
+  broker_order_submitted: false, feed: 'valid', proposal: 'approved', risk: 'pass', order: 'filled',
   instrument: 'BTC-USD', timestamp: '2026-11-11T00:00:00Z', source: 'coinbase',
   detail: 'Public market data; simulated paper fills. No broker orders.',
   cash: '899', positions: [{ symbol: 'BTC-USD', quantity: '1', average_cost: '101' }],
@@ -59,4 +60,27 @@ test('failed refresh removes previous balances and unmount aborts pending work',
   expect(screen.queryByRole('group', { name: 'Paper execution ledger' })).not.toBeInTheDocument();
   view.unmount();
   expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true);
+});
+
+test('rejects truthy non-boolean reconciliation and live flags instead of showing balances', async () => {
+  for (const poisoned of [
+    { ...status, reconciliation: { passed: 'false', breaks: [] } },
+    { ...status, live_trading_authorized: true },
+    { ...status, risk: 'pass ' },
+    { ...status, cash: '899; DROP' },
+  ]) {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(poisoned)));
+    const view = render(<PaperPipelinePanel />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Backend unavailable');
+    expect(screen.queryByText(/Paper cash: 899/)).not.toBeInTheDocument();
+    view.unmount();
+  }
+});
+
+test('missing fill count is unavailable, never a fabricated zero', async () => {
+  const { fill_count: _omitted, ...withoutCount } = status;
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(withoutCount)));
+  render(<PaperPipelinePanel />);
+  const ledger = await screen.findByRole('group', { name: 'Paper execution ledger' });
+  expect(ledger).toHaveTextContent('Paper fills: Unavailable');
 });

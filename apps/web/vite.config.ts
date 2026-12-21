@@ -1,9 +1,51 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
+/**
+ * Defense in depth for the in-memory role/session credentials: the
+ * production bundle may only run same-origin scripts, talk to the
+ * same-origin /api prefix and the public Binance ticker socket, and
+ * load no objects/frames. Injected at build time only, so Vite dev
+ * HMR (inline preamble, dev websocket) is unaffected. A deployment
+ * should still send the equivalent response headers (frame-ancestors
+ * cannot be set from a meta tag).
+ */
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "connect-src 'self' wss://stream.binance.com:9443",
+  "img-src 'self' data:",
+  "font-src 'self' data:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join('; ');
+
+function contentSecurityPolicy(): Plugin {
+  return {
+    name: 'osiris-content-security-policy',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler: () => [{
+        tag: 'meta',
+        attrs: {
+          'http-equiv': 'Content-Security-Policy',
+          content: CONTENT_SECURITY_POLICY,
+        },
+        injectTo: 'head-prepend',
+      }],
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), contentSecurityPolicy()],
   build: {
+    // Never ship source maps: they would expose source (and any
+    // accidentally embedded values) to anyone who can load the page.
+    sourcemap: false,
     rollupOptions: {
       input: ['index.html', 'admin.html'],
     },
