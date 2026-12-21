@@ -24,7 +24,8 @@ from osiris_api.paper_execution import (
 from osiris_api.paper_execution_gate import PaperOrderContext, authorize_paper_order
 from osiris_api.risk import RiskLimits, check_execution
 
-# Same reason map as test_risk_execution_conformance.py and the Rust kernel.
+# Short codes for the Python reason strings; the shared conformance
+# vectors and the Rust kernel now compare the exact strings instead.
 KERNEL_REASONS = {
     "approved_for_simulation_only": "approved",
     "invalid_numeric_input": "non_finite_input",
