@@ -1,0 +1,60 @@
+# Platform hardening status (#373–#384 subset)
+
+Reconciled 2026-12-21 against `dd818e4` (#553). This document maps each
+issue to code that actually exists, what the `ws/platform-hardening`
+branch changed, and what still needs external/human evidence. It is a
+status record, not evidence: internal tests do not equal an external
+security review, a production deployment, legal/compliance sign-off, or
+a two-host DR acceptance. Paper-only throughout;
+`live_trading_authorized` stays `false` everywhere.
+
+## Correction to the 2026-12-19 status comments
+
+The comments on #373/#374/#377/#378/#381/#382/#383/#384 said a primitive
+was "implemented in `src/osiris_api/research_lab/` with tests + endpoint".
+At `dd818e4` that was not true as shipped: seven research-lab modules
+(`clock`, `compliance`, `deploy`, `iam`, `quality`, `secrets`, `tca`)
+used `Dict` without importing it, so importing the package — and
+`main.py`'s research-lab router include — raised `NameError`, and both
+research-lab test files errored at collection. The branch fixes the
+imports and hardens the primitives (below); the issues still remain open
+for the production/independent-evidence reasons in the last column.
+
+## Per-issue map
+
+| Issue | Existing implementation (pre-branch) | Branch change | Still blocked on (external/human) |
+|---|---|---|---|
+| #373 IAM | `control_plane/identity.py` (TOTP enrollment, replay rejection, opaque sessions, known-role enforcement); research-lab `iam.can` stub | Exact-match grants (bare-string grants no longer substring-match), admin/trader/analyst/auditor action matrix, MFA+expiry session gate, `/iam/authorize` | Production deployment of the identity service + independent evidence that server-side RBAC is enforced on every route |
+| #374 Secrets | `control_plane/secrets.py` (versioned key ring, Vault KV-v2 client, placeholder rejection); `scripts/scan_committed_secrets.py` | Presence audit fails closed on blank/placeholder values; log-line `redact()` helper; Rust parity | Real credential/key inventory + rotation evidence from the operator; encryption-at-rest attestation for the deployed host. No real secrets belong in this repo |
+| #377 Data quality | `feed_quality_gate.py`, `market_data_quality` tests, `DATA_QUALITY_CLOCK_GUARD_PHASE1.md`; research-lab `quality.score` stub | Duplicate/conflicting identity detection, future-timestamp and non-finite/boolean value rejects, optional provenance gate | Acceptance against a real (licensed/keyless) feed with provenance, not fixtures |
+| #378 Time sync | `control_plane/clock.py` + `clock_ordering.py` (drift gate, monotonic per-origin ordering), `CLOCK_DRIFT_ORDERING.md` | Parsed-timestamp sequencing (missing/naive time is a violation), `seq` monotonicity, skew gate, `/clock/sequence` | Cross-node acceptance on two physical hosts with measured drift |
+| #379 DR | `scripts/dr_recovery_evidence.sh`, `run_paper_dr_exercise.py` (single-runner SQLite drill), local hash-verify evidence 2026-12-19 (`docs/workstreams/evidence/dr-local-20261219-1610.md`) | None — correctly out of local scope | Two-physical-machine encrypted backup/restore drill with measured RTO/RPO, independently hosted. Local hash match is not this |
+| #380 Security verification | Internal audit pack 2026-12-19 (`security-internal-20261219-1610.md`: cargo/pip/npm + SBOM status), `docs/security-review-commission-scope.md` (draft, no reviewer appointed), fuzz targets under `services/p2p-node/fuzz` | Fail-closed fixes above reduce known-bug surface; nothing here is a review | Independent external auditor: commissioned scope, penetration test, signed report. Internal tooling is the intake bundle, not a substitute |
+| #381 Strategy lifecycle | `model_release_gate.py`, experiment registry, shadow services; research-lab `lifecycle` stub | Promotion draft→backtest→shadow→paper enforced (direct backtest→paper illegal), version + named approver required, rollback transitions, audit entry per decision | Production model registry deployment + approval-process evidence from a human risk owner |
+| #382 Capital allocation | `paper_capital.py` (canonical paper book vs stored limits, drawdown); research-lab `capital` stub | Cap is a ceiling — renormalization that handed 0.6/0.4 strategies 50% each at a 0.4 cap removed; aggregate-exposure and drawdown-stop guards; invalid input rejected | Paper-book limit sign-off by the operator; no live capital exists or is authorized |
+| #383 Compliance | `paper_surveillance.py` (journal surveillance, review flags only); research-lab `compliance` stub | Empty/invalid evidence is `review_required`, never `clear`; burst = 5 events in-window; unknown-jurisdiction flag | Legal/compliance review for the relevant jurisdiction(s); immutable-evidence deployment evidence |
+| #384 Deployment | `control_plane/deployment.py` (signed canary, health checks, executable rollback), staging workflows | Gate requires rollback + armed kill switch; production requires signed release + passed canary + matching environment | Real staging/production separation with signed releases and a canary/rollback acceptance run on deployed infrastructure |
+
+## Verification on this branch
+
+- `pytest tests/test_platform_hardening.py tests/test_research_lab.py
+  tests/test_research_lab_batch2.py` — 41 passed (both research-lab
+  files errored at collection before the branch).
+- Wider relevant set (platform modules, clock ordering, feed quality,
+  paper capital/surveillance, secrets, model release gate, prod
+  services) — 190 passed, 1 failed:
+  `test_loopback_sntp_probe_stays_unauthenticated` cannot `sendto` on
+  loopback UDP in the sandbox (`PermissionError`); unrelated to this
+  branch, which does not touch `control_plane/`.
+- `import osiris_api.main` succeeds and exposes 21 `/research-lab/*`
+  routes (it raised `NameError` via the research-lab include before).
+- Rust `platform.rs` parity changes are now compiled and tested
+  locally: `cargo test --locked --manifest-path
+  crates/risk-kernel/Cargo.toml` passes (24 tests). That first compile
+  also exposed three pre-existing defects from the original
+  `platform.rs` (#552, present at `dd818e4`): a `&&f64 - f64`
+  subtraction in `quality_score`, `brinson`/`amihud` test functions
+  shadowing the functions under test, and a Brinson assertion that
+  expected the components to sum to zero instead of the 0.003 total
+  active return. All three are fixed on this branch; no assertion was
+  weakened (the Brinson test now pins each component exactly).
