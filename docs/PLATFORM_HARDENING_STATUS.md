@@ -48,7 +48,13 @@ for the production/independent-evidence reasons in the last column.
   branch, which does not touch `control_plane/`.
 - `import osiris_api.main` succeeds and exposes 21 `/research-lab/*`
   routes (it raised `NameError` via the research-lab include before).
-- Rust `platform.rs` parity changes ship with unit tests but were not
-  compiled locally (no cargo toolchain on the workstream host); CI
-  `cargo test --locked --manifest-path crates/risk-kernel/Cargo.toml`
-  is the gate.
+- Rust `platform.rs` parity changes are now compiled and tested
+  locally: `cargo test --locked --manifest-path
+  crates/risk-kernel/Cargo.toml` passes (24 tests). That first compile
+  also exposed three pre-existing defects from the original
+  `platform.rs` (#552, present at `dd818e4`): a `&&f64 - f64`
+  subtraction in `quality_score`, `brinson`/`amihud` test functions
+  shadowing the functions under test, and a Brinson assertion that
+  expected the components to sum to zero instead of the 0.003 total
+  active return. All three are fixed on this branch; no assertion was
+  weakened (the Brinson test now pins each component exactly).
