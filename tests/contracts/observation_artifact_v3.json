@@ -1,0 +1,66 @@
+{
+  "schema": "osiris.observation.v3",
+  "description": "Golden vectors for the metadata-bound observation/paper-intent artifact digests. Canonical message and SHA-256 must match byte-for-byte in Python (integration_gate) and Rust (p2p-node paper_signal). Pre-v3 digests bound no instrument and are rejected fail-closed.",
+  "observation_vectors": [
+    {
+      "name": "basic",
+      "fields": {
+        "source": "verified-peer",
+        "instrument": "BTC-USD",
+        "event_time": "2026-11-08T11:59:58Z",
+        "available_at": "2026-11-08T11:59:59Z",
+        "price": 100.0
+      },
+      "canonical_message": "osiris.observation.v3|verified-peer|BTC-USD|1794139198000000|1794139199000000|100.00000000",
+      "sha256": "6c132fe3159ae44bd6cbc120a80f4723210759e3c0482ce7624b2362d8c52a29"
+    },
+    {
+      "name": "other_instrument",
+      "fields": {
+        "source": "verified-peer",
+        "instrument": "ETH-USD",
+        "event_time": "2026-11-08T11:59:58Z",
+        "available_at": "2026-11-08T11:59:59Z",
+        "price": 100.0
+      },
+      "canonical_message": "osiris.observation.v3|verified-peer|ETH-USD|1794139198000000|1794139199000000|100.00000000",
+      "sha256": "63d722c0ab234ff8a35e5534201230d9424e465a1d44d947a397ed7e57bcdfcd"
+    },
+    {
+      "name": "microseconds",
+      "fields": {
+        "source": "peer.b:1",
+        "instrument": "NIFTY-FUT",
+        "event_time": "2026-11-08T11:59:58.123456Z",
+        "available_at": "2026-11-08T11:59:59.654321Z",
+        "price": 24123.45678901
+      },
+      "canonical_message": "osiris.observation.v3|peer.b:1|NIFTY-FUT|1794139198123456|1794139199654321|24123.45678901",
+      "sha256": "a583d1d8904446098af1a2f1183272ea161ddeafa878e3853dbc84dc645fcfb0"
+    }
+  ],
+  "intent_vectors": [
+    {
+      "name": "basic",
+      "fields": {
+        "model_id": "research-v1",
+        "instrument": "BTC-USD",
+        "quantity": 2.0,
+        "max_notional": 300.0
+      },
+      "canonical_message": "osiris.paper-intent.v3|research-v1|BTC-USD|2.00000000|300.00000000",
+      "sha256": "0068c7f1c9eef0c0e0563c99ce1f6972d7d4b19cb16e8dc335e1fa835c3afcef"
+    },
+    {
+      "name": "other_instrument",
+      "fields": {
+        "model_id": "research-v1",
+        "instrument": "ETH-USD",
+        "quantity": 2.0,
+        "max_notional": 300.0
+      },
+      "canonical_message": "osiris.paper-intent.v3|research-v1|ETH-USD|2.00000000|300.00000000",
+      "sha256": "b188bf76225c041d6aae50acd62351b23c9f75a40ea909f82bab75677a7a1061"
+    }
+  ]
+}

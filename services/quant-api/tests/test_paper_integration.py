@@ -33,6 +33,7 @@ def test_signed_paper_flow_and_rejections(monkeypatch):
     monkeypatch.delenv("OSIRIS_API_TOKEN", raising=False)
     monkeypatch.setenv("OSIRIS_OBSERVATION_HMAC_KEY", "test-secret-0123456789")
     monkeypatch.setenv("OSIRIS_TRUSTED_PEERS", "peer-a")
+    monkeypatch.setenv("OSIRIS_PAPER_KILL_SWITCH", "disengaged")
     client = TestClient(app)
     ok = client.post("/integration/paper-signal", json=signed_payload())
     assert ok.status_code == 200

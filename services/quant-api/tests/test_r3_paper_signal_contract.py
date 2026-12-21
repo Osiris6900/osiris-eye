@@ -38,6 +38,7 @@ def _request(fields, signature="0" * 64):
 def _client(monkeypatch, secret=SECRET):
     monkeypatch.setenv("OSIRIS_OBSERVATION_HMAC_KEY", secret)
     monkeypatch.setenv("OSIRIS_TRUSTED_PEERS", "peer-a")
+    monkeypatch.setenv("OSIRIS_PAPER_KILL_SWITCH", "disengaged")
     app = FastAPI()
     app.include_router(router)
     return TestClient(app)

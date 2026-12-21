@@ -10,7 +10,13 @@ price/quantity after signing invalidates the evidence. Event age is bounded
 against server time (a caller-supplied ``as_of`` near an ancient event no
 longer replays it), ``max_age_seconds`` is capped server-side, the kill
 switch is operator-controlled server-side (callers may only engage it), and
-observation attestations are single-use.
+observation attestations are single-use. R5: the observation artifact
+digest (``osiris.observation.v3``) and paper-intent digest
+(``osiris.paper-intent.v3``) bind the instrument as well as source and
+timestamps; the pre-v3 digests, which bound no instrument (a BTC-priced
+attestation could be presented for any instrument), are rejected
+fail-closed with no legacy fallback. ``observation.instrument`` and
+``intent.instrument`` are required and must match.
 
 Trust configuration (all required, otherwise ``trust_not_configured``):
   OSIRIS_INTEGRATION_GATE_SECRET     HMAC secret, >= 16 chars
@@ -62,19 +68,29 @@ class Attestation(BaseModel):
     signature: str = Field(pattern=_HEX64)
 
 
+_ID_PATTERN = r"^[A-Za-z0-9._:-]+$"
+# Magnitude cap keeps the fixed 8-decimal canonical digest form identical
+# in Python and Rust (see tests/contracts/observation_artifact_v3.json).
+MAX_MAGNITUDE = 1e15
+
+
 class VerifiedObservation(BaseModel):
-    source: str = Field(min_length=1, max_length=128)
+    # '|' is the canonical-digest separator, so it can never appear in a
+    # digested string field; otherwise field boundaries are ambiguous.
+    source: str = Field(min_length=1, max_length=128, pattern=_ID_PATTERN)
+    instrument: str = Field(min_length=1, max_length=64, pattern=_ID_PATTERN)
     available_at: datetime
     event_time: datetime
-    price: float = Field(gt=0, allow_inf_nan=False)
+    price: float = Field(gt=0, le=MAX_MAGNITUDE, allow_inf_nan=False)
     evidence: Attestation | None = None
     license_evidence: Attestation | None = None
 
 
 class ResearchIntent(BaseModel):
-    model_id: str = Field(min_length=1, max_length=256)
-    quantity: float = Field(gt=0, allow_inf_nan=False)
-    max_notional: float = Field(gt=0, allow_inf_nan=False)
+    model_id: str = Field(min_length=1, max_length=256, pattern=_ID_PATTERN)
+    instrument: str = Field(min_length=1, max_length=64, pattern=_ID_PATTERN)
+    quantity: float = Field(gt=0, le=MAX_MAGNITUDE, allow_inf_nan=False)
+    max_notional: float = Field(gt=0, le=MAX_MAGNITUDE, allow_inf_nan=False)
     model_evidence: Attestation | None = None
 
 
@@ -99,20 +115,62 @@ def _epoch_us(value: datetime) -> int:
     return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
 
 
-def observation_artifact_hash(source: str, event_time: datetime,
+def _canonical_number(value: float) -> str:
+    if value == 0:
+        value = 0.0  # normalize -0.0 across Python/Rust
+    return f"{value:.8f}"
+
+
+def observation_artifact_message(source: str, instrument: str,
+                                 event_time: datetime,
+                                 available_at: datetime,
+                                 price: float) -> str:
+    """Canonical v3 form: source, instrument and both timestamps bound."""
+    return (f"osiris.observation.v3|{source}|{instrument}|"
+            f"{_epoch_us(event_time)}|{_epoch_us(available_at)}|"
+            f"{_canonical_number(price)}")
+
+
+def observation_artifact_hash(source: str, instrument: str,
+                              event_time: datetime,
                               available_at: datetime, price: float) -> str:
-    """Hash an observation attestation must bind to (server-recomputed)."""
-    msg = (f"osiris.observation.v2|{source}|{_epoch_us(event_time)}|"
-           f"{_epoch_us(available_at)}|{price:.8f}")
+    """Digest an observation attestation must bind to (server-recomputed).
+
+    The pre-v3 form bound source/timestamps/price but no instrument, so
+    one attestation could be replayed across instruments; v3 digests
+    differ for every metadata field and old digests mismatch fail-closed.
+    Golden vectors: tests/contracts/observation_artifact_v3.json (the
+    Rust p2p-node implementation must reproduce them byte-for-byte).
+    """
+    msg = observation_artifact_message(
+        source, instrument, event_time, available_at, price)
     return hashlib.sha256(msg.encode("utf-8")).hexdigest()
 
 
-def intent_artifact_hash(model_id: str, quantity: float,
+def intent_artifact_message(model_id: str, instrument: str,
+                            quantity: float, max_notional: float) -> str:
+    return (f"osiris.paper-intent.v3|{model_id}|{instrument}|"
+            f"{_canonical_number(quantity)}|"
+            f"{_canonical_number(max_notional)}")
+
+
+def intent_artifact_hash(model_id: str, instrument: str, quantity: float,
                          max_notional: float) -> str:
-    """Hash a risk attestation must bind to (server-recomputed)."""
-    msg = (f"osiris.paper-intent.v2|{model_id}|{quantity:.8f}|"
-           f"{max_notional:.8f}")
+    """Digest a risk attestation must bind to (server-recomputed)."""
+    msg = intent_artifact_message(model_id, instrument, quantity,
+                                  max_notional)
     return hashlib.sha256(msg.encode("utf-8")).hexdigest()
+
+
+def paper_kill_switch_engaged() -> bool:
+    """Server-side paper kill switch, shared by every paper endpoint.
+
+    Engaged unless the operator explicitly disengages it via
+    ``OSIRIS_PAPER_KILL_SWITCH``; unset/anything else stays engaged.
+    Caller-supplied fields can never disengage it.
+    """
+    return os.getenv("OSIRIS_PAPER_KILL_SWITCH", "").strip().lower() \
+        not in {"disengaged", "off", "false", "0"}
 
 
 def _attestation_fields(att) -> dict:
@@ -236,9 +294,11 @@ def paper_gate(request: PaperGateRequest):
     obs_artifact = intent_artifact = None
     if not naive:
         obs_artifact = observation_artifact_hash(
-            obs.source, obs.event_time, obs.available_at, obs.price)
+            obs.source, obs.instrument, obs.event_time, obs.available_at,
+            obs.price)
         intent_artifact = intent_artifact_hash(
-            intent.model_id, intent.quantity, intent.max_notional)
+            intent.model_id, intent.instrument, intent.quantity,
+            intent.max_notional)
 
     checks = [
         ("observation", obs.evidence, obs.source, trusted_sources, obs_artifact),
@@ -264,8 +324,10 @@ def paper_gate(request: PaperGateRequest):
         reasons.append("separation_of_duties_violation")
         reasons.append(_COARSE_REASON["risk_approval"])
 
-    server_kill = os.getenv("OSIRIS_PAPER_KILL_SWITCH", "").strip().lower() \
-        not in {"disengaged", "off", "false", "0"}
+    if obs.instrument != intent.instrument:
+        reasons.append("instrument_mismatch")
+        reasons.append(_COARSE_REASON["observation"])
+    server_kill = paper_kill_switch_engaged()
     if server_kill or request.kill_switch:
         reasons.append("kill_switch_active")
 
@@ -301,6 +363,7 @@ def paper_gate(request: PaperGateRequest):
         "reasons": reasons,
         "model_id": intent.model_id,
         "source": obs.source,
+        "instrument": obs.instrument,
         "server_time": now.isoformat(),
         "effective_max_age_seconds": effective_max_age,
         "kill_switch": {"server_engaged": server_kill,

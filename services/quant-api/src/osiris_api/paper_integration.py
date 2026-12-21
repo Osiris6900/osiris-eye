@@ -14,6 +14,11 @@ Rust p2p-node and web implementations must reproduce byte-for-byte):
   decision, including quantity, current_position_notional and daily_pnl.
 - Authenticated observations are single-use inside their freshness window.
 - Secrets shorter than 16 characters are treated as not configured.
+- The server-side paper kill switch (``OSIRIS_PAPER_KILL_SWITCH``, the
+  same state the integration gate checks) is engaged by default: a
+  validly signed signal is still rejected ``kill_switch_active`` until
+  the operator explicitly disengages it server-side. No caller field
+  can disengage it (unknown fields are rejected outright).
 """
 import hashlib
 import hmac
@@ -26,6 +31,7 @@ from typing import Literal
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .integration_gate import paper_kill_switch_engaged
 from .risk import check_order
 
 router = APIRouter(prefix="/integration", tags=["paper-integration"])
@@ -166,6 +172,12 @@ def evaluate_paper_signal(request: PaperSignalRequest):
     allowed = {peer.strip() for peer in os.getenv("OSIRIS_TRUSTED_PEERS", "").split(",") if peer.strip()}
     if len(secret) < MIN_SECRET_CHARS or not allowed:
         return _response(False, "trust_not_configured")
+    # Same server-side kill switch as the integration gate, checked
+    # before signature/replay handling so an engaged switch rejects
+    # even a valid HMAC and never burns the single-use claim.
+    if paper_kill_switch_engaged():
+        return _response(False, "kill_switch_active",
+                         kill_switch={"server_engaged": True})
     if request.peer_id not in allowed:
         return _response(False, "untrusted_peer")
     if not verify_paper_signal(secret, request):

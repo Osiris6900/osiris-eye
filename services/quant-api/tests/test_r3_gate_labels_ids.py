@@ -41,18 +41,20 @@ def _att(role, actor, subject, artifact, issued=NOW - timedelta(seconds=10),
 def signed_request():
     event, avail = NOW - timedelta(seconds=2), NOW - timedelta(seconds=1)
     obs_hash = integration_gate.observation_artifact_hash(
-        "verified-peer", event, avail, 100.0)
-    intent_hash = integration_gate.intent_artifact_hash("research-v1", 2.0, 300.0)
+        "verified-peer", "BTC-USD", event, avail, 100.0)
+    intent_hash = integration_gate.intent_artifact_hash(
+        "research-v1", "BTC-USD", 2.0, 300.0)
     return {
         "observation": {
-            "source": "verified-peer",
+            "source": "verified-peer", "instrument": "BTC-USD",
             "event_time": event.isoformat(), "available_at": avail.isoformat(),
             "price": 100.0,
             "evidence": _att("observation", "verified-peer", "verified-peer", obs_hash),
             "license_evidence": _att("license", "licensor-1", "verified-peer", "a" * 64),
         },
         "intent": {
-            "model_id": "research-v1", "quantity": 2.0, "max_notional": 300.0,
+            "model_id": "research-v1", "instrument": "BTC-USD",
+            "quantity": 2.0, "max_notional": 300.0,
             "model_evidence": _att("model_approval", "model-approver",
                                    "research-v1", "b" * 64),
         },
@@ -66,12 +68,14 @@ def legacy_boolean_request():
     """Pre-R3 payload: every approval self-asserted as a boolean."""
     return {
         "observation": {
-            "source": "verified-peer", "signature_verified": True,
+            "source": "verified-peer", "instrument": "BTC-USD",
+            "signature_verified": True,
             "authorized_source": True, "license_authorized": True,
             "event_time": (NOW - timedelta(seconds=2)).isoformat(),
             "available_at": (NOW - timedelta(seconds=1)).isoformat(),
             "price": 100.0},
-        "intent": {"model_id": "research-v1", "approved_for_paper": True,
+        "intent": {"model_id": "research-v1", "instrument": "BTC-USD",
+                   "approved_for_paper": True,
                    "quantity": 2.0, "max_notional": 300.0},
         "as_of": NOW.isoformat(), "max_age_seconds": 30,
         "kill_switch": False, "risk_approved": True,
@@ -105,7 +109,7 @@ def test_forged_signature_blocked():
     p = signed_request()
     p["risk_evidence"] = _att("risk_approval", "risk-approver", "research-v1",
                               integration_gate.intent_artifact_hash(
-                                  "research-v1", 2.0, 300.0),
+                                  "research-v1", "BTC-USD", 2.0, 300.0),
                               secret="attacker-secret-0123456789")
     out = post(p)
     assert out["paper_intent_allowed"] is False
@@ -156,7 +160,8 @@ def test_separation_of_duties_risk_vs_model():
     p = signed_request()
     p["risk_evidence"] = _att(
         "risk_approval", "model-approver", "research-v1",
-        integration_gate.intent_artifact_hash("research-v1", 2.0, 300.0))
+        integration_gate.intent_artifact_hash(
+        "research-v1", "BTC-USD", 2.0, 300.0))
     out = post(p)
     assert out["paper_intent_allowed"] is False
     assert any("separation_of_duties" in r for r in out["reasons"])
@@ -207,7 +212,7 @@ def test_old_event_fresh_available_at_blocked():
     p["observation"]["evidence"] = _att(
         "observation", "verified-peer", "verified-peer",
         integration_gate.observation_artifact_hash(
-            "verified-peer", event, avail, 100.0))
+            "verified-peer", "BTC-USD", event, avail, 100.0))
     p["max_age_seconds"] = 86400  # caller cannot widen past server cap
     out = post(p)
     assert out["paper_intent_allowed"] is False

@@ -42,24 +42,26 @@ def valid_request():
     event, avail = NOW - timedelta(seconds=2), NOW - timedelta(seconds=1)
     return {
         "observation": {
-            "source": "verified-peer",
+            "source": "verified-peer", "instrument": "BTC-USD",
             "event_time": event.isoformat(),
             "available_at": avail.isoformat(),
             "price": 100.0,
             "evidence": _att("observation", "verified-peer", "verified-peer",
                              integration_gate.observation_artifact_hash(
-                                 "verified-peer", event, avail, 100.0)),
+                                 "verified-peer", "BTC-USD", event, avail,
+                                 100.0)),
             "license_evidence": _att("license", "licensor-1",
                                      "verified-peer", "a" * 64),
         },
         "intent": {
-            "model_id": "research-v1", "quantity": 2.0, "max_notional": 300.0,
+            "model_id": "research-v1", "instrument": "BTC-USD",
+            "quantity": 2.0, "max_notional": 300.0,
             "model_evidence": _att("model_approval", "model-approver",
                                    "research-v1", "b" * 64),
         },
         "risk_evidence": _att("risk_approval", "risk-approver", "research-v1",
                               integration_gate.intent_artifact_hash(
-                                  "research-v1", 2.0, 300.0)),
+                                  "research-v1", "BTC-USD", 2.0, 300.0)),
         "as_of": NOW.isoformat(), "max_age_seconds": 30, "kill_switch": False,
     }
 
