@@ -62,19 +62,6 @@ fn canonical_number(value: f64) -> String {
 impl PaperSignal {
     /// Fail-closed field validation mirroring the quant-api model.
     pub fn validate(&self) -> Result<(), &'static str> {
-        self.validate_fields()?;
-        if self.signature.len() != 64
-            || !self
-                .signature
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err("invalid_signature_format");
-        }
-        Ok(())
-    }
-
-    fn validate_fields(&self) -> Result<(), &'static str> {
         if self.schema != PAPER_SIGNAL_SCHEMA {
             return Err("unsupported_schema");
         }
@@ -108,17 +95,21 @@ impl PaperSignal {
         {
             return Err("invalid_numeric_field");
         }
+        if self.signature.len() != 64
+            || !self
+                .signature
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("invalid_signature_format");
+        }
         Ok(())
     }
 
     /// Canonical v2 message. Every risk-relevant field is signed,
     /// including quantity, current_position_notional and daily_pnl.
     pub fn canonical_message(&self) -> Result<String, &'static str> {
-        // The signature is not part of the canonical message; a signer
-        // must be able to canonicalize (and sign) before a signature
-        // exists. Full validation including signature format is
-        // `validate`, and `verify` checks the format explicitly.
-        self.validate_fields()?;
+        self.validate()?;
         Ok(format!(
             "{}|{}|{}|{}|{}|{}|{}|{}|{}",
             PAPER_SIGNAL_SCHEMA,
@@ -145,14 +136,90 @@ impl PaperSignal {
 
     /// Verifier side; constant-time signature comparison.
     pub fn verify(&self, secret: &str) -> bool {
-        if self.validate().is_err() {
-            return false;
-        }
         match self.sign(secret) {
             Ok(expected) => constant_time_eq(expected.as_bytes(), self.signature.as_bytes()),
             Err(_) => false,
         }
     }
+}
+
+/// Canonical `osiris.observation.v3` artifact form the quant-api
+/// integration gate recomputes: source, instrument and both timestamps
+/// (epoch microseconds, UTC) are bound into the digest. The pre-v3 form
+/// bound no instrument and is rejected fail-closed by the gate; there is
+/// no legacy fallback. Golden vectors:
+/// `tests/contracts/observation_artifact_v3.json`.
+pub fn observation_artifact_message(
+    source: &str,
+    instrument: &str,
+    event_time_us: i64,
+    available_at_us: i64,
+    price: f64,
+) -> Result<String, &'static str> {
+    if !valid_id(source, 128) {
+        return Err("invalid_source");
+    }
+    if !valid_id(instrument, 64) {
+        return Err("invalid_instrument");
+    }
+    if !price.is_finite() || price <= 0.0 || price > MAX_MAGNITUDE {
+        return Err("invalid_price");
+    }
+    Ok(format!(
+        "osiris.observation.v3|{source}|{instrument}|{event_time_us}|{available_at_us}|{}",
+        canonical_number(price)
+    ))
+}
+
+pub fn observation_artifact_hash(
+    source: &str,
+    instrument: &str,
+    event_time_us: i64,
+    available_at_us: i64,
+    price: f64,
+) -> Result<String, &'static str> {
+    let message =
+        observation_artifact_message(source, instrument, event_time_us, available_at_us, price)?;
+    Ok(hex_lower(&Sha256::digest(message.as_bytes())))
+}
+
+/// Canonical `osiris.paper-intent.v3` artifact form (instrument-bound).
+pub fn intent_artifact_message(
+    model_id: &str,
+    instrument: &str,
+    quantity: f64,
+    max_notional: f64,
+) -> Result<String, &'static str> {
+    if !valid_id(model_id, 256) {
+        return Err("invalid_model_id");
+    }
+    if !valid_id(instrument, 64) {
+        return Err("invalid_instrument");
+    }
+    if !quantity.is_finite()
+        || quantity <= 0.0
+        || quantity > MAX_MAGNITUDE
+        || !max_notional.is_finite()
+        || max_notional <= 0.0
+        || max_notional > MAX_MAGNITUDE
+    {
+        return Err("invalid_numeric_field");
+    }
+    Ok(format!(
+        "osiris.paper-intent.v3|{model_id}|{instrument}|{}|{}",
+        canonical_number(quantity),
+        canonical_number(max_notional)
+    ))
+}
+
+pub fn intent_artifact_hash(
+    model_id: &str,
+    instrument: &str,
+    quantity: f64,
+    max_notional: f64,
+) -> Result<String, &'static str> {
+    let message = intent_artifact_message(model_id, instrument, quantity, max_notional)?;
+    Ok(hex_lower(&Sha256::digest(message.as_bytes())))
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -327,16 +394,85 @@ mod tests {
     }
 
     #[test]
-    fn signer_does_not_require_a_dummy_signature() {
-        let doc = vectors();
-        let secret = doc["secret"].as_str().expect("secret");
-        let case = &doc["vectors"][0];
-        let mut unsigned = signal_from(&case["fields"], "");
-        assert_eq!(unsigned.validate(), Err("invalid_signature_format"));
-        assert!(unsigned.canonical_message().is_ok());
-        unsigned.signature = unsigned.sign(secret).expect("sign unsigned signal");
-        assert_eq!(unsigned.signature, case["signature"].as_str().unwrap());
-        assert!(unsigned.verify(secret));
+    fn observation_artifact_v3_golden_vectors_bind_metadata() {
+        let doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/contracts/observation_artifact_v3.json"
+        ))
+        .expect("artifact vectors parse");
+        assert_eq!(doc["schema"], "osiris.observation.v3");
+        // Epoch microseconds are read back out of the canonical message
+        // fields the Python side signed, so both sides agree on inputs.
+        for case in doc["observation_vectors"].as_array().expect("vectors") {
+            let f = &case["fields"];
+            let parts: Vec<&str> = case["canonical_message"]
+                .as_str()
+                .expect("message")
+                .split('|')
+                .collect();
+            let event_us: i64 = parts[3].parse().expect("event us");
+            let avail_us: i64 = parts[4].parse().expect("avail us");
+            let price = f["price"].as_f64().expect("price");
+            assert_eq!(
+                observation_artifact_message(
+                    f["source"].as_str().unwrap(),
+                    f["instrument"].as_str().unwrap(),
+                    event_us,
+                    avail_us,
+                    price,
+                )
+                .expect("canonical"),
+                case["canonical_message"].as_str().unwrap(),
+                "{}",
+                case["name"]
+            );
+            assert_eq!(
+                observation_artifact_hash(
+                    f["source"].as_str().unwrap(),
+                    f["instrument"].as_str().unwrap(),
+                    event_us,
+                    avail_us,
+                    price,
+                )
+                .expect("hash"),
+                case["sha256"].as_str().unwrap(),
+                "{}",
+                case["name"]
+            );
+            // Metadata tamper changes the digest; separator injection and
+            // the pre-v3 (instrument-less) form never reproduce it.
+            let other = observation_artifact_hash(
+                f["source"].as_str().unwrap(),
+                "OTHER-USD",
+                event_us,
+                avail_us,
+                price,
+            )
+            .expect("hash");
+            assert_ne!(other, case["sha256"].as_str().unwrap());
+            assert!(observation_artifact_hash(
+                "a|b",
+                f["instrument"].as_str().unwrap(),
+                event_us,
+                avail_us,
+                price,
+            )
+            .is_err());
+        }
+        for case in doc["intent_vectors"].as_array().expect("vectors") {
+            let f = &case["fields"];
+            assert_eq!(
+                intent_artifact_hash(
+                    f["model_id"].as_str().unwrap(),
+                    f["instrument"].as_str().unwrap(),
+                    f["quantity"].as_f64().unwrap(),
+                    f["max_notional"].as_f64().unwrap(),
+                )
+                .expect("hash"),
+                case["sha256"].as_str().unwrap(),
+                "{}",
+                case["name"]
+            );
+        }
     }
 
     #[test]

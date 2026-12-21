@@ -33,11 +33,26 @@ Now each approval is an HMAC-SHA256 **attestation** verified server-side:
   model/risk subject = `intent.model_id`. The observation signer must be
   the source itself. Model approver and risk approver must differ
   (separation of duties).
-- Artifact binding: observation `artifact_sha256` must equal the
-  server-recomputed `observation_artifact_hash(source, event_time,
-  available_at, price)`; risk `artifact_sha256` must equal
-  `intent_artifact_hash(model_id, quantity, max_notional)`. Tampering with
-  price/quantity after signing invalidates the evidence. License/model
+- Artifact binding (R5, BREAKING): `observation.instrument` and
+  `intent.instrument` are required, must match (`instrument_mismatch`
+  otherwise), and are bound into the digests. Observation
+  `artifact_sha256` must equal the server-recomputed
+  `observation_artifact_hash(source, instrument, event_time,
+  available_at, price)` over canonical
+  `osiris.observation.v3|source|instrument|event_us|available_us|price:.8f`;
+  risk `artifact_sha256` must equal
+  `intent_artifact_hash(model_id, instrument, quantity, max_notional)`
+  over `osiris.paper-intent.v3|model_id|instrument|quantity:.8f|max_notional:.8f`.
+  The pre-v3 digests bound no instrument (an attestation priced for one
+  instrument could be presented for another) and are rejected
+  fail-closed with no legacy fallback. Golden vectors:
+  `tests/contracts/observation_artifact_v3.json`, reproduced
+  byte-for-byte by Python and the Rust p2p-node
+  (`observation_artifact_hash`/`intent_artifact_hash` in
+  `services/p2p-node/src/paper_signal.rs`). Tampering with
+  instrument/source/timestamps/price/quantity after signing
+  invalidates the evidence. The same server kill switch also gates
+  `POST /integration/paper-signal` (see `docs/PAPER_SIGNAL_CONTRACT.md`). License/model
   artifact hashes identify the external artifact the trusted actor signed
   for; the gate does not fetch it.
 - Freshness: issued not in the future (>5s skew), not expired, lifetime

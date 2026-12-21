@@ -22,6 +22,7 @@ SECRET = "test-secret-0123456789abcdef"
 def _client(monkeypatch):
     monkeypatch.setenv("OSIRIS_OBSERVATION_HMAC_KEY", SECRET)
     monkeypatch.setenv("OSIRIS_TRUSTED_PEERS", "peer-a")
+    monkeypatch.setenv("OSIRIS_PAPER_KILL_SWITCH", "disengaged")
     app = FastAPI()
     app.include_router(router)
     return TestClient(app)
@@ -69,6 +70,7 @@ def test_daily_pnl_tamper_breaks_signature(monkeypatch):
 def test_weak_hmac_secret_is_not_configured(monkeypatch):
     monkeypatch.setenv("OSIRIS_OBSERVATION_HMAC_KEY", "short")
     monkeypatch.setenv("OSIRIS_TRUSTED_PEERS", "peer-a")
+    monkeypatch.setenv("OSIRIS_PAPER_KILL_SWITCH", "disengaged")
     app = FastAPI()
     app.include_router(router)
     response = TestClient(app).post("/integration/paper-signal",

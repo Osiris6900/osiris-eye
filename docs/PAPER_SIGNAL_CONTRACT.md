@@ -16,6 +16,12 @@ gate. It never authorizes live trading; every quant-api response carries
   config checker enforces the same bound.
 - `OSIRIS_TRUSTED_PEERS` — comma-separated allowlist of `peer_id`s.
   Empty/missing means `trust_not_configured`.
+- `OSIRIS_PAPER_KILL_SWITCH` — the same server-side paper kill switch
+  the integration gate checks. **Engaged by default**: unless the
+  operator explicitly sets it to `disengaged`/`off`/`false`/`0`, even a
+  validly signed signal is rejected `kill_switch_active` (before the
+  single-use claim, so the signature is not burned). No caller field
+  can disengage it; unknown fields are HTTP 422.
 
 Never ship the secret to a browser. The web signer's existence is for
 local tooling, tests and contract parity only.
@@ -81,7 +87,7 @@ present. Signers must upgrade atomically with the verifier.
   **per-process**: a multi-worker deployment must pin this endpoint to
   one worker or move the cache to shared storage, otherwise the same
   signed observation could be accepted once per worker.
-- Other rejection reasons: `trust_not_configured`, `untrusted_peer`,
+- Other rejection reasons: `trust_not_configured`, `kill_switch_active`, `untrusted_peer`,
   `invalid_observation_signature`, `invalid_notional`,
   `research_signal_abstains` (signal ≤ 0), plus the risk-gate reasons
   (`max_order_notional_exceeded`, `max_position_notional_exceeded`,
