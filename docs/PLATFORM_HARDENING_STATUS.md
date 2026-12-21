@@ -1,8 +1,14 @@
 # Platform hardening status (#373–#384 subset)
 
-Reconciled 2026-12-21 against `dd818e4` (#553). This document maps each
-issue to code that actually exists, what the `ws/platform-hardening`
-branch changed, and what still needs external/human evidence. It is a
+Reconciled 2026-12-21 against `dd818e4` (#553); merged-state update the
+same day: the `ws/platform-hardening` changes are now on `main` via PR #560
+(merge commit `83763fce0cb02e5225390d63c3c27d9f1260e7a4`, superseding #558),
+with the research-lab import/journal/socket fixes in PR #555
+(`079a3fc33065a9b7bbae4e4f827aacfdc51aa73a`). "Branch change" below therefore
+means "merged change". Merging and green CI do not satisfy the
+external/human remainder, tick any gate, or close any issue. This document
+maps each issue to code that actually exists, what changed, and what still
+needs external/human evidence. It is a
 status record, not evidence: internal tests do not equal an external
 security review, a production deployment, legal/compliance sign-off, or
 a two-host DR acceptance. Paper-only throughout;
@@ -16,13 +22,13 @@ At `dd818e4` that was not true as shipped: seven research-lab modules
 (`clock`, `compliance`, `deploy`, `iam`, `quality`, `secrets`, `tca`)
 used `Dict` without importing it, so importing the package — and
 `main.py`'s research-lab router include — raised `NameError`, and both
-research-lab test files errored at collection. The branch fixes the
-imports and hardens the primitives (below); the issues still remain open
+research-lab test files errored at collection. PRs #555/#560 fix the
+imports and harden the primitives (below); the issues still remain open
 for the production/independent-evidence reasons in the last column.
 
 ## Per-issue map
 
-| Issue | Existing implementation (pre-branch) | Branch change | Still blocked on (external/human) |
+| Issue | Existing implementation (pre-#560) | Merged change (#560) | Still blocked on (external/human) |
 |---|---|---|---|
 | #373 IAM | `control_plane/identity.py` (TOTP enrollment, replay rejection, opaque sessions, known-role enforcement); research-lab `iam.can` stub | Exact-match grants (bare-string grants no longer substring-match), admin/trader/analyst/auditor action matrix, MFA+expiry session gate, `/iam/authorize` | Production deployment of the identity service + independent evidence that server-side RBAC is enforced on every route |
 | #374 Secrets | `control_plane/secrets.py` (versioned key ring, Vault KV-v2 client, placeholder rejection); `scripts/scan_committed_secrets.py` | Presence audit fails closed on blank/placeholder values; log-line `redact()` helper; Rust parity | Real credential/key inventory + rotation evidence from the operator; encryption-at-rest attestation for the deployed host. No real secrets belong in this repo |
@@ -35,19 +41,19 @@ for the production/independent-evidence reasons in the last column.
 | #383 Compliance | `paper_surveillance.py` (journal surveillance, review flags only); research-lab `compliance` stub | Empty/invalid evidence is `review_required`, never `clear`; burst = 5 events in-window; unknown-jurisdiction flag | Legal/compliance review for the relevant jurisdiction(s); immutable-evidence deployment evidence |
 | #384 Deployment | `control_plane/deployment.py` (signed canary, health checks, executable rollback), staging workflows | Gate requires rollback + armed kill switch; production requires signed release + passed canary + matching environment | Real staging/production separation with signed releases and a canary/rollback acceptance run on deployed infrastructure |
 
-## Verification on this branch
+## Verification (merged #555/#560; re-run on main `83763fc`)
 
 - `pytest tests/test_platform_hardening.py tests/test_research_lab.py
   tests/test_research_lab_batch2.py` — 41 passed (both research-lab
-  files errored at collection before the branch).
+  files errored at collection before the fix).
 - Wider relevant set (platform modules, clock ordering, feed quality,
   paper capital/surveillance, secrets, model release gate, prod
   services) — 190 passed, 1 failed:
   `test_loopback_sntp_probe_stays_unauthenticated` cannot `sendto` on
-  loopback UDP in the sandbox (`PermissionError`); unrelated to this
-  branch, which does not touch `control_plane/`.
+  loopback UDP in the sandbox (`PermissionError`); unrelated to these
+  changes, which do not touch `control_plane/`.
 - `import osiris_api.main` succeeds and exposes 21 `/research-lab/*`
-  routes (it raised `NameError` via the research-lab include before).
+  routes (it raised `NameError` via the research-lab include before the fix).
 - Rust `platform.rs` parity changes are now compiled and tested
   locally: `cargo test --locked --manifest-path
   crates/risk-kernel/Cargo.toml` passes (24 tests). That first compile
@@ -56,5 +62,5 @@ for the production/independent-evidence reasons in the last column.
   subtraction in `quality_score`, `brinson`/`amihud` test functions
   shadowing the functions under test, and a Brinson assertion that
   expected the components to sum to zero instead of the 0.003 total
-  active return. All three are fixed on this branch; no assertion was
+  active return. All three are fixed in merged #555/#560; no assertion was
   weakened (the Brinson test now pins each component exactly).
