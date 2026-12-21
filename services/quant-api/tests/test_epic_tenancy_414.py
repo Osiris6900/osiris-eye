@@ -57,6 +57,11 @@ def test_registration_validation_and_audit():
     assert guard.register("acme", {"x": 1})["pass"]
     assert not guard.register("acme", {"x": 1})["pass"]  # duplicate
     guard.authorize("acme", "other")
-    assert guard.audit_log[-1] == {"tenant": "acme", "action": "access",
-                                   "allowed": False,
-                                   "reason": "cross_tenant_denied"}
+    last = guard.audit_log[-1]
+    assert {k: last[k] for k in ("tenant", "action", "allowed", "reason")} == {
+        "tenant": "acme", "action": "access", "allowed": False,
+        "reason": "cross_tenant_denied"}
+    # #383: access log is hash-chained and every decision is recorded,
+    # including the failed registrations above.
+    assert guard.verify_audit_log()["pass"]
+    assert [e["action"] for e in guard.audit_log].count("register") == 5
