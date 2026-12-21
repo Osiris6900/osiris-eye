@@ -5,6 +5,8 @@ not written. A stale or missing mark fails closed instead of inventing a P&L.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from typing import Any
@@ -12,20 +14,51 @@ from typing import Any
 from . import paper_execution as ledger
 
 
-def stress_paper_book(as_of: object, shocks: object) -> dict[str, Any]:
+def _loss_limit(loss_limit: object) -> Decimal | None:
+    if loss_limit is None:
+        return None
+    if isinstance(loss_limit, bool) or not isinstance(loss_limit, str):
+        raise ValueError("invalid_stress_loss_limit")
+    try:
+        number = Decimal(loss_limit)
+    except InvalidOperation as exc:
+        raise ValueError("invalid_stress_loss_limit") from exc
+    if not number.is_finite() or number < 0:
+        raise ValueError("invalid_stress_loss_limit")
+    return number
+
+
+def stress_paper_book(as_of: object, shocks: object,
+                      loss_limit: object = None) -> dict[str, Any]:
     when = ledger._parse_time(as_of)
     if when is None or not isinstance(as_of, str):
         raise ValueError("invalid_stress_time")
     parsed = _shocks(shocks)
+    limit = _loss_limit(loss_limit)
+    # Reproducibility binding: the exact inputs this report was computed
+    # from, so a reviewer can re-run and compare digests (#388).
+    digest = hashlib.sha256(json.dumps({
+        "as_of": as_of,
+        "shocks": {s: ledger._canonical(parsed[s]) for s in sorted(parsed)},
+        "loss_limit": None if limit is None else ledger._canonical(limit),
+    }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     report = {
         "state": "unavailable",
         "reason": "not_configured",
         "positions": [],
+        "held_count": None,
         "current_unrealized_pnl": None,
         "stressed_unrealized_pnl": None,
         "pnl_change": None,
+        "loss_limit": None if limit is None else ledger._canonical(limit),
+        # Unknown until the book is readable: never report "no breach"
+        # for a book that could not be stressed.
+        "breach": None,
+        "breach_evaluable": False,
+        "input_digest": digest,
         "book_mutated": False,
         "live_execution": False,
+        "live_trading_authorized": False,
     }
     try:
         ledger._database()
@@ -66,7 +99,8 @@ def stress_paper_book(as_of: object, shocks: object) -> dict[str, Any]:
         mark = marks.get(symbol)
         shock = parsed["*"] if "*" in parsed else parsed[symbol]
         if mark is None or not ledger._fresh(account, mark["observed_at"], as_of):
-            report.update(state="incomplete", reason="mark_required", positions=[])
+            report.update(state="incomplete", reason="mark_required",
+                          positions=[], held_count=len(held))
             return report
         qty = Fraction(Decimal(row["quantity"]))
         average = Fraction(Decimal(row["average_cost"]))
@@ -87,13 +121,17 @@ def stress_paper_book(as_of: object, shocks: object) -> dict[str, Any]:
             "current_unrealized_pnl": ledger._canonical(ledger._finite_decimal(now_pnl)),
             "stressed_unrealized_pnl": ledger._canonical(ledger._finite_decimal(next_pnl)),
         })
+    change = stressed - current
     report.update({
         "state": "ready",
         "reason": None,
         "positions": rows,
+        "held_count": len(held),
         "current_unrealized_pnl": ledger._canonical(ledger._finite_decimal(current)),
         "stressed_unrealized_pnl": ledger._canonical(ledger._finite_decimal(stressed)),
-        "pnl_change": ledger._canonical(ledger._finite_decimal(stressed - current)),
+        "pnl_change": ledger._canonical(ledger._finite_decimal(change)),
+        "breach": None if limit is None else bool(change < -Fraction(limit)),
+        "breach_evaluable": limit is not None,
     })
     return report
 
@@ -113,7 +151,11 @@ def _shocks(shocks: object) -> dict[str, Decimal]:
             raise ValueError("invalid_stress_shock") from exc
         if not number.is_finite() or number <= -1 or number > 5:
             raise ValueError("invalid_stress_shock")
-        parsed[symbol.strip().upper() if symbol != "*" else "*"] = number
+        key = symbol.strip().upper()
+        if key in parsed:
+            # {"btc": .., "BTC": ..} must not silently keep the last shock.
+            raise ValueError("duplicate_stress_shock")
+        parsed[key] = number
     if "*" in parsed and len(parsed) != 1:
         raise ValueError("mixed_stress_scope")
     return parsed
