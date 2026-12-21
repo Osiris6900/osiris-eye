@@ -10,7 +10,7 @@ from osiris_api.paper_integration import PaperSignalRequest, observation_message
 
 
 def signed_payload(**overrides):
-    payload = dict(peer_id="peer-a", instrument="BTC-USD", observed_at=int(time.time()),
+    payload = dict(schema="osiris.paper-signal.v2", peer_id="peer-a", instrument="BTC-USD", observed_at=int(time.time()),
                    price=100.0, signal=0.8, quantity=1.0,
                    current_position_notional=0.0, daily_pnl=0.0)
     payload.update(overrides)
