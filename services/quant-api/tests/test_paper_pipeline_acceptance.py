@@ -187,10 +187,10 @@ def test_delayed_latest_candle_uses_fresh_contiguous_prior_window(account):
 
 
 def test_http_success_uses_same_ledger_for_fill_and_status(account, monkeypatch):
-    monkeypatch.setenv("OSIRIS_API_TOKEN", "pipeline-test")
+    monkeypatch.setenv("OSIRIS_API_TOKEN", "pipeline-test-token")
     current = datetime.now(timezone.utc)
     client = TestClient(app)
-    headers = {"Authorization": "Bearer pipeline-test"}
+    headers = {"Authorization": "Bearer pipeline-test-token"}
     with patch.object(CoinbasePublicMarketDataAdapter, "fetch_bars", return_value=bars(now=current)):
         response = client.post("/paper/pipeline/run", headers=headers, json={"quantity": "2", "fee": "1"})
         assert response.status_code == 200, response.text

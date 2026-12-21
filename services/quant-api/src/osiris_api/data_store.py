@@ -186,3 +186,22 @@ class ResearchStore:
                 ORDER BY event_time DESC, available_at DESC, id DESC LIMIT ?
             """, (dataset, cutoff, cutoff, limit)).fetchall()
         return [self._serialize(row) for row in rows]
+
+    def probe(self) -> bool:
+        """True only if the database answers and the schema is present.
+
+        Read-only: never creates the file or tables as a side effect of a
+        health check (a missing file is a failed probe, not a fresh store).
+        """
+        if self.database_path != ":memory:" and not Path(
+                self.database_path).is_file():
+            return False
+        try:
+            with self._connect() as connection:
+                row = connection.execute(
+                    "SELECT 1 FROM sqlite_master "
+                    "WHERE type='table' AND name='observations'"
+                ).fetchone()
+                return row is not None
+        except sqlite3.Error:
+            return False

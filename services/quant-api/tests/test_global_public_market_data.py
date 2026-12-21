@@ -15,8 +15,8 @@ class Response:
         return self
     def __exit__(self, *args):
         return False
-    def read(self):
-        return self.body
+    def read(self, size=-1):
+        return self.body if size is None or size < 0 else self.body[:size]
 
 
 def test_binance_public_adapter_normalizes_klines(monkeypatch):

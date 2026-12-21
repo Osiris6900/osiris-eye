@@ -35,6 +35,9 @@ def model_governance(reference,current,threshold=1):
     return {"normalized_mean_shift":shift,"status":"review_required" if shift>t else "within_threshold","deployment_authorized":False}
 
 def knowledge_graph(nodes,edges):
+    if not isinstance(nodes,(list,tuple)) or not isinstance(edges,(list,tuple)) \
+            or any(not isinstance(x,dict) for x in (*nodes,*edges)):
+        raise ValueError("nodes and edges must be lists of objects")
     ids=[str(x.get("id","")) for x in nodes]
     if any(not x for x in ids) or len(ids)!=len(set(ids)): raise ValueError("node ids must be unique and non-empty")
     known=set(ids); bad=[i for i,e in enumerate(edges) if e.get("source") not in known or e.get("target") not in known or not e.get("relation")]
@@ -71,6 +74,8 @@ def monte_carlo(mu,vol,periods=20,paths=1000,seed=7):
     return {"paths":k,"periods":n,"mean":mean(out),"p05":out[int(.05*(k-1))],"median":out[k//2],"p95":out[int(.95*(k-1))],"assumption":"iid_gaussian","forecast_or_guarantee":False}
 
 def news_audit(items):
+    if not isinstance(items,(list,tuple)) or any(not isinstance(x,dict) for x in items):
+        raise ValueError("items must be a list of objects")
     issues=[]
     for i,x in enumerate(items):
         if not all(x.get(k) for k in ("source","published_at","event_time","headline")): issues.append({"index":i,"code":"missing_provenance"})
@@ -110,7 +115,9 @@ def compute_plan(tasks,workers):
     return {"tasks":n,"workers":w,"tasks_per_worker_ceiling":(n+w-1)//w,"distributed_execution":"not_started","runtime_measured":False}
 
 def incident_assessment(checks):
-    if not checks: raise ValueError("checks required")
+    if not isinstance(checks,(list,tuple)) or not checks \
+            or any(not isinstance(c,dict) for c in checks):
+        raise ValueError("checks required")
     allowed={"healthy","degraded","down","unknown"}; incidents=[]
     for c in checks:
         if c.get("status") not in allowed: raise ValueError("invalid component status")

@@ -150,11 +150,14 @@ class BinancePublicMarketDataAdapter:
     def __init__(self, *, interval: str = "1m", timeout_seconds: float = 8.0) -> None:
         if interval not in {"1m", "5m", "15m", "1h", "4h", "1d"}:
             raise ValueError("unsupported_binance_interval")
-        if not 1 <= timeout_seconds <= 30:
+        if type(timeout_seconds) not in (int, float) \
+                or not 1 <= timeout_seconds <= 30:
             raise ValueError("invalid_http_timeout")
         self.interval, self.timeout_seconds = interval, timeout_seconds
 
     def fetch_bars(self, symbol: str, start: str, end: str) -> list[dict[str, Any]]:
+        if not isinstance(symbol, str):
+            raise ValueError("invalid_binance_symbol")
         product = symbol.strip().upper()
         if not re.fullmatch(r"[A-Z0-9]{5,20}", product):
             raise ValueError("invalid_binance_symbol")
@@ -170,14 +173,17 @@ class BinancePublicMarketDataAdapter:
             "startTime": int(first.timestamp() * 1000),
             "endTime": int(last.timestamp() * 1000), "limit": 1000,
         })
-        payload = json.loads(_get(
-            f"https://api.binance.com/api/v3/klines?{query}",
-            timeout=self.timeout_seconds,
-        ).decode("utf-8"))
+        try:
+            payload = json.loads(_get(
+                f"https://api.binance.com/api/v3/klines?{query}",
+                timeout=self.timeout_seconds,
+            ).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("invalid_binance_klines_response") from exc
         if not isinstance(payload, list) or len(payload) > 1000:
             raise ValueError("invalid_binance_klines_response")
         available = datetime.now(timezone.utc).isoformat()
-        bars = []
+        bars, seen = [], set()
         for row in payload:
             if not isinstance(row, list) or len(row) != 12:
                 raise ValueError("invalid_binance_kline")
@@ -194,8 +200,11 @@ class BinancePublicMarketDataAdapter:
                     raise ValueError("binance_kline_outside_requested_range")
             except (OverflowError, OSError) as exc:
                 raise ValueError("invalid_binance_kline_timestamp") from exc
+            if bar["event_time"] in seen:
+                raise ValueError("duplicate_binance_kline")
+            seen.add(bar["event_time"])
             bars.append(bar)
-        return bars
+        return sorted(bars, key=lambda bar: bar["event_time"])
 
 
 class KrakenPublicMarketDataAdapter:
@@ -265,11 +274,14 @@ class StooqDailyMarketDataAdapter:
     mode = "public"
 
     def __init__(self, *, timeout_seconds: float = 10.0) -> None:
-        if not 1 <= timeout_seconds <= 30:
+        if type(timeout_seconds) not in (int, float) \
+                or not 1 <= timeout_seconds <= 30:
             raise ValueError("invalid_http_timeout")
         self.timeout_seconds = timeout_seconds
 
     def fetch_bars(self, symbol: str, start: str, end: str) -> list[dict[str, Any]]:
+        if not isinstance(symbol, str):
+            raise ValueError("invalid_stooq_symbol")
         ticker = symbol.strip().lower()
         if not re.fullmatch(r"[a-z0-9.^_-]{1,24}", ticker):
             raise ValueError("invalid_stooq_symbol")
@@ -284,13 +296,21 @@ class StooqDailyMarketDataAdapter:
             if not reader.fieldnames or not {"Date", "Open", "High", "Low", "Close", "Volume"}.issubset(reader.fieldnames):
                 raise ValueError("invalid_stooq_csv_header")
             available = datetime.now(timezone.utc).isoformat()
-            bars = []
+            bars, seen = [], set()
             for row in reader:
                 day = datetime.strptime(row["Date"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                # Never return bars outside the requested window: a row
+                # after `end` is future data relative to the request
+                # (lookahead), whatever the upstream chose to send.
+                if day < first or day >= last:
+                    continue
+                if day in seen:
+                    raise ValueError("duplicate_stooq_bar")
+                seen.add(day)
                 bars.append(_bar(ticker.upper(), day, available, row["Open"], row["High"],
                                  row["Low"], row["Close"], row["Volume"]))
                 if len(bars) > 5000:
                     raise ValueError("stooq_response_exceeds_limit")
-            return bars
+            return sorted(bars, key=lambda bar: bar["event_time"])
         except (UnicodeDecodeError, KeyError, TypeError) as exc:
             raise ValueError("invalid_stooq_csv_response") from exc

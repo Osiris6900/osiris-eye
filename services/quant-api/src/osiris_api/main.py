@@ -92,6 +92,14 @@ async def require_api_token(request: Request, call_next):
 
     configured_token = os.getenv("OSIRIS_API_TOKEN", "")
     production = os.getenv("OSIRIS_ENV", "development").lower() in {"production", "prod"}
+    if configured_token and len(configured_token) < 16:
+        # A short token is a misconfiguration, not a credential: fail
+        # closed in every environment instead of accepting a
+        # brute-forceable bearer token (no rate limiting here).
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "API unavailable: OSIRIS_API_TOKEN must be at least 16 characters"},
+        )
     if not configured_token:
         if production:
             return JSONResponse(
@@ -205,9 +213,21 @@ def guarded(fn, *args, **kwargs):
 @app.get("/health")
 def health():
     from .control_plane.clock import current_clock_health
-    return {"status": "ok", "mode": "research_only", "live_execution": False,
-            "data_store": "sqlite", "module_count": len(MODULES),
-            "clock_health": current_clock_health()}
+    clock = current_clock_health()
+    store_ok = store.probe()
+    # "ok" is earned: the store must answer its probe and the host clock
+    # must read healthy. A degraded/unknown clock or a dead store is
+    # reported as degraded (503 when the store itself is down), never
+    # papered over with a hardcoded ok.
+    status = "ok" if store_ok and clock.get("status") == "healthy" \
+        else "degraded"
+    body = {"status": status, "mode": "research_only",
+            "live_execution": False,
+            "data_store": "sqlite" if store_ok else "unavailable",
+            "module_count": len(MODULES), "clock_health": clock}
+    if not store_ok:
+        return JSONResponse(status_code=503, content=body)
+    return body
 
 
 @app.get("/platform/modules")

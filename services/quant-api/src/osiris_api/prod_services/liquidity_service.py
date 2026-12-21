@@ -6,9 +6,15 @@ cache hit returns the same dict shape as a miss (previously it returned a
 bare float and a miss incorrectly reported ``cached=True``).
 """
 import math
+import threading
 import time
 
 _cache: dict = {}
+_cache_lock = threading.Lock()
+# Bounded: keys are caller-supplied arrays, so an unbounded cache is a
+# memory-exhaustion vector for any authenticated caller.
+_MAX_CACHE_ENTRIES = 256
+_MAX_OBSERVATIONS = 100_000
 
 
 def _validated(returns, volumes):
@@ -16,11 +22,16 @@ def _validated(returns, volumes):
         raise ValueError("returns and volumes must be sequences")
     if not returns or len(returns) != len(volumes):
         raise ValueError("equal non-empty arrays required")
+    if len(returns) > _MAX_OBSERVATIONS:
+        raise ValueError("too many observations")
     pairs = []
     for r, v in zip(returns, volumes):
-        if isinstance(r, bool) or isinstance(v, bool):
+        if isinstance(r, (bool, str, bytes)) or isinstance(v, (bool, str, bytes)):
             raise ValueError("numeric values required")
-        r, v = float(r), float(v)
+        try:
+            r, v = float(r), float(v)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("numeric values required") from None
         if not (math.isfinite(r) and math.isfinite(v)):
             raise ValueError("values must be finite")
         if v < 0:
@@ -32,17 +43,26 @@ def _validated(returns, volumes):
 
 
 def amihud_with_cache(returns, volumes, ttl: float = 60.0) -> dict:
-    if not math.isfinite(ttl) or ttl < 0:
+    if isinstance(ttl, bool) or not isinstance(ttl, (int, float)) \
+            or not math.isfinite(ttl) or ttl < 0:
         raise ValueError("ttl must be finite and non-negative")
     pairs = _validated(returns, volumes)
     key = tuple(pairs)
     now = time.time()
-    hit = _cache.get(key)
-    if hit is not None and ttl > 0 and now - hit["ts"] < ttl:
-        return {"amihud": hit["amihud"], "cached": True,
-                "observations": len(pairs), "live_trading_authorized": False}
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit is not None and ttl > 0 and now - hit["ts"] < ttl:
+            return {"amihud": hit["amihud"], "cached": True,
+                    "observations": len(pairs),
+                    "live_trading_authorized": False}
     vals = [abs(r) / v for r, v in pairs if v > 0]
     result = sum(vals) / len(vals)
-    _cache[key] = {"amihud": result, "ts": now}
+    if not math.isfinite(result):
+        raise ValueError("amihud result is not finite")
+    with _cache_lock:
+        _cache.pop(key, None)
+        while len(_cache) >= _MAX_CACHE_ENTRIES:
+            _cache.pop(next(iter(_cache)))  # evict oldest
+        _cache[key] = {"amihud": result, "ts": now}
     return {"amihud": result, "cached": False,
             "observations": len(pairs), "live_trading_authorized": False}

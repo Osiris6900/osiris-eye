@@ -278,7 +278,23 @@ def r_attr(p: dict[str, Any] = Body(...)):
 
 @router.get("/command/snapshot")
 def r_cmd():
-    return command.snapshot({"p2p": "ok", "risk": "foundation", "api": "ok"})
+    # No live module registry is wired here; this used to snapshot three
+    # hardcoded statuses (p2p/api "ok") and always report healthy.
+    # Fail closed as unknown; POST aggregates caller-supplied statuses.
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=503, content={
+        "overall_status": "unknown",
+        "reason": "module_health_registry_not_configured",
+        "healthy": None, "degraded": None, "total": None,
+        "live_trading_authorized": False, "research_primitive": True})
+
+
+@router.post("/command/snapshot")
+def r_cmd_aggregate(p: dict[str, Any] = Body(...)):
+    _require(p, "modules")
+    result = _guarded(command.snapshot, p["modules"])
+    return {**result, "source": "caller_supplied",
+            "independently_verified": False}
 
 
 @router.post("/capital/risk-budget")

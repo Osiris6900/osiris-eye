@@ -9,13 +9,16 @@ client = TestClient(app)
 def test_health_is_research_only():
     response = client.get("/health")
     assert response.status_code == 200
+    clock = current_clock_health()
+    # Status is earned, not hardcoded: ok only when the clock reads
+    # healthy (the store probe must pass for a 200 at all).
     assert response.json() == {
-        "status": "ok",
+        "status": "ok" if clock.get("status") == "healthy" else "degraded",
         "mode": "research_only",
         "live_execution": False,
         "data_store": "sqlite",
         "module_count": 107,
-        "clock_health": current_clock_health(),
+        "clock_health": clock,
     }
 
 
