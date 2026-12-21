@@ -1,9 +1,12 @@
 """Versioned local keys and an explicit HTTPS HashiCorp Vault KV-v2 client.
 
-Operators load a key ring from ``env:NAME`` or ``file:PATH``. Each key has a
-purpose, key id, and version. Decryption and signature verification accept
-retired versions. New encryption and signing use only the active version.
-Secret values are not logged, returned, or included in ``repr``.
+Operators load a key ring from the environment only (``env:NAME``; see
+docs/KEY_CUSTODY.md). Python never reads or writes a private key file:
+``file:`` sources, ``OSIRIS_KEY_RING_FILE``, and ring-file provisioning are
+refused fail-closed. Each key has a purpose, key id, and version.
+Decryption and signature verification accept retired versions. New
+encryption and signing use only the active version. Secret values are not
+logged, returned, or included in ``repr``.
 """
 
 from __future__ import annotations
@@ -15,7 +18,6 @@ import json
 import logging
 import os
 import secrets
-import stat
 from collections.abc import Mapping
 from urllib.parse import quote, urlsplit
 
@@ -23,8 +25,10 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from ..secret_redaction import SecretRedactionFilter, install_log_redaction
 from .custody import sign_bundle, verify_bundle
 from .database import Database, identifier
+
 
 SCHEMA = "osiris.key-ring.v1"
 _MAX_DOCUMENT = 1_048_576
@@ -84,17 +88,6 @@ class KeyVersion:
             self.purpose, self.key_id, self.version, "retired", self.algorithm, self.material
         )
 
-    def export(self) -> dict:
-        return {
-            "purpose": self.purpose,
-            "key_id": self.key_id,
-            "version": self.version,
-            "status": self.status,
-            "algorithm": self.algorithm,
-            "encoding": "base64",
-            "material": base64.b64encode(self.material).decode(),
-        }
-
     def public(self) -> dict:
         return {
             "purpose": self.purpose,
@@ -111,57 +104,10 @@ class KeyVersion:
     __str__ = __repr__
 
 
-class SecretRedactionFilter(logging.Filter):
-    """Replace configured secret strings in log records. ``repr`` stays empty."""
-
-    def __init__(self, values):
-        super().__init__()
-        texts: list[str] = []
-        blobs: set[bytes] = set()
-        for item in values:
-            if isinstance(item, bytes):
-                if len(item) >= 8:
-                    blobs.add(item)
-                encoded = base64.b64encode(item).decode()
-                texts.append(encoded)
-                try:
-                    texts.append(item.decode("utf-8"))
-                except UnicodeDecodeError:
-                    pass
-            elif isinstance(item, str):
-                texts.append(item)
-        self._texts = tuple(dict.fromkeys(text for text in texts if len(text) >= 8))
-        self._blobs = blobs
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        record.msg = self._redact(record.msg)
-        if isinstance(record.args, tuple):
-            record.args = tuple(self._redact(item) for item in record.args)
-        elif isinstance(record.args, dict):
-            record.args = {key: self._redact(value) for key, value in record.args.items()}
-        return True
-
-    def _redact(self, value):
-        if isinstance(value, bytes) and value in self._blobs:
-            return b"[redacted]"
-        if isinstance(value, str):
-            for secret in self._texts:
-                value = value.replace(secret, "[redacted]")
-            return value
-        return value
-
-    def __repr__(self) -> str:
-        return "SecretRedactionFilter(secrets='[redacted]')"
-
-    __str__ = __repr__
-
-
 def _attach_redaction(ring: KeyRing) -> None:
-    logger = logging.getLogger("osiris_api.control_plane.secrets")
-    for item in list(logger.filters):
-        if isinstance(item, SecretRedactionFilter):
-            logger.removeFilter(item)
-    logger.addFilter(SecretRedactionFilter(ring.redaction_values()))
+    # Ring material joins the central env-secret redaction on root/app
+    # loggers, not just this module's logger.
+    install_log_redaction(ring.redaction_values())
 
 
 def _placeholder(material: bytes) -> bool:
@@ -307,7 +253,7 @@ def _parse_version(row: object) -> KeyVersion:
 
 
 def parse_key_ring(document: str) -> KeyRing:
-    """Parse one key-ring document. The same document is used for env and file."""
+    """Parse one key-ring document supplied through the environment."""
 
     if not isinstance(document, str) or len(document) > _MAX_DOCUMENT:
         _refuse("invalid_key_ring")
@@ -325,33 +271,8 @@ def parse_key_ring(document: str) -> KeyRing:
     return KeyRing([_parse_version(row) for row in payload["keys"]])
 
 
-def _read_key_file(path: str) -> str:
-    if not isinstance(path, str) or not path or "\x00" in path:
-        _refuse("invalid_key_source")
-    try:
-        info = os.lstat(path)
-    except OSError:
-        _refuse("key_file_unreadable")
-    if stat.S_ISLNK(info.st_mode):
-        _refuse("key_file_symlink")
-    if not stat.S_ISREG(info.st_mode):
-        _refuse("key_file_not_regular")
-    mode = stat.S_IMODE(info.st_mode)
-    if mode & stat.S_IROTH:
-        _refuse("key_file_world_readable")
-    if mode & stat.S_IWOTH:
-        _refuse("key_file_world_writable")
-    if info.st_size > _MAX_DOCUMENT:
-        _refuse("invalid_key_ring")
-    try:
-        with open(path, encoding="utf-8") as handle:
-            return handle.read()
-    except OSError:
-        _refuse("key_file_unreadable")
-
-
 def load_key_ring(source: str, *, environ: Mapping[str, str] | None = None) -> KeyRing:
-    """Load ``env:NAME`` or ``file:PATH``. Both paths parse one key-ring document."""
+    """Load ``env:NAME`` only. ``file:`` sources are refused fail-closed."""
 
     if not isinstance(source, str):
         _refuse("invalid_key_source")
@@ -359,7 +280,7 @@ def load_key_ring(source: str, *, environ: Mapping[str, str] | None = None) -> K
     if separator != ":" or not rest or kind not in {"env", "file"}:
         _refuse("invalid_key_source")
     if kind == "file":
-        return parse_key_ring(_read_key_file(rest))
+        _refuse("key_file_refused")
     env = os.environ if environ is None else environ
     if not env.get(rest):
         _refuse("key_source_missing")
@@ -400,13 +321,14 @@ def load_configured_key_ring(environ: Mapping[str, str] | None = None) -> KeyRin
     """
 
     env = os.environ if environ is None else environ
-    file_path = env.get("OSIRIS_KEY_RING_FILE", "")
+    if env.get("OSIRIS_KEY_RING_FILE", ""):
+        # Legacy file custody is refused, never silently ignored: ignoring
+        # it could start the process with no key (or a different key).
+        _refuse("key_file_refused")
     inline = env.get("OSIRIS_KEY_RING", "")
     legacy = env.get("OSIRIS_CONTROL_MASTER_KEY", "")
-    if sum(bool(item) for item in (file_path, inline, legacy)) > 1:
+    if inline and legacy:
         _refuse("ambiguous_key_source")
-    if file_path:
-        return load_key_ring("file:" + file_path, environ=env)
     if inline:
         return load_key_ring("env:OSIRIS_KEY_RING", environ=env)
     if legacy:
@@ -479,36 +401,14 @@ def rotate_purpose(ring: KeyRing, purpose: str, key_id: str) -> KeyRing:
 
 
 def write_key_ring(path: str, ring: KeyRing) -> None:
-    """Write a new ring as a private regular file. The bytes are not logged."""
+    """Refuse: Python never writes private key material to a file.
 
-    if not isinstance(path, str) or not path or "\x00" in path:
-        _refuse("invalid_key_source")
-    if os.path.lexists(path):
-        _refuse("key_file_exists")
-    raw = json.dumps(
-        {"schema": SCHEMA, "keys": [item.export() for item in ring.all()]}, indent=2
-    ).encode() + b"\n"
-    try:
-        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except OSError:
-        _refuse("key_file_unreadable")
-    try:
-        os.write(descriptor, raw)
-    except OSError:
-        os.close(descriptor)
-        os.unlink(path)
-        _refuse("key_file_unreadable")
-    else:
-        os.close(descriptor)
-    try:
-        os.chmod(path, 0o600)
-        info = os.lstat(path)
-    except OSError:
-        os.unlink(path)
-        _refuse("key_file_unreadable")
-    if stat.S_ISLNK(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
-        os.unlink(path)
-        _refuse("key_file_world_readable")
+    Provision the ring through the operator's secret manager and inject it
+    as ``OSIRIS_KEY_RING`` (docs/KEY_CUSTODY.md). Kept as an explicit
+    refusal so legacy callers fail closed instead of writing key files.
+    """
+
+    _refuse("key_file_refused")
 
 
 def active_secret(ring: KeyRing, purpose: str) -> str:
@@ -609,36 +509,18 @@ def run_keys_action(
 ) -> dict:
     """Validate, provision, rotate, or re-encrypt. The result never contains key bytes."""
 
+    if from_ring or output:
+        # Ring files are refused in both directions (read and write).
+        _refuse("key_file_refused")
     if action == "validate":
-        if from_ring:
-            ring = load_key_ring("file:" + from_ring, environ=environ)
-            return {"action": "validate", "configured": True, "keys": ring.public_rows()}
         described = validate_startup_keys(environ)
         return {"action": "validate", **described}
     if action in {"init", "rotate"}:
-        if not purpose or not key_id or not output:
-            _refuse("key_id_required")
-        if action == "init":
-            base = load_key_ring("file:" + from_ring) if from_ring else None
-            ring = add_purpose(base, purpose, key_id)
-        elif from_ring:
-            ring = rotate_purpose(load_key_ring("file:" + from_ring), purpose, key_id)
-        else:
-            current = load_configured_key_ring(environ)
-            if current is None:
-                _refuse("key_ring_required")
-            ring = rotate_purpose(current, purpose, key_id)
-        write_key_ring(output, ring)
-        active = ring.active(purpose)
-        return {
-            "action": action,
-            "output": output,
-            "purpose": purpose,
-            "active_key_id": active.key_id,
-            "active_version": active.version,
-            "configured": True,
-            "keys": ring.public_rows(),
-        }
+        # Generating material here would require handing it back through a
+        # file, stdout, or a response -- all custody leaks. Provisioning
+        # and rotation happen in the operator's secret manager; this
+        # process only consumes the env-injected ring and re-encrypts.
+        _refuse("key_provisioning_external")
     if action == "reencrypt":
         if not database:
             _refuse("control_database_required")

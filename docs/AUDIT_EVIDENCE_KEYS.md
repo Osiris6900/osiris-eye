@@ -23,36 +23,30 @@ checkpoint that does not match the chain is `tampered`.
 
 ## Provision a key
 
-Run this on the operator workstation. Leave the private key outside the
-repository and off hosts that only verify.
+Key custody is environment-only (see `docs/KEY_CUSTODY.md`): Python never
+reads a private key file. Generate the key in your secret manager or on the
+operator workstation, keep the private seed there, and inject it as
+`OSIRIS_AUDIT_SIGNING_KEY` (standard-base64 32-byte seed or PKCS8 PEM text).
+The legacy `OSIRIS_AUDIT_SIGNING_KEY_FILE` is refused fail-closed
+(`key_file_refused`): checkpoints stay unsigned and verification stays
+`unverifiable` until it is unset.
+
+The *public* verifying key may still be a file
+(`OSIRIS_AUDIT_VERIFYING_KEY_FILE`, SubjectPublicKeyInfo PEM or raw 32-byte
+public key; symlinks refused). A verifier does not need the private key.
+Do not put the private key on the command line, in chat, or in this repo.
 
 ```bash
-python -c "from pathlib import Path; from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey; from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat; key = Ed25519PrivateKey.generate(); Path('audit-signing-key.pem').write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())); Path('audit-verify-key.pem').write_bytes(key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo))"
-chmod 600 audit-signing-key.pem
-```
-
-Point the process at those files. Both variables are unset by default. With
-neither file set, checkpoints and bundles say `unsigned` and verification
-returns `unverifiable`. The process does not invent a key and does not exit
-because the variable is empty.
-
-```bash
-export OSIRIS_AUDIT_SIGNING_KEY_FILE=/var/lib/osiris/keys/audit-signing-key.pem
+export OSIRIS_AUDIT_SIGNING_KEY=<base64-seed-or-PEM-from-secret-manager>
 export OSIRIS_AUDIT_VERIFYING_KEY_FILE=/var/lib/osiris/keys/audit-verify-key.pem
 export OSIRIS_AUDIT_ACTOR=osiris-quant-api
 export OSIRIS_AUDIT_ANCHOR_PATH=/var/lib/osiris/anchors/phase16.json
 ```
 
-`OSIRIS_AUDIT_ACTOR` is the service identity stamped into new phase 16 events
-and into checkpoints. It is not read from the request body. If it is unset, the
-actor is `service:quant-api` and `actor_authentication_verified` stays false.
-
-The signing file may be a PKCS8 PEM or a 32-byte seed (raw or standard base64).
-The verifying file may be a SubjectPublicKeyInfo PEM or the raw 32-byte public
-key. A verifier does not need the private key. Do not put the private key on
-the command line.
-
-Accepted key paths are regular files. Symlinks are refused.
+Both key variables are unset by default. With no signing key, checkpoints
+and bundles say `unsigned` and verification returns `unverifiable`. The
+process does not invent a key and does not exit because the variable is
+empty.
 
 ## Write and check an anchor
 
@@ -98,5 +92,5 @@ claims a token or a contacted authority is not accepted as time evidence.
 ## Limits
 
 This is not a hardware security module, a WORM volume, or a human identity
-provider. Custody of the signing key is package 58. Hash integrity is not proof
+provider. Custody rules are in `docs/KEY_CUSTODY.md`. Hash integrity is not proof
 that an event was true. `live_trading_authorized` and live execution stay false.

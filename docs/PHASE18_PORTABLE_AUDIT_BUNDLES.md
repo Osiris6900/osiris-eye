@@ -12,7 +12,7 @@ the head hash, and checkpoint-to-event correspondence.
 
 The export endpoint returns the complete evidence bundle; preserve the exact
 JSON bytes in independently controlled storage. The SHA-256 `bundle_hash` is
-the integrity digest. When `OSIRIS_AUDIT_SIGNING_KEY_FILE` is set, the export
+the integrity digest. When `OSIRIS_AUDIT_SIGNING_KEY` is set (env only; see `docs/KEY_CUSTODY.md`), the export
 adds an Ed25519 `signature_envelope` over that hash. When it is unset, the
 bundle is `signature_status: unsigned` and `signed: false`. `status` remains
 the hash result. `evidence_status` is `ok` only for a verified signature over

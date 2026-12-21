@@ -39,12 +39,15 @@ SCRIPT = ROOT / "scripts" / "verify_audit_evidence.py"
 def _keys(tmp_path, monkeypatch):
     tmp_path.mkdir(parents=True, exist_ok=True)
     key = Ed25519PrivateKey.generate()
-    private = tmp_path / "audit-signing-key.pem"
+    # Env-only custody: the private seed exists only in the environment,
+    # never as a file Python reads (docs/KEY_CUSTODY.md).
+    private = base64.b64encode(
+        key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+    ).decode()
     public = tmp_path / "audit-verify-key.pem"
-    private.write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
     public.write_bytes(key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo))
-    private.chmod(0o600)
-    monkeypatch.setenv("OSIRIS_AUDIT_SIGNING_KEY_FILE", str(private))
+    monkeypatch.delenv("OSIRIS_AUDIT_SIGNING_KEY_FILE", raising=False)
+    monkeypatch.setenv("OSIRIS_AUDIT_SIGNING_KEY", private)
     monkeypatch.setenv("OSIRIS_AUDIT_VERIFYING_KEY_FILE", str(public))
     monkeypatch.setenv("OSIRIS_AUDIT_ACTOR", "osiris-quant-api")
     monkeypatch.delenv("OSIRIS_AUDIT_ANCHOR_PATH", raising=False)
@@ -106,7 +109,7 @@ def test_phase16_stamps_server_actor_and_ignores_caller_links(signed, tmp_path):
 def test_signed_paper_checkpoint_verifies_with_public_key_only(signed, tmp_path, monkeypatch):
     database = _paper(tmp_path, monkeypatch)
     anchor = _anchor(database, tmp_path)
-    monkeypatch.delenv("OSIRIS_AUDIT_SIGNING_KEY_FILE")
+    monkeypatch.delenv("OSIRIS_AUDIT_SIGNING_KEY")
     result = verify_evidence(
         "paper", database=str(database), anchor=str(anchor), public_key_path=str(signed["public"]),
     )
@@ -221,6 +224,7 @@ def test_bad_signature_is_tampered(signed, tmp_path, monkeypatch):
 
 
 def test_missing_key_is_unsigned_and_unverifiable(tmp_path, monkeypatch):
+    monkeypatch.delenv("OSIRIS_AUDIT_SIGNING_KEY", raising=False)
     monkeypatch.delenv("OSIRIS_AUDIT_SIGNING_KEY_FILE", raising=False)
     monkeypatch.delenv("OSIRIS_AUDIT_VERIFYING_KEY_FILE", raising=False)
     monkeypatch.setenv("OSIRIS_AUDIT_ACTOR", "osiris-quant-api")
@@ -239,13 +243,14 @@ def test_missing_key_is_unsigned_and_unverifiable(tmp_path, monkeypatch):
 
     private, public = _keys(tmp_path / "later", monkeypatch)
     signed_anchor = _anchor(database, tmp_path, "signed.json")
-    monkeypatch.delenv("OSIRIS_AUDIT_SIGNING_KEY_FILE")
+    monkeypatch.delenv("OSIRIS_AUDIT_SIGNING_KEY")
     monkeypatch.delenv("OSIRIS_AUDIT_VERIFYING_KEY_FILE")
     missing = verify_evidence("paper", database=str(database), anchor=str(signed_anchor))
     assert missing["status"] == "unverifiable"
     assert missing["signature_status"] == "unverified"
     assert missing["signed"] is False
-    assert private.is_file() and public.is_file()
+    assert private and public.is_file()
+    assert not (tmp_path / "later" / "audit-signing-key.pem").exists()
 
 
 def test_phase15_caller_chain_is_never_ok():
@@ -312,7 +317,7 @@ def test_phase18_bundle_signature_fails_closed(signed, tmp_path, monkeypatch):
     assert checked["signed"] is True
     evidence = verify_evidence("phase18", bundle=signed_bundle, public_key_path=str(signed["public"]))
     assert evidence["status"] == "ok"
-    monkeypatch.delenv("OSIRIS_AUDIT_SIGNING_KEY_FILE")
+    monkeypatch.delenv("OSIRIS_AUDIT_SIGNING_KEY")
     monkeypatch.delenv("OSIRIS_AUDIT_VERIFYING_KEY_FILE")
     unsigned = export_audit_bundle(store, "evidence-002")
     assert unsigned["signed"] is False
@@ -404,7 +409,8 @@ def test_cli_verifies_offline_and_reports_tamper(signed, tmp_path, monkeypatch):
     database = _paper(tmp_path, monkeypatch)
     anchor = tmp_path / "cli.json"
     env = os.environ.copy()
-    env["OSIRIS_AUDIT_SIGNING_KEY_FILE"] = str(signed["private"])
+    env.pop("OSIRIS_AUDIT_SIGNING_KEY_FILE", None)
+    env["OSIRIS_AUDIT_SIGNING_KEY"] = signed["private"]
     env["OSIRIS_AUDIT_ACTOR"] = "osiris-quant-api"
     wrote = subprocess.run(
         [sys.executable, str(SCRIPT), "checkpoint", "--chain", "paper",
@@ -414,6 +420,7 @@ def test_cli_verifies_offline_and_reports_tamper(signed, tmp_path, monkeypatch):
     assert wrote.returncode == 0
     assert json.loads(wrote.stdout)["signed"] is True
     verify_env = os.environ.copy()
+    verify_env.pop("OSIRIS_AUDIT_SIGNING_KEY", None)
     verify_env.pop("OSIRIS_AUDIT_SIGNING_KEY_FILE", None)
     verify_env.pop("OSIRIS_AUDIT_VERIFYING_KEY_FILE", None)
     ok = subprocess.run(
