@@ -24,6 +24,8 @@ not duplicate, the scope/checklist/runbook material already in the tree.
 | #364 legacy import decision | `docs/workstreams/CANONICAL_PAPER_ACCOUNT.md` (import explicitly undecided) | `364-legacy-import-decision-record.md` | Owner decides import / archive-only / discard, with reconciliation evidence if importing |
 | Vendor entitlements #386 / #392 / #396 / #377 | `docs/release/T09_VENDOR_RIGHTS_CHECKLIST.md`, `docs/evidence/feed-licence-signoff.schema.json`, `scripts/check_vendor_entitlement_evidence.py` | `vendor-entitlement-request-checklist.md` — per-issue data-rights request form | Owner contracts each vendor; legal/compliance reviewer confirms rights in writing |
 
+| Token rotation / calendar coverage expiry | `docs/SECRETS_AND_KEY_MANAGEMENT.md` (key ring), `scripts/token_rotation.py` | `token-rotation-calendar-ops-runbook.md` — rotation order, verification, rollback, XNYS/NSE coverage-end refresh | Operator rotates values in the secret store and refreshes calendar sources before 2026-12-31 |
+
 ## Rules for every packet
 
 1. Copy the packet, fill the copy, keep the blank original blank. Never edit
