@@ -84,8 +84,8 @@ def resolve_signals(signals: object) -> dict:
 
 def _closed_refusal(code: str) -> dict:
     return {
-        "schema": "osiris.paper-signal-conflict.v1",
-        "policy_version": "paper-signal-conflict-fail-closed-v1",
+        "schema": "osiris.paper-signal-conflict.v2",
+        "policy_version": "paper-signal-conflict-fail-closed-v2",
         "resolution_outcome": "refused",
         "resolution": None,
         "refusal_reasons": [{"code": code}],
