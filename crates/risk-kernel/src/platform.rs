@@ -4,13 +4,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub fn historical_var(returns: &[f64], confidence: f64) -> Option<f64> {
-    if returns.is_empty() || !(0.0 < confidence && confidence < 1.0) { return None; }
+    // Non-finite returns are rejected, never sorted (partial_cmp on NaN
+    // would panic on unwrap).
+    if returns.is_empty() || returns.iter().any(|v| !v.is_finite())
+        || !(0.0 < confidence && confidence < 1.0) { return None; }
     let mut r = returns.to_vec(); r.sort_by(|a,b| a.partial_cmp(b).unwrap());
     let idx = ((1.0 - confidence) * (r.len() - 1) as f64).floor() as usize;
     Some(-r[idx])
 }
 pub fn historical_es(returns: &[f64], confidence: f64) -> Option<f64> {
-    if returns.is_empty() || !(0.0 < confidence && confidence < 1.0) { return None; }
+    if returns.is_empty() || returns.iter().any(|v| !v.is_finite())
+        || !(0.0 < confidence && confidence < 1.0) { return None; }
     let mut r = returns.to_vec(); r.sort_by(|a,b| a.partial_cmp(b).unwrap());
     let k = ((1.0 - confidence) * r.len() as f64).ceil().max(1.0) as usize;
     Some(-r[..k].iter().sum::<f64>() / k as f64)
@@ -78,24 +82,46 @@ impl ReplayGuard{
     pub fn admit(&mut self,id:&str)->bool{ if id.is_empty()||id.len()>128{return false;} self.seen.insert(id.to_string()) }
 }
 pub fn risk_budget(strategies:&[(String,f64)],total:f64,max_weight:f64) -> (HashMap<String,f64>,bool) {
-    let mut out=HashMap::new(); let mut capped=false; let mut norm=0.0;
-    for (id,share) in strategies { let w=share.min(max_weight); if *share>=max_weight{capped=true;} out.insert(id.clone(),w); norm+=w; }
-    if norm<=0.0 { return (out,capped); }
-    for v in out.values_mut(){ *v = *v/norm*total; }
+    // Cap is a ceiling: allocations are min(share, max_weight) * total and
+    // are never renormalized back above the cap. Invalid input allocates
+    // nothing (fail-closed).
+    let invalid = strategies.is_empty() || !total.is_finite() || total<=0.0
+        || !max_weight.is_finite() || max_weight<=0.0 || max_weight>1.0
+        || strategies.iter().any(|(id,share)| id.trim().is_empty()
+            || !share.is_finite() || *share<0.0)
+        || strategies.iter().map(|(_,share)| share).sum::<f64>() > 1.0+1e-9;
+    if invalid { return (HashMap::new(), false); }
+    let mut out=HashMap::new(); let mut capped=false;
+    for (id,share) in strategies {
+        if out.contains_key(id) { return (HashMap::new(), false); }
+        if *share>max_weight { capped=true; }
+        out.insert(id.clone(), share.min(max_weight)*total);
+    }
     (out,capped)
 }
 pub fn strategy_transition(state:&str,target:&str,backtest:bool,risk:bool) -> (bool,&'static str) {
     if target=="live"{ return (false,"live_execution_disabled"); }
-    let ok = match state { "draft"=>target=="backtest", "backtest"=>target=="paper"||target=="retired", "paper"=>target=="retired", _=>false };
+    // Promotion is draft -> backtest -> shadow -> paper; paper/shadow may
+    // roll back. Direct backtest -> paper skips shadow and is illegal.
+    let ok = match state {
+        "draft"=>matches!(target,"backtest"|"retired"),
+        "backtest"=>matches!(target,"shadow"|"retired"),
+        "shadow"=>matches!(target,"paper"|"backtest"|"retired"),
+        "paper"=>matches!(target,"shadow"|"backtest"|"retired"),
+        _=>false };
     if !ok { return (false,"illegal_transition"); }
+    if target=="shadow" && state=="backtest" && !backtest { return (false,"gate_not_passed"); }
     if target=="paper" && !(backtest&&risk){ return (false,"gate_not_passed"); }
     (true,"ok")
 }
 pub fn clock_evaluate(offset_ms:f64,max_ms:f64) -> (&'static str,bool) {
-    let healthy=offset_ms.abs()<=max_ms; (if healthy{"healthy"}else{"degraded"},!healthy)
+    let healthy=offset_ms.is_finite() && max_ms.is_finite() && max_ms>0.0
+        && offset_ms.abs()<=max_ms;
+    (if healthy{"healthy"}else{"degraded"},!healthy)
 }
 pub fn quality_score(values:&[f64],fresh:&[bool],z:usize) -> bool {
-    if values.is_empty(){return false;}
+    if values.is_empty() || fresh.is_empty() || z==0
+        || values.iter().any(|v| !v.is_finite()){return false;}
     let mean=values.iter().sum::<f64>()/values.len() as f64;
     let var=values.iter().map(|v|(v-mean).powi(2)).sum::<f64>()/values.len() as f64;
     let std=var.sqrt().max(1e-9);
@@ -104,21 +130,40 @@ pub fn quality_score(values:&[f64],fresh:&[bool],z:usize) -> bool {
     outliers==0 && fresh_ratio>=0.95
 }
 pub fn secrets_audit(env:&HashMap<String,String>,required:&[&str]) -> Vec<String> {
-    required.iter().filter(|k|!env.contains_key(*k)).map(|k|k.to_string()).collect()
+    // Missing, blank and placeholder values are all reported; values
+    // themselves are never returned.
+    required.iter().filter(|k| match env.get(**k) {
+        None => true,
+        Some(v) => { let t=v.trim().to_lowercase();
+            t.is_empty() || matches!(t.as_str(),
+                "secret"|"password"|"changeme"|"placeholder"|"sample"
+                |"example"|"todo"|"test"|"none"|"null"|"dummy")
+            || t.starts_with("changeme") || t.starts_with("placeholder")
+            || t.starts_with("replace") || t.starts_with("your-") }
+    }).map(|k|k.to_string()).collect()
 }
-pub fn iam_can(grants:&[&str],required:&str) -> bool { grants.contains(&required) }
+pub fn iam_can(grants:&[&str],required:&str) -> bool {
+    !required.trim().is_empty() && grants.contains(&required)
+}
 pub fn deploy_gate(current:&str,target:&str,pinned:bool,rollback:bool) -> (bool,&'static str) {
+    if current.trim().is_empty() || target.trim().is_empty(){return (false,"invalid_version");}
     if !pinned{return (false,"unpinned_actions");}
     if target==current{return (false,"no_change");}
-    (rollback,"ok")
+    if !rollback{return (false,"rollback_unavailable");}
+    (true,"ok")
 }
 pub fn compliance_review(events:&[(i64,&str)],cancel_thr:f64,burst:i64) -> Vec<&'static str> {
     let mut flags:Vec<&'static str>=vec![];
-    if events.is_empty(){return flags;}
+    // Empty evidence is never "clear".
+    if events.is_empty(){return vec!["insufficient_evidence"];}
+    if !cancel_thr.is_finite() || !(0.0..=1.0).contains(&cancel_thr) || burst<0 {
+        return vec!["invalid_input"];
+    }
     let cancels=events.iter().filter(|(_,t)|*t=="cancel").count();
     if cancels as f64/events.len() as f64 > cancel_thr { flags.push("high_cancel_ratio"); }
     let mut ts:Vec<i64>=events.iter().map(|(t,_)|*t).collect(); ts.sort();
-    if ts.windows(2).any(|w|w[1]-w[0]<=burst){ flags.push("burst"); }
+    // Burst = 5 events inside one window, not any adjacent pair.
+    if ts.windows(5).any(|w|w[4]-w[0]<=burst){ flags.push("burst"); }
     flags
 }
 #[cfg(test)]
@@ -128,7 +173,9 @@ mod tests {
     fn ms(pairs:&[(&str,&str)])->HashMap<String,String>{pairs.iter().map(|(k,v)|(k.to_string(),v.to_string())).collect()}
     fn bm(pairs:&[(&str,f64)])->BTreeMap<String,f64>{pairs.iter().map(|(k,v)|(k.to_string(),*v)).collect()}
     #[test] fn var_es(){let r=[-0.05,-0.02,0.01,0.03,0.04,-0.01,0.02,-0.03,0.0,0.05];
-        assert!(historical_es(&r,0.95).unwrap()>=historical_var(&r,0.95).unwrap());}
+        assert!(historical_es(&r,0.95).unwrap()>=historical_var(&r,0.95).unwrap());
+        assert!(historical_var(&[f64::NAN,0.01],0.95).is_none());
+        assert!(historical_es(&[f64::INFINITY,0.01],0.95).is_none());}
     #[test] fn stress(){assert_eq!(stress_scenarios(&mf(&[("BTC",100.0)]),&mf(&[("BTC",-0.1)])),-10.0);}
     #[test] fn psi_zero(){assert!(psi(&[1.,2.,3.,4.,5.],&[1.,2.,3.,4.,5.],10)<0.01);}
     #[test] fn tca(){assert!(tca_impact(1000.0,100000.0,0.02,0.5).unwrap()>0.0);}
@@ -141,15 +188,31 @@ mod tests {
         assert_eq!(ob,vec!["b".to_string()]);assert_eq!(cf,vec!["a".to_string()]);assert!(oa.is_empty());}
     #[test] fn replay(){let mut g=ReplayGuard::new();assert!(g.admit("m1")&&!g.admit("m1"));}
     #[test] fn budget(){let (alloc,capped)=risk_budget(&[("a".into(),0.6),("b".into(),0.4)],1000.0,0.4);
-        assert!(capped&&alloc.values().sum::<f64>()>999.0);}
-    #[test] fn lifecycle(){assert!(strategy_transition("backtest","paper",true,true).0);
+        // Cap is a ceiling: 400+400, never renormalized to 500+500.
+        assert!(capped&&(alloc.values().sum::<f64>()-800.0).abs()<1e-9);
+        assert!(risk_budget(&[("a".into(),f64::NAN)],1000.0,0.4).0.is_empty());
+        assert!(risk_budget(&[("a".into(),0.5),("a".into(),0.5)],1000.0,0.4).0.is_empty());}
+    #[test] fn lifecycle(){assert!(!strategy_transition("backtest","paper",true,true).0);
+        assert!(strategy_transition("backtest","shadow",true,false).0);
+        assert!(strategy_transition("shadow","paper",true,true).0);
+        assert!(strategy_transition("paper","shadow",false,false).0);
         assert!(!strategy_transition("draft","live",true,true).0);}
     #[test] fn clock(){assert_eq!(clock_evaluate(10.0,250.0),("healthy",false));
-        assert_eq!(clock_evaluate(500.0,250.0),("degraded",true));}
-    #[test] fn quality(){assert!(quality_score(&[1.0;10],&[true;10],4));}
-    #[test] fn secrets(){assert_eq!(secrets_audit(&ms(&[("A","x")]),&["A","B"]),vec!["B".to_string()]);}
+        assert_eq!(clock_evaluate(500.0,250.0),("degraded",true));
+        assert_eq!(clock_evaluate(f64::NAN,250.0),("degraded",true));}
+    #[test] fn quality(){assert!(quality_score(&[1.0;10],&[true;10],4));
+        assert!(!quality_score(&[f64::NAN;10],&[true;10],4));
+        assert!(!quality_score(&[1.0;10],&[],4));}
+    #[test] fn secrets(){assert_eq!(secrets_audit(&ms(&[("A","x")]),&["A","B"]),vec!["B".to_string()]);
+        assert_eq!(secrets_audit(&ms(&[("A","changeme"),("B","  ")]),&["A","B"]).len(),2);}
     #[test] fn iam(){assert!(iam_can(&["reader"],"reader")&&!iam_can(&[],"admin"));}
-    #[test] fn deploy(){assert!(!deploy_gate("1.0","1.1",false,false).0);}
+    #[test] fn deploy(){assert!(!deploy_gate("1.0","1.1",false,false).0);
+        assert_eq!(deploy_gate("1.0","1.1",true,false),(false,"rollback_unavailable"));
+        assert_eq!(deploy_gate("","1.1",true,true),(false,"invalid_version"));
+        assert_eq!(deploy_gate("1.0","1.1",true,true),(true,"ok"));}
     #[test] fn compliance(){let ev:[(i64,&str);6]=[(0,"cancel"),(1,"cancel"),(2,"cancel"),(3,"cancel"),(4,"cancel"),(10,"submit")];
-        assert!(compliance_review(&ev,0.8,1).contains(&"high_cancel_ratio"));}
+        assert!(compliance_review(&ev,0.8,1).contains(&"high_cancel_ratio"));
+        assert_eq!(compliance_review(&[],0.8,1),vec!["insufficient_evidence"]);
+        let calm:[(i64,&str);3]=[(0,"submit"),(1,"submit"),(10,"submit")];
+        assert!(compliance_review(&calm,0.8,1).is_empty());}
 }
