@@ -22,7 +22,7 @@ class WireFuzzSmokeTest(unittest.TestCase):
         self.assertFalse(report["independent_audit"])
         self.assertFalse(report["live_trading_authorized"])
         self.assertEqual(report["evidence_class"], "harness_not_executed")
-        self.assertEqual(len(report["targets"]), 5)
+        self.assertEqual(len(report["targets"]), 6)
 
     def test_require_execution_fails_when_nothing_ran(self):
         completed = subprocess.run(

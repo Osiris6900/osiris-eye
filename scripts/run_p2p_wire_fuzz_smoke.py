@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -22,9 +23,35 @@ TARGETS = (
     "decode_delivery_receipt",
     "decode_revocation_sync",
     "decode_observation",
+    "decode_gossip_payload",
 )
 ROOT = Path(__file__).resolve().parents[1]
-FUZZ_MANIFEST = ROOT / "services" / "p2p-node" / "fuzz" / "Cargo.toml"
+FUZZ_DIR = ROOT / "services" / "p2p-node" / "fuzz"
+FUZZ_MANIFEST = FUZZ_DIR / "Cargo.toml"
+
+
+def harness_drift() -> list[str]:
+    """TARGETS, fuzz/Cargo.toml bins, target files and seed corpus must agree.
+
+    A decoder added to one list but not the others would silently drop out
+    of fuzz scope; fail closed instead of reporting a clean status.
+    """
+    problems: list[str] = []
+    try:
+        manifest = FUZZ_MANIFEST.read_text(encoding="utf-8")
+    except OSError as exc:
+        return [f"unreadable fuzz manifest: {exc}"]
+    bins = set(re.findall(r'\[\[bin\]\]\s*name = "([^"]+)"', manifest))
+    if bins != set(TARGETS):
+        problems.append(f"manifest bins {sorted(bins)} != smoke targets {sorted(TARGETS)}")
+    for target in TARGETS:
+        if not (FUZZ_DIR / "fuzz_targets" / f"{target}.rs").is_file():
+            problems.append(f"missing fuzz target file: {target}")
+        corpus = FUZZ_DIR / "corpus" / target
+        seeds = [p for p in corpus.glob("*") if p.is_file() and p.stat().st_size > 0] if corpus.is_dir() else []
+        if not seeds:
+            problems.append(f"missing seed corpus: {target}")
+    return problems
 
 
 def status(*, executed: bool, reason: str, runs: list[dict] | None = None) -> dict:
@@ -78,6 +105,14 @@ def main() -> int:
     parser.add_argument("--seconds", type=int, default=5, help="per-target max_total_time when executing")
     parser.add_argument("--require-execution", action="store_true", help="fail unless a fuzzer actually ran")
     args = parser.parse_args()
+    drift = harness_drift()
+    if drift:
+        report = status(executed=False, reason="fuzz harness drift: " + "; ".join(drift))
+        json.dump(report, sys.stdout, indent=2)
+        sys.stdout.write("\n")
+        return 3
+    if args.seconds != 5 and not args.execute:
+        parser.error("--seconds only applies with --execute; a default run executes no fuzzer")
     if args.execute:
         report = execute(args.seconds)
     else:
