@@ -1,5 +1,6 @@
 """#377 Data quality engine — completeness + freshness + outliers."""
 from datetime import datetime, timezone
+from typing import Dict
 def score(records, as_of: str, max_age_seconds: float = 300.0, z: float = 4.0) -> Dict:
     if not records: return {"pass": False, "reason": "empty"}
     ref = datetime.fromisoformat(as_of.replace("Z", "+00:00"))

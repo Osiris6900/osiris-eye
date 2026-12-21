@@ -1,4 +1,5 @@
 """#378 Time sync + event ordering — fail-closed on drift."""
+from typing import Dict
 def evaluate(offset_ms: float, max_offset_ms: float = 250.0) -> Dict:
     healthy = abs(offset_ms) <= max_offset_ms
     return {"status": "healthy" if healthy else "degraded",

@@ -82,7 +82,16 @@ def _authenticate(connection: socket.socket, *, expected_rust_pid: int, expected
 
 def bind_verified_receipt_listener(path: str) -> socket.socket:
     """Bind an AF_UNIX stream socket in a 0700 directory owned by this user."""
-    if not isinstance(path, str) or not path or "\x00" in path or not path.startswith("/"):
+    # sun_path holds at most 107 bytes plus the NUL terminator on Linux;
+    # reject longer paths with the domain error instead of leaking a raw
+    # OSError("AF_UNIX path too long") from bind() after mkdir side effects.
+    if (
+        not isinstance(path, str)
+        or not path
+        or "\x00" in path
+        or not path.startswith("/")
+        or len(os.fsencode(path)) > 107
+    ):
         raise ValueError("invalid_receipt_socket_path")
     socket_path = Path(path)
     parent = socket_path.parent

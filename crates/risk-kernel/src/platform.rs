@@ -99,12 +99,12 @@ pub fn quality_score(values:&[f64],fresh:&[bool],z:usize) -> bool {
     let mean=values.iter().sum::<f64>()/values.len() as f64;
     let var=values.iter().map(|v|(v-mean).powi(2)).sum::<f64>()/values.len() as f64;
     let std=var.sqrt().max(1e-9);
-    let outliers=values.iter().filter(|v|((v-mean).abs()/std)>z as f64).count();
+    let outliers=values.iter().filter(|v|((**v-mean).abs()/std)>z as f64).count();
     let fresh_ratio=fresh.iter().filter(|f|**f).count() as f64/fresh.len() as f64;
     outliers==0 && fresh_ratio>=0.95
 }
 pub fn secrets_audit(env:&HashMap<String,String>,required:&[&str]) -> Vec<String> {
-    required.iter().filter(|k|!env.contains_key(*k)).map(|k|k.to_string()).collect()
+    required.iter().filter(|k|!env.contains_key(**k)).map(|k|k.to_string()).collect()
 }
 pub fn iam_can(grants:&[&str],required:&str) -> bool { grants.contains(&required) }
 pub fn deploy_gate(current:&str,target:&str,pinned:bool,rollback:bool) -> (bool,&'static str) {
@@ -132,9 +132,12 @@ mod tests {
     #[test] fn stress(){assert_eq!(stress_scenarios(&mf(&[("BTC",100.0)]),&mf(&[("BTC",-0.1)])),-10.0);}
     #[test] fn psi_zero(){assert!(psi(&[1.,2.,3.,4.,5.],&[1.,2.,3.,4.,5.],10)<0.01);}
     #[test] fn tca(){assert!(tca_impact(1000.0,100000.0,0.02,0.5).unwrap()>0.0);}
-    #[test] fn brinson(){let (a,s,i)=brinson(&bm(&[("A",0.6),("B",0.4)]),&bm(&[("A",0.5),("B",0.5)]),&bm(&[("A",0.1),("B",0.02)]),&bm(&[("A",0.08),("B",0.05)]));
-        assert!((a+s+i).abs()<1e-6);}
-    #[test] fn amihud(){assert!(amihud(&[0.01,0.02],&[100.0,200.0])>0.0);}
+    #[test] fn brinson_attribution(){let (a,s,i)=brinson(&bm(&[("A",0.6),("B",0.4)]),&bm(&[("A",0.5),("B",0.5)]),&bm(&[("A",0.1),("B",0.02)]),&bm(&[("A",0.08),("B",0.05)]));
+        // Allocation + selection + interaction = excess return
+        // (portfolio 0.068 - benchmark 0.065 = 0.003), not zero.
+        assert!((a-0.003).abs()<1e-9 && (s+0.005).abs()<1e-9 && (i-0.005).abs()<1e-9);
+        assert!((a+s+i-0.003).abs()<1e-9);}
+    #[test] fn amihud_illiquidity(){assert!(amihud(&[0.01,0.02],&[100.0,200.0])>0.0);}
     #[test] fn signals(){assert_eq!(resolve_signals(&[(1,0.8),(-1,0.2)]).1,"buy");}
     #[test] fn lineage(){assert_eq!(lineage_hash("f","log").len(),16);}
     #[test] fn reconcile(){let (oa,ob,cf)=reconcile_diff(&bm(&[("a",1.0)]),&bm(&[("a",2.0),("b",3.0)]));
