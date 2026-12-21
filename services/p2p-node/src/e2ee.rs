@@ -535,13 +535,27 @@ pub fn decrypt_for_recipient(
         .map_err(|_| "invalid_ephemeral_key_encoding")?;
     let ephemeral_bytes: [u8; 32] = ephemeral_bytes.try_into()
         .map_err(|_| "invalid_ephemeral_key_length")?;
+    if STANDARD_NO_PAD.encode(ephemeral_bytes) != envelope.ephemeral_public_key {
+        return Err("invalid_ephemeral_key_encoding");
+    }
     let salt = STANDARD_NO_PAD.decode(&envelope.salt).map_err(|_| "invalid_salt_encoding")?;
-    if salt.len() != 32 { return Err("invalid_salt_length"); }
+    if salt.len() != 32 || STANDARD_NO_PAD.encode(&salt) != envelope.salt {
+        return Err("invalid_salt_length");
+    }
     let nonce = STANDARD_NO_PAD.decode(&envelope.nonce).map_err(|_| "invalid_nonce_encoding")?;
     let nonce: [u8; 12] = nonce.try_into().map_err(|_| "invalid_nonce_length")?;
+    if STANDARD_NO_PAD.encode(nonce) != envelope.nonce {
+        return Err("invalid_nonce_encoding");
+    }
     let ciphertext = STANDARD_NO_PAD.decode(&envelope.ciphertext)
         .map_err(|_| "invalid_ciphertext_encoding")?;
     if ciphertext.len() > 1_048_592 { return Err("ciphertext_too_large"); }
+    // Canonical text form: the signature covers decoded ciphertext, so a
+    // pad-bit variant would otherwise change the wire bytes (and the
+    // receipt envelope digest) without invalidating the signature.
+    if STANDARD_NO_PAD.encode(&ciphertext) != envelope.ciphertext {
+        return Err("invalid_ciphertext_encoding");
+    }
 
     let aad = envelope_aad(envelope)?;
     let signature = STANDARD_NO_PAD.decode(&envelope.signature)
@@ -611,6 +625,9 @@ pub fn screen_encrypted_envelope(envelope: &EncryptedEnvelope) -> Result<(), &'s
         .map_err(|_| "invalid_ephemeral_key_encoding")?;
     let ephemeral_bytes: [u8; 32] = ephemeral_bytes.try_into()
         .map_err(|_| "invalid_ephemeral_key_length")?;
+    if STANDARD_NO_PAD.encode(ephemeral_bytes) != envelope.ephemeral_public_key {
+        return Err("invalid_ephemeral_key_encoding");
+    }
     validate_transport_public_key(&ephemeral_bytes)?;
     let salt = STANDARD_NO_PAD.decode(&envelope.salt).map_err(|_| "invalid_salt_encoding")?;
     if salt.len() != 32 || STANDARD_NO_PAD.encode(&salt) != envelope.salt {
@@ -623,6 +640,9 @@ pub fn screen_encrypted_envelope(envelope: &EncryptedEnvelope) -> Result<(), &'s
     let ciphertext = STANDARD_NO_PAD.decode(&envelope.ciphertext)
         .map_err(|_| "invalid_ciphertext_encoding")?;
     if ciphertext.len() > 1_048_592 { return Err("ciphertext_too_large"); }
+    if STANDARD_NO_PAD.encode(&ciphertext) != envelope.ciphertext {
+        return Err("invalid_ciphertext_encoding");
+    }
     let signature = STANDARD_NO_PAD.decode(&envelope.signature)
         .map_err(|_| "invalid_envelope_signature_encoding")?;
     if signature.len() != 64 || STANDARD_NO_PAD.encode(&signature) != envelope.signature {
@@ -683,6 +703,29 @@ mod adversarial_envelope_tests {
         let mut signed = envelope_aad(envelope).unwrap();
         signed.extend_from_slice(&STANDARD_NO_PAD.decode(&envelope.ciphertext).unwrap());
         envelope.signature = STANDARD_NO_PAD.encode(f.sender_identity.sign(&signed).unwrap());
+    }
+
+    #[test]
+    fn rejects_noncanonical_ciphertext_encoding_variant() {
+        // Ciphertext is signed in decoded form, so a pad-bit variant of the
+        // base64 text would keep the signature valid while changing the
+        // exact wire bytes (and therefore the receipt envelope digest)
+        // unless canonical encoding is enforced on decrypt and screen.
+        let f = fixture();
+        let mut e = encrypt_for_recipient(
+            &f.sender_identity, 1, &f.recipient_peer.to_string(),
+            &f.recipient_transport.public_key, 1, b"0123456789",
+            150, 180,
+        ).unwrap();
+        assert_eq!(e.ciphertext.len() % 4, 3);
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut bytes = e.ciphertext.clone().into_bytes();
+        let last = bytes.len() - 1;
+        let idx = ALPHABET.iter().position(|c| *c == bytes[last]).unwrap();
+        bytes[last] = ALPHABET[idx ^ 1];
+        e.ciphertext = String::from_utf8(bytes).unwrap();
+        assert!(decrypt(&f, &e, 160).is_err(), "pad-bit ciphertext variant decrypted");
+        assert!(screen_encrypted_envelope(&e).is_err(), "pad-bit ciphertext variant screened ok");
     }
 
     #[test]

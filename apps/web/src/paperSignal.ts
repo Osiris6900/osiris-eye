@@ -48,7 +48,38 @@ const SIGNATURE_PATTERN = /^[0-9a-f]{64}$/;
 
 function canonicalNumber(value: number): string {
   // Normalize -0 to 0 so the canonical form has exactly one zero.
-  return (value === 0 ? 0 : value).toFixed(8);
+  const normalized = value === 0 ? 0 : value;
+  const fixed = normalized.toFixed(8);
+  if (!isExactTieAt8dp(normalized)) return fixed;
+  // Number.toFixed rounds exact ties away from zero, while Python and
+  // Rust format with round-half-to-even. A dyadic value such as
+  // 0.001953125 (1/512) is an exact tie at 8 decimal places:
+  // toFixed gives "0.00195313", the contract form is "0.00195312".
+  // When the kept digit is odd, toFixed stepped one unit too far.
+  const lastDigit = fixed.charCodeAt(fixed.length - 1) - 48;
+  if (lastDigit % 2 === 0) return fixed;
+  const negative = fixed.startsWith('-');
+  const digits = fixed.replace('-', '').replace('.', '');
+  const stepped = (BigInt(digits) - 1n).toString().padStart(9, '0');
+  const body = `${stepped.slice(0, -8)}.${stepped.slice(-8)}`;
+  return negative && stepped !== '000000000' ? `-${body}` : body;
+}
+
+/** True when |value| * 1e8 has fractional part exactly 1/2. */
+function isExactTieAt8dp(value: number): boolean {
+  if (value === 0 || !Number.isFinite(value)) return false;
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, Math.abs(value));
+  const bits = view.getBigUint64(0);
+  const exponent = Number((bits >> 52n) & 0x7ffn);
+  const fraction = bits & ((1n << 52n) - 1n);
+  // |value| = mantissa * 2^shift, exactly.
+  const mantissa = exponent === 0 ? fraction : fraction | (1n << 52n);
+  const shift = exponent === 0 ? -1074 : exponent - 1075;
+  if (shift >= 0) return false;
+  const numerator = mantissa * 100_000_000n;
+  const denominator = 1n << BigInt(-shift);
+  return (numerator % denominator) * 2n === denominator;
 }
 
 /** Throws an Error with a stable reason string on any contract breach. */

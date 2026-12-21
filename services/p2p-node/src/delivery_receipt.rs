@@ -252,6 +252,12 @@ impl PendingReceipts {
         }
     }
 
+    /// Cheap pre-check so unsolicited receipts are dropped before any
+    /// binding lookup or signature verification.
+    pub fn has_pending(&self, recipient: &PeerId, message_id: &str) -> bool {
+        self.pending.contains_key(&(*recipient, message_id.to_owned()))
+    }
+
     pub fn has_capacity(&self) -> bool {
         self.pending.len() < MAX_PENDING_RECEIPTS
     }

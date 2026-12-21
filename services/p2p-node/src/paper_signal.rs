@@ -62,6 +62,19 @@ fn canonical_number(value: f64) -> String {
 impl PaperSignal {
     /// Fail-closed field validation mirroring the quant-api model.
     pub fn validate(&self) -> Result<(), &'static str> {
+        self.validate_fields()?;
+        if self.signature.len() != 64
+            || !self
+                .signature
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("invalid_signature_format");
+        }
+        Ok(())
+    }
+
+    fn validate_fields(&self) -> Result<(), &'static str> {
         if self.schema != PAPER_SIGNAL_SCHEMA {
             return Err("unsupported_schema");
         }
@@ -95,21 +108,17 @@ impl PaperSignal {
         {
             return Err("invalid_numeric_field");
         }
-        if self.signature.len() != 64
-            || !self
-                .signature
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err("invalid_signature_format");
-        }
         Ok(())
     }
 
     /// Canonical v2 message. Every risk-relevant field is signed,
     /// including quantity, current_position_notional and daily_pnl.
     pub fn canonical_message(&self) -> Result<String, &'static str> {
-        self.validate()?;
+        // The signature is not part of the canonical message; a signer
+        // must be able to canonicalize (and sign) before a signature
+        // exists. Full validation including signature format is
+        // `validate`, and `verify` checks the format explicitly.
+        self.validate_fields()?;
         Ok(format!(
             "{}|{}|{}|{}|{}|{}|{}|{}|{}",
             PAPER_SIGNAL_SCHEMA,
@@ -136,6 +145,9 @@ impl PaperSignal {
 
     /// Verifier side; constant-time signature comparison.
     pub fn verify(&self, secret: &str) -> bool {
+        if self.validate().is_err() {
+            return false;
+        }
         match self.sign(secret) {
             Ok(expected) => constant_time_eq(expected.as_bytes(), self.signature.as_bytes()),
             Err(_) => false,
@@ -312,6 +324,19 @@ mod tests {
         object.insert("schema".into(), PAPER_SIGNAL_SCHEMA.into());
         object.insert("live_trading".into(), serde_json::Value::Bool(true));
         assert!(serde_json::from_value::<PaperSignal>(serde_json::Value::Object(object)).is_err());
+    }
+
+    #[test]
+    fn signer_does_not_require_a_dummy_signature() {
+        let doc = vectors();
+        let secret = doc["secret"].as_str().expect("secret");
+        let case = &doc["vectors"][0];
+        let mut unsigned = signal_from(&case["fields"], "");
+        assert_eq!(unsigned.validate(), Err("invalid_signature_format"));
+        assert!(unsigned.canonical_message().is_ok());
+        unsigned.signature = unsigned.sign(secret).expect("sign unsigned signal");
+        assert_eq!(unsigned.signature, case["signature"].as_str().unwrap());
+        assert!(unsigned.verify(secret));
     }
 
     #[test]

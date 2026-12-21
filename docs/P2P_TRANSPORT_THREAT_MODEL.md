@@ -10,9 +10,17 @@ A unit test locks the core-node constants.
 
 The core node transport is TCP, upgraded with libp2p v1, authenticated with
 Noise, and multiplexed with Yamux. GossipSub messages are signed and validated
-in strict mode, with a 2 MiB transmit cap. Kademlia uses the private protocol
-`/osiris-eye/kad/1.0.0`, not the public IPFS DHT. Identify advertises
-`/osiris-eye/p2p/1.0.0`.
+in strict mode, with a 2 MiB transmit cap and application-level
+`validate_messages`: a frame is held until the node reports it structurally
+valid and from an admitted source, so honest nodes do not forward garbage,
+replays of malformed traffic, or unauthorized publishers. (GossipSub peer
+scoring is not configured.) Kademlia uses the private protocol
+`/osiris-eye/kad/1.0.0`, not the public IPFS DHT, and only for peer discovery:
+its record/provider stores are zero-capacity, so peers cannot fill the node
+with DHT records. Identify advertises `/osiris-eye/p2p/1.0.0`. Addresses
+learned from identify/DHT/seed discovery that point at this node's loopback
+or link-local realm, or that name a different peer, are not stored or dialed;
+private LAN addresses remain usable for the laptop mesh.
 
 Connection limits in the core node are fixed in code: 32 pending incoming,
 32 pending outgoing, 128 established incoming, 128 established outgoing,
@@ -49,9 +57,13 @@ When `OSIRIS_TRUSTED_PEERS` is unset, Kademlia runs in server mode and will
 dial discovered peers. When the allowlist is set, Kademlia stays in client
 mode and server bootstrap walks are skipped. Revocation overrides the allowlist.
 
-`parse_interval_secs` (peer-cache age, dial-on-start, and the same helper)
-does **not** fail closed: an unparsable value becomes the numeric default and
-is then clamped. That is weaker than the `0`/`1` flags.
+Interval settings (`parse_interval_secs`: peer-cache age, dial-on-start,
+reconnect/DHT/revocation/health intervals) fail closed like the `0`/`1`
+flags: an unparsable value refuses startup; a parsable value is clamped to
+its safe range. Address/URL settings likewise refuse invalid UTF-8 instead
+of silently falling back to a default. Private key files (node identity,
+transport key, relay identities) are created mode `0600` and an existing
+group/other-readable key file refuses startup (`chmod 600` to remedy).
 
 ## Two different relay switches
 
@@ -59,7 +71,7 @@ The core node and the standalone relay binary do not share a variable.
 
 - Core node, embedded relay: `OSIRIS_RELAY_SERVER=1` (default off). Limits are
   compiled in: 64 reservations, 2 per peer, 8 circuits, 2 per peer, 30 minute
-  reservation, 60 second circuit, 1 MiB per circuit. libp2p-relay 0.21 compares
+  reservation, 60 second circuit, 1 MiB per circuit. libp2p-relay 0.22 (locked) compares
   `current > configured` before insertion, so the raw per-peer value stored is
   one below the operator-facing number. The unit test
   `exact_operator_limits_account_for_libp2p_pre_insertion_comparison` locks the
@@ -70,7 +82,10 @@ The core node and the standalone relay binary do not share a variable.
   listen `/ip4/0.0.0.0/tcp/4001`, 64 reservations, 2 per peer, 8 circuits,
   2 per peer, 30 minute reservation, 60 second circuit, 1 MiB. Idle timeout
   120 seconds. The same per-peer translation applies, and a per-peer limit of
-  0 fails closed.
+  0 fails closed. Connection limits (32 pending incoming, 256 established,
+  8 per peer) bound socket/handshake floods, and identify-observed external
+  addresses are accepted only as plain IP/TCP endpoints, capped at four
+  distinct addresses.
 
 A relay sees connection metadata, timing, and circuit endpoints. It does not
 get a path around Noise. With E2EE off it can read observation plaintext that

@@ -145,11 +145,44 @@ impl PeerKeyStore {
                 )?;
             }
             None => {
-                let count: i64 = transaction.query_row(
+                let mut count: i64 = transaction.query_row(
                     "SELECT COUNT(*) FROM peer_key_bindings", [], |row| row.get(0)
                 )?;
                 if count >= MAX_PEER_KEY_BINDINGS {
-                    return Err("peer key store capacity exceeded".into());
+                    // Expired bindings retain only their anti-rollback
+                    // epoch; once the store is full, prune expired rows
+                    // so Sybil announcements cannot permanently block
+                    // legitimate new peers. Unexpired rows are never
+                    // evicted. (A pruned peer could re-announce at its
+                    // old epoch, but only with a fresh, unexpired,
+                    // identity-signed binding.)
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)?.as_secs();
+                    let mut statement = transaction.prepare(
+                        "SELECT peer_id, key_epoch, record_json FROM peer_key_bindings",
+                    )?;
+                    let rows = statement.query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?))
+                    })?;
+                    let mut expired = Vec::new();
+                    for row in rows {
+                        let (peer_id, epoch, encoded) = row?;
+                        let stored = Self::decode_stored_record(&peer_id, epoch, &encoded)?;
+                        if stored.expires_at < now {
+                            expired.push(peer_id);
+                        }
+                    }
+                    drop(statement);
+                    for peer_id in &expired {
+                        transaction.execute(
+                            "DELETE FROM peer_key_bindings WHERE peer_id = ?1",
+                            params![peer_id],
+                        )?;
+                    }
+                    count -= expired.len() as i64;
+                    if count >= MAX_PEER_KEY_BINDINGS {
+                        return Err("peer key store capacity exceeded".into());
+                    }
                 }
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
@@ -347,6 +380,31 @@ mod tests {
         assert!(store.upsert_verified(&original).is_err());
         assert_eq!(store.get(&original.peer_id).unwrap().unwrap().issued_at, 50);
         drop(store);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn expired_bindings_are_pruned_at_capacity_for_new_peers() {
+        let path = temp_path("capacity-prune");
+        let mut store = PeerKeyStore::open(path.clone()).unwrap();
+        // Fill the store with expired rows directly; upserting 4096
+        // records through the public path would fsync each one.
+        let expired = record(1, "expired-key");
+        let tx = store.connection.transaction().unwrap();
+        for index in 0..super::MAX_PEER_KEY_BINDINGS {
+            let mut row = expired.clone();
+            row.peer_id = format!("peer-{index}");
+            tx.execute(
+                "INSERT INTO peer_key_bindings(peer_id, key_epoch, record_json, updated_at)
+                 VALUES (?1, 1, ?2, 0)",
+                rusqlite::params![row.peer_id, serde_json::to_string(&row).unwrap()],
+            ).unwrap();
+        }
+        tx.commit().unwrap();
+        assert_eq!(store.len().unwrap(), super::MAX_PEER_KEY_BINDINGS as usize);
+        // expires_at=100 in the fixture is long past, so the new peer fits.
+        store.upsert_verified(&record(1, "fresh-key")).unwrap();
+        assert!(store.get("12D3KooWTestPeer").unwrap().is_some());
         cleanup(&path);
     }
 

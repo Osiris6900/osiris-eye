@@ -5,6 +5,7 @@
 //! or fuzzer can drive them without mocking verification.
 
 pub mod delivery_receipt;
+pub mod identity_file;
 pub mod e2ee;
 pub mod metrics_publish;
 pub mod observation;

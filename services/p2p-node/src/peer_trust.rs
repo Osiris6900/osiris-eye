@@ -366,9 +366,6 @@ impl PeerTrust {
 
     fn note_message_outcome(&mut self, peer: PeerId, message_id: &str, delta: i32) -> Result<TrustEffect, TrustError> {
         validate_message_id(message_id)?;
-        if self.peers.len() >= MAX_TRACKED_PEERS && !self.peers.contains_key(&peer) {
-            return Err(TrustError::PeerCapacity);
-        }
         if self.recent_messages.get(&peer).is_some_and(|ids| ids.iter().any(|id| id == message_id)) {
             return Ok(TrustEffect::Unchanged);
         }
@@ -378,6 +375,10 @@ impl PeerTrust {
             queue.pop_front();
         }
         queue.push_back(message_id.to_owned());
+        if self.recent_messages.len() > MAX_TRACKED_PEERS {
+            let peers = &self.peers;
+            self.recent_messages.retain(|tracked, _| peers.contains_key(tracked));
+        }
         Ok(effect)
     }
 
@@ -396,12 +397,34 @@ impl PeerTrust {
         self.commit(peer, updated)
     }
 
-    fn current(&self, peer: PeerId) -> Result<PeerRecord, TrustError> {
+    fn current(&mut self, peer: PeerId) -> Result<PeerRecord, TrustError> {
         if let Some(record) = self.peers.get(&peer) {
             return Ok(record.clone());
         }
         if self.peers.len() >= MAX_TRACKED_PEERS {
-            return Err(TrustError::PeerCapacity);
+            // Capacity must not become a Sybil off-switch for quarantine:
+            // a flood of distinct peers that merely connected and
+            // disconnected would otherwise fill the table with neutral
+            // records and every later malformed/replay observation would
+            // fail with PeerCapacity instead of quarantining. Evict a
+            // non-quarantined record (preferring one carrying no epoch
+            // or revocation state); quarantined records are never
+            // evicted, so a table full of quarantines still fails closed.
+            let evictable = self.peers.iter()
+                .filter(|(_, record)| !record.quarantined && !record.sticky)
+                .min_by_key(|(_, record)| {
+                    (record.last_epoch > 0
+                        || record.rejected_epoch > 0
+                        || record.revocation_sequence > 0) as u8
+                })
+                .map(|(tracked, _)| *tracked);
+            match evictable {
+                Some(tracked) => {
+                    self.peers.remove(&tracked);
+                    self.recent_messages.remove(&tracked);
+                }
+                None => return Err(TrustError::PeerCapacity),
+            }
         }
         Ok(PeerRecord::neutral())
     }
@@ -514,21 +537,31 @@ impl PeerTrust {
         if body.len() as u64 > MAX_STORE_BYTES {
             return Err(TrustError::Persist("oversize"));
         }
-        let tmp = path.with_extension("tmp");
-        {
-            let mut out = OpenOptions::new().create(true).write(true).truncate(true).open(&tmp)
-                .map_err(|_| TrustError::Persist("open_tmp"))?;
+        // Unique create_new temp: a predictable name with truncate
+        // would follow a pre-planted symlink and overwrite its target.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        let tmp = path.with_extension(format!("tmp-{}-{nonce}", std::process::id()));
+        let write_result = (|| -> Result<(), TrustError> {
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                out.set_permissions(fs::Permissions::from_mode(0o600))
-                    .map_err(|_| TrustError::Persist("mode"))?;
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
             }
+            let mut out = options.open(&tmp).map_err(|_| TrustError::Persist("open_tmp"))?;
             out.write_all(&body).map_err(|_| TrustError::Persist("write"))?;
             out.sync_all().map_err(|_| TrustError::Persist("sync"))?;
+            drop(out);
+            fs::rename(&tmp, path).map_err(|_| TrustError::Persist("rename"))
+        })();
+        if write_result.is_err() {
+            let _ = fs::remove_file(&tmp);
         }
-        fs::rename(&tmp, path).map_err(|_| TrustError::Persist("rename"))?;
-        Ok(())
+        write_result
     }
 }
 
@@ -587,6 +620,37 @@ mod tests {
         assert_eq!(trust.note_receipt_timeout(other, "msg-9").unwrap(), TrustEffect::Unchanged);
         assert_eq!(trust.note_verified_receipt(other, "msg-9").unwrap(), TrustEffect::Unchanged);
         assert_eq!(trust.score(&other), SCORE_NEUTRAL - TIMEOUT_PENALTY);
+    }
+
+    #[test]
+    fn sybil_disconnect_flood_cannot_disable_quarantine_for_new_peers() {
+        let mut trust = PeerTrust::open(None).unwrap();
+        for _ in 0..MAX_TRACKED_PEERS {
+            trust.note_disconnect(fresh_peer()).unwrap();
+        }
+        assert_eq!(trust.peers.len(), MAX_TRACKED_PEERS);
+        let attacker = fresh_peer();
+        for _ in 0..8 {
+            trust.note_malformed(attacker).unwrap();
+        }
+        assert!(trust.is_quarantined(&attacker));
+        assert!(trust.peers.len() <= MAX_TRACKED_PEERS);
+    }
+
+    #[test]
+    fn quarantined_records_are_never_evicted_to_make_room() {
+        let mut trust = PeerTrust::open(None).unwrap();
+        let mut quarantined = Vec::new();
+        for _ in 0..MAX_TRACKED_PEERS {
+            let peer = fresh_peer();
+            trust.note_operator_quarantine(peer).unwrap();
+            quarantined.push(peer);
+        }
+        assert_eq!(
+            trust.note_malformed(fresh_peer()),
+            Err(TrustError::PeerCapacity)
+        );
+        assert!(quarantined.iter().all(|peer| trust.is_quarantined(peer)));
     }
 
     #[test]
@@ -716,10 +780,14 @@ mod tests {
                 trust.note_disconnect(peer).unwrap();
             }
         }
+        // A new peer evicts a neutral disconnect record instead of
+        // being refused: capacity must not disable quarantine. The
+        // quarantined record is never the eviction victim.
         let overflow = fresh_peer();
-        assert_eq!(trust.note_malformed(overflow), Err(TrustError::PeerCapacity));
+        assert_eq!(trust.note_malformed(overflow), Ok(TrustEffect::Unchanged));
         assert!(!trust.is_quarantined(&overflow));
         assert!(trust.is_quarantined(&first.unwrap()));
+        assert!(trust.peers.len() <= MAX_TRACKED_PEERS);
     }
 
     #[test]

@@ -93,9 +93,9 @@ impl PeerCache {
             .map_err(|_| "peer cache timestamp exceeds SQLite signed integer range")?;
 
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let existing: Option<(String, i64)> = transaction.query_row(
-            "SELECT addresses, first_seen FROM peer_cache WHERE peer_id = ?1",
-            params![peer_id], |row| Ok((row.get(0)?, row.get(1)?))
+        let existing: Option<(String, i64, i64, String)> = transaction.query_row(
+            "SELECT addresses, first_seen, last_seen, source FROM peer_cache WHERE peer_id = ?1",
+            params![peer_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         ).optional()?;
 
         let mut merged: Vec<String> = Vec::new();
@@ -103,7 +103,7 @@ impl PeerCache {
         for address in fresh.iter().cloned() {
             if known.insert(address.clone()) { merged.push(address); }
         }
-        if let Some((stored, _)) = &existing {
+        if let Some((stored, _, _, _)) = &existing {
             for address in decode_addresses(stored)? {
                 if known.insert(address.clone()) { merged.push(address); }
             }
@@ -112,8 +112,22 @@ impl PeerCache {
         if merged.is_empty() {
             return Err("peer cache entry needs at least one valid address".into());
         }
+        // Discovery events repeat constantly (mDNS, identify on every
+        // reconnect). Rewriting an unchanged entry would fsync SQLite on
+        // the swarm event loop for no new information; a recent identical
+        // observation is a no-op. Address/source changes and observations
+        // at least five minutes newer still persist.
+        if let Some((stored, _, stored_last_seen, stored_source)) = &existing {
+            if stored_source == source
+                && decode_addresses(stored)? == merged
+                && last_seen >= *stored_last_seen
+                && last_seen - *stored_last_seen < 300
+            {
+                return Ok(());
+            }
+        }
         let encoded = merged.join("\n");
-        let first_seen = existing.map(|(_, first_seen)| first_seen).unwrap_or(last_seen);
+        let first_seen = existing.map(|(_, first_seen, _, _)| first_seen).unwrap_or(last_seen);
         transaction.execute(
             "INSERT INTO peer_cache(peer_id, addresses, first_seen, last_seen, source)
              VALUES (?1, ?2, ?3, ?4, ?5)
@@ -291,6 +305,22 @@ mod tests {
             assert_eq!(peers[0].source, "identify");
             assert_eq!(peers[0].last_seen, 100);
         }
+        cleanup(&path);
+    }
+
+    #[test]
+    fn identical_recent_remember_is_read_only() {
+        let path = temp_path("idempotent");
+        let mut cache = PeerCache::open(path.clone()).unwrap();
+        cache.remember(&peer_id(9), &[addr(4001)], "identify", 100).unwrap();
+        let changes = cache.connection.total_changes();
+        for now in [100, 150, 399] {
+            cache.remember(&peer_id(9), &[addr(4001)], "identify", now).unwrap();
+        }
+        assert_eq!(cache.connection.total_changes(), changes);
+        // Five minutes newer, the observation persists again.
+        cache.remember(&peer_id(9), &[addr(4001)], "identify", 400).unwrap();
+        assert_eq!(cache.connection.total_changes(), changes + 1);
         cleanup(&path);
     }
 

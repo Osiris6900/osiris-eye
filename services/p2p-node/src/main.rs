@@ -5,12 +5,13 @@ mod peer_key_store;
 mod peer_cache;
 mod announcement;
 
-use osiris_p2p_node::revocation::{apply_synced_revocation, decode_sync_message_bytes, RevocationRegistry, RevocationSyncMessage, SyncedRevocation};
+use osiris_p2p_node::revocation::{apply_synced_revocation, apply_synced_revocations, decode_sync_message_bytes, RevocationRegistry, RevocationSyncMessage, SignedRevocationRecord, SyncedRevocation};
+use osiris_p2p_node::identity_file::{read_private_file, write_new_private_file};
 use rejection_log::RejectionLogThrottle;
-use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, verify_key_binding, TransportKeyPair};
-use osiris_p2p_node::observation::{parse_observation, ObservationEnvelope};
+use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, screen_encrypted_envelope, verify_key_binding, TransportKeyPair};
+use osiris_p2p_node::observation::{parse_observation, ObservationEnvelope, MAX_OBSERVATION_BYTES};
 use osiris_p2p_node::observation_policy;
-use osiris_p2p_node::wire_decode::{decode_delivery_receipt, decode_encrypted_envelope, decode_key_binding};
+use osiris_p2p_node::wire_decode::{decode_delivery_receipt, decode_encrypted_envelope, decode_key_binding, screen_key_binding_handshake};
 use peer_auth::{deny_peer, is_peer_allowed, parse_revoked_peers, parse_trusted_peers, read_peer_setting, run_if_peer_allowed};
 use peer_cache::{CachedPeer, PeerCache};
 use peer_key_store::PeerKeyStore;
@@ -32,14 +33,14 @@ use futures::StreamExt;
 use libp2p::{
     allow_block_list, autonat, connection_limits, dcutr, gossipsub, identify, identity, relay, upnp,
     core::{transport::OrTransport, upgrade, Transport},
-    kad::{self, store::MemoryStore},
+    kad::{self, store::{MemoryStore, MemoryStoreConfig}},
     mdns, noise,
     swarm::{behaviour::toggle::Toggle, dial_opts::DialOpts, Config as SwarmConfig, NetworkBehaviour, SwarmEvent},
     tcp, yamux, Multiaddr, PeerId, StreamProtocol, Swarm,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tokio::{io::{self, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::{TcpListener, TcpStream}, sync::watch};
+use tokio::{io::{self, AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::{TcpListener, TcpStream}, sync::{mpsc, watch, Semaphore}};
 
 const PROTOCOL_VERSION: &str = "/osiris-eye/p2p/1.0.0";
 // Dedicated DHT protocol so OSIRIS peers form their own routing table and never
@@ -214,6 +215,281 @@ fn admit_decrypted_observation(
     }
 }
 
+
+/// GossipSub configuration for the core node.
+///
+/// `validate_messages` is load-bearing: without it the mesh forwards
+/// every signed frame before this process can reject it, so one peer's
+/// garbage, replay, or unauthorized traffic is amplified by every
+/// honest node. With it, each message is held until
+/// `gossip_forwarding_disposition` reports Accept/Reject. (Calling the
+/// `Config::validate_messages` getter and discarding the bool, as a
+/// previous revision did, enables nothing.)
+fn gossipsub_config() -> Result<gossipsub::Config, Box<dyn Error>> {
+    Ok(gossipsub::ConfigBuilder::default()
+        .heartbeat_interval(Duration::from_secs(1))
+        // Bounded-degree meshes leave most subscribers of a large cohort
+        // reliant on IHAVE/IWANT gossip. Three samples per heartbeat cannot
+        // distribute control-plane bindings to ~100 peers within startup
+        // deadlines; widen lazy gossip so re-announcements converge quickly.
+        .gossip_lazy(25)
+        .max_transmit_size(2 * 1024 * 1024)
+        .validation_mode(gossipsub::ValidationMode::Strict)
+        .validate_messages()
+        .build()?)
+}
+
+/// Forwarding decision for one gossip message, made before the topic
+/// handler runs. Accept means structurally valid, from an admitted
+/// authenticated source, and plausibly useful to other subscribers
+/// (including envelopes/receipts addressed to third parties, which
+/// must transit this node). Reject means this node will not amplify
+/// it. Local handling still applies its full policy either way, so
+/// trust observations and rejection evidence are not lost. Replay
+/// state is deliberately not consulted here: recording must happen
+/// exactly once, in the handler, after full validation.
+fn gossip_forwarding_disposition(
+    topic: &str,
+    data: &[u8],
+    authenticated_source: &PeerId,
+    source_admitted: bool,
+    e2ee_enabled: bool,
+    max_observation_age: Option<u64>,
+    now_secs: u64,
+) -> gossipsub::MessageAcceptance {
+    use gossipsub::MessageAcceptance::{Accept, Reject};
+    if !source_admitted {
+        return Reject;
+    }
+    let source = authenticated_source.to_string();
+    match topic {
+        RECEIPT_TOPIC => match decode_delivery_receipt(data) {
+            Ok(receipt) if receipt.recipient_peer_id == source
+                && receipt.accepted_at <= now_secs.saturating_add(30)
+                && now_secs.saturating_sub(receipt.accepted_at) <= 120 => Accept,
+            _ => Reject,
+        },
+        KEY_BINDING_TOPIC_NAME => match screen_key_binding_handshake(data) {
+            Ok(record) if record.peer_id == source
+                && record.issued_at <= now_secs.saturating_add(300)
+                && record.expires_at >= now_secs => Accept,
+            _ => Reject,
+        },
+        ENCRYPTED_TOPIC_NAME => match decode_encrypted_envelope(data) {
+            Ok(envelope) if envelope.sender_peer_id == source
+                && envelope.created_at <= now_secs.saturating_add(300)
+                && envelope.expires_at >= now_secs
+                && screen_encrypted_envelope(&envelope).is_ok() => Accept,
+            _ => Reject,
+        },
+        REVOCATION_TOPIC_NAME => {
+            if decode_sync_message_bytes(data).is_ok() { Accept } else { Reject }
+        }
+        TOPIC_NAME => {
+            if e2ee_enabled {
+                // Operator required E2EE; do not amplify plaintext.
+                Reject
+            } else if parse_observation(data, max_observation_age).is_ok() {
+                Accept
+            } else {
+                Reject
+            }
+        }
+        _ => Reject,
+    }
+}
+
+/// Bounds revocation-sync responses. A sync request is a few dozen
+/// bytes; an unthrottled response is a 128-record page (or a full
+/// legacy snapshot) published to the whole mesh, and every node with a
+/// registry answers. Budgets are per requester and global, per minute;
+/// a full-registry V2 pagination (128 pages) fits in one window.
+struct RevocationSyncResponder {
+    peer_windows: HashMap<PeerId, (Instant, u32)>,
+    global_window: (Instant, u32),
+}
+
+const SYNC_RESPONSE_WINDOW: Duration = Duration::from_secs(60);
+const SYNC_RESPONSES_PER_PEER: u32 = 128;
+const SYNC_RESPONSES_GLOBAL: u32 = 256;
+
+impl RevocationSyncResponder {
+    fn new(now: Instant) -> Self {
+        Self { peer_windows: HashMap::new(), global_window: (now, 0) }
+    }
+
+    fn allow(&mut self, peer: &PeerId, cost: u32, now: Instant) -> bool {
+        if now.saturating_duration_since(self.global_window.0) >= SYNC_RESPONSE_WINDOW {
+            self.global_window = (now, 0);
+        }
+        if self.peer_windows.len() > 1024 {
+            self.peer_windows.retain(|_, (started, _)| {
+                now.saturating_duration_since(*started) < SYNC_RESPONSE_WINDOW
+            });
+        }
+        let entry = self.peer_windows.entry(*peer).or_insert((now, 0));
+        if now.saturating_duration_since(entry.0) >= SYNC_RESPONSE_WINDOW {
+            *entry = (now, 0);
+        }
+        if entry.1.saturating_add(cost) > SYNC_RESPONSES_PER_PEER
+            || self.global_window.1.saturating_add(cost) > SYNC_RESPONSES_GLOBAL
+        {
+            return false;
+        }
+        entry.1 += cost;
+        self.global_window.1 += cost;
+        true
+    }
+}
+
+/// Whether an address learned from discovery (identify, DHT, seed
+/// file, mDNS, cache) may be stored/dialed for `peer`.
+///
+/// A remote peer claiming a loopback or link-local listen address is
+/// pointing this node at itself or its link, never at the peer, so
+/// those are refused for network-learned addresses; `allow_loopback`
+/// is only for realms that are local by construction (mDNS, an actual
+/// connection endpoint, the operator's own cache). Private LAN
+/// addresses stay allowed: the laptop mesh depends on them. An
+/// address naming a different peer in its final `/p2p/` component is
+/// poisoned discovery data and is always refused.
+fn discovery_address_allowed(peer: &PeerId, address: &Multiaddr, allow_loopback: bool) -> bool {
+    use libp2p::multiaddr::Protocol;
+    if let Some(named) = peer_id_from_multiaddr(address) {
+        if named != *peer {
+            return false;
+        }
+    }
+    match address.iter().next() {
+        Some(Protocol::Ip4(ip)) => {
+            if ip.is_unspecified() || ip.is_multicast() {
+                return false;
+            }
+            allow_loopback || !(ip.is_loopback() || ip.is_link_local())
+        }
+        Some(Protocol::Ip6(ip)) => {
+            if ip.is_unspecified() || ip.is_multicast() {
+                return false;
+            }
+            allow_loopback
+                || !(ip.is_loopback() || (ip.segments()[0] & 0xffc0) == 0xfe80)
+        }
+        Some(Protocol::Dns(name)) | Some(Protocol::Dns4(name)) | Some(Protocol::Dns6(name)) => {
+            let name = name.to_ascii_lowercase();
+            allow_loopback || !(name == "localhost" || name.ends_with(".localhost"))
+        }
+        _ => true,
+    }
+}
+
+/// A same-epoch, same-key binding refresh only needs a durable write
+/// when it meaningfully extends validity. Identical re-announcements
+/// are already read-only in the store; without this gate a peer can
+/// force an SQLite fsync (and a log line) per announcement by bumping
+/// `issued_at` one second at a time. `issued_at` is at most 300s in
+/// the future, so requiring an hour of progress bounds writes to
+/// roughly one per hour per peer while daily refresh still persists.
+fn binding_refresh_needed(
+    existing: Option<&osiris_p2p_node::e2ee::KeyBindingRecord>,
+    record: &osiris_p2p_node::e2ee::KeyBindingRecord,
+    now_secs: u64,
+) -> bool {
+    match existing {
+        None => true,
+        Some(previous) => {
+            previous.key_epoch != record.key_epoch
+                || previous.transport_public_key != record.transport_public_key
+                || previous.identity_public_key != record.identity_public_key
+                || record.issued_at > previous.issued_at.saturating_add(3600)
+                || previous.expires_at <= now_secs.saturating_add(3600)
+        }
+    }
+}
+
+enum StdinLine {
+    Line(String),
+    Oversized,
+    InvalidUtf8,
+}
+
+/// Read stdin observation lines on a dedicated task with a hard size
+/// cap. `BufReader::lines` allocates until the next newline however
+/// far away it is, so a producer (or a stuck pipe) could grow memory
+/// without bound before `parse_observation` ever sees the frame; it
+/// also errors the whole node on invalid UTF-8. The bounded channel
+/// applies backpressure to the producer instead.
+fn spawn_stdin_reader() -> (mpsc::Receiver<StdinLine>, tokio::task::JoinHandle<()>) {
+    let (tx, rx) = mpsc::channel(16);
+    let handle = tokio::spawn(async move {
+        read_bounded_lines(BufReader::new(io::stdin()), tx).await;
+    });
+    (rx, handle)
+}
+
+async fn read_bounded_lines<R: AsyncBufRead + Unpin>(mut reader: R, tx: mpsc::Sender<StdinLine>) {
+    loop {
+        let mut buf = Vec::new();
+        let read = (&mut reader)
+            .take(MAX_OBSERVATION_BYTES as u64 + 1)
+            .read_until(b'\n', &mut buf)
+            .await;
+        match read {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if buf.len() > MAX_OBSERVATION_BYTES && buf.last() != Some(&b'\n') {
+            // Discard the remainder of the oversized line in bounded
+            // chunks so the next line starts clean.
+            loop {
+                let mut chunk = Vec::new();
+                match (&mut reader).take(8192).read_until(b'\n', &mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if chunk.last() == Some(&b'\n') || chunk.len() < 8192 {
+                            break;
+                        }
+                    }
+                }
+            }
+            if tx.send(StdinLine::Oversized).await.is_err() {
+                break;
+            }
+            continue;
+        }
+        let line = match String::from_utf8(buf) {
+            Ok(line) => StdinLine::Line(line),
+            Err(_) => StdinLine::InvalidUtf8,
+        };
+        if tx.send(line).await.is_err() {
+            break;
+        }
+    }
+}
+
+
+/// Apply runtime policy for revocations a batch just committed:
+/// denylist, connection block, cache purge, trust tombstone, disconnect.
+/// The snapshot/page itself is forwarded by GossipSub validation, so
+/// applied records are not republished one by one.
+fn enforce_applied_revocations(
+    swarm: &mut Swarm<Behaviour>,
+    peer_cache: &PeerCache,
+    revoked_peers: &mut Option<HashSet<PeerId>>,
+    peer_trust: &mut peer_trust::PeerTrust,
+    applied: Vec<(PeerId, SignedRevocationRecord)>,
+    propagation_source: PeerId,
+) {
+    for (peer, record) in applied {
+        deny_peer(revoked_peers, peer);
+        swarm.behaviour_mut().peer_blocklist.block_peer(peer);
+        let _ = peer_cache.remove(&record.peer_id);
+        let outcome = peer_trust.note_signed_revocation(peer, record.sequence);
+        record_trust(peer_trust, swarm, peer_cache, revoked_peers, peer, outcome);
+        emit!("signed_peer_revocation_applied peer={peer} source={propagation_source}");
+        let _ = swarm.disconnect_peer_id(peer);
+    }
+}
+
 fn local_listen_address(mut address: Multiaddr, peer_id: PeerId) -> Multiaddr {
     if !matches!(address.iter().last(), Some(libp2p::multiaddr::Protocol::P2p(peer)) if peer == peer_id) {
         address.push(libp2p::multiaddr::Protocol::P2p(peer_id));
@@ -223,7 +499,7 @@ fn local_listen_address(mut address: Multiaddr, peer_id: PeerId) -> Multiaddr {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_external_addresses, peer_id_from_multiaddr, ObservationEnvelope};
+    use super::{parse_external_addresses, peer_id_from_multiaddr, BufReader, Instant, ObservationEnvelope, mpsc};
     use libp2p::{identity, Multiaddr, PeerId};
     use sha2::{Digest, Sha256};
     fn valid() -> ObservationEnvelope {
@@ -399,7 +675,7 @@ mod tests {
     }
     #[test]
     fn encrypted_replay_is_rejected_after_decryption_and_across_restart() {
-        use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, verify_key_binding, TransportKeyPair};
+        use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, screen_encrypted_envelope, verify_key_binding, TransportKeyPair};
         use libp2p::{identity, PeerId};
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -461,7 +737,7 @@ mod tests {
 
     #[test]
     fn invalid_encrypted_envelope_is_not_committed_to_replay_cache() {
-        use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, verify_key_binding, TransportKeyPair};
+        use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, screen_encrypted_envelope, verify_key_binding, TransportKeyPair};
         use libp2p::{identity, PeerId};
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -505,7 +781,7 @@ mod tests {
         let config = super::embedded_relay_config();
         assert_eq!(super::EMBEDDED_RELAY_RESERVATIONS_PER_PEER, 2);
         assert_eq!(super::EMBEDDED_RELAY_CIRCUITS_PER_PEER, 2);
-        // Raw libp2p-relay 0.21 values are one below the exact public limit.
+        // Raw libp2p-relay 0.22 (locked) values are one below the exact public limit.
         assert_eq!(config.max_reservations_per_peer, 1);
         assert_eq!(config.max_circuits_per_peer, 1);
         assert_eq!(config.max_reservations, 64);
@@ -534,23 +810,25 @@ mod tests {
         }
         assert_eq!(pending.len(), super::MAX_PENDING_REVOCATION_REQUESTS);
     }
-    #[test] fn reconnect_interval_uses_default_when_unset_or_invalid() {
-        assert_eq!(super::parse_interval_secs(None, 15, 5, 300), 15);
-        assert_eq!(super::parse_interval_secs(Some("bad"), 15, 5, 300), 15);
+    #[test] fn reconnect_interval_uses_default_when_unset_and_fails_closed_when_invalid() {
+        assert_eq!(super::parse_interval_secs(None, "X", 15, 5, 300).unwrap(), 15);
+        assert!(super::parse_interval_secs(Some("bad"), "X", 15, 5, 300).is_err());
+        assert!(super::parse_interval_secs(Some(""), "X", 15, 5, 300).is_err());
+        assert!(super::parse_interval_secs(Some("-5"), "X", 15, 5, 300).is_err());
     }
     #[test] fn reconnect_interval_is_clamped_to_safe_bounds() {
-        assert_eq!(super::parse_interval_secs(Some("1"), 15, 5, 300), 5);
-        assert_eq!(super::parse_interval_secs(Some("999"), 15, 5, 300), 300);
-        assert_eq!(super::parse_interval_secs(Some("45"), 15, 5, 300), 45);
+        assert_eq!(super::parse_interval_secs(Some("1"), "X", 15, 5, 300).unwrap(), 5);
+        assert_eq!(super::parse_interval_secs(Some("999"), "X", 15, 5, 300).unwrap(), 300);
+        assert_eq!(super::parse_interval_secs(Some("45"), "X", 15, 5, 300).unwrap(), 45);
     }
-    #[test] fn dht_walk_interval_uses_default_when_unset_or_invalid() {
-        assert_eq!(super::parse_interval_secs(None, 120, 30, 3600), 120);
-        assert_eq!(super::parse_interval_secs(Some("bad"), 120, 30, 3600), 120);
+    #[test] fn dht_walk_interval_uses_default_when_unset_and_fails_closed_when_invalid() {
+        assert_eq!(super::parse_interval_secs(None, "X", 120, 30, 3600).unwrap(), 120);
+        assert!(super::parse_interval_secs(Some("bad"), "X", 120, 30, 3600).is_err());
     }
     #[test] fn dht_walk_interval_is_clamped_to_safe_bounds() {
-        assert_eq!(super::parse_interval_secs(Some("1"), 120, 30, 3600), 30);
-        assert_eq!(super::parse_interval_secs(Some("99999"), 120, 30, 3600), 3600);
-        assert_eq!(super::parse_interval_secs(Some("300"), 120, 30, 3600), 300);
+        assert_eq!(super::parse_interval_secs(Some("1"), "X", 120, 30, 3600).unwrap(), 30);
+        assert_eq!(super::parse_interval_secs(Some("99999"), "X", 120, 30, 3600).unwrap(), 3600);
+        assert_eq!(super::parse_interval_secs(Some("300"), "X", 120, 30, 3600).unwrap(), 300);
     }
     #[test] fn dht_protocol_is_osiris_scoped_not_public_ipfs() {
         assert_eq!(super::DHT_PROTOCOL_NAME, "/osiris-eye/kad/1.0.0");
@@ -830,6 +1108,203 @@ mod tests {
         assert!(super::parse_mdns_enabled(None).unwrap());
     }
 
+
+    #[test]
+    fn gossipsub_config_enables_application_validation() {
+        // Regression: calling the Config getter and discarding the bool
+        // left validate_messages=false, so the mesh forwarded garbage.
+        assert!(super::gossipsub_config().unwrap().validate_messages());
+    }
+
+    #[test]
+    fn forwarding_disposition_rejects_garbage_and_unadmitted_sources() {
+        use libp2p::gossipsub::MessageAcceptance::{Accept, Reject};
+        let source = PeerId::random();
+        let now = 1_800_000_000u64;
+        let observation = serde_json::to_vec(&valid()).unwrap();
+        let disposition = |topic: &str, data: &[u8], admitted: bool, e2ee: bool| {
+            super::gossip_forwarding_disposition(topic, data, &source, admitted, e2ee, None, now)
+        };
+        assert_eq!(disposition(super::TOPIC_NAME, &observation, true, false), Accept);
+        assert_eq!(disposition(super::TOPIC_NAME, &observation, false, false), Reject);
+        assert_eq!(disposition(super::TOPIC_NAME, &observation, true, true), Reject);
+        assert_eq!(disposition(super::TOPIC_NAME, b"garbage", true, false), Reject);
+        assert_eq!(disposition("osiris/unknown/1", &observation, true, false), Reject);
+        assert_eq!(disposition(super::REVOCATION_TOPIC_NAME, br#"{"kind":"sync_request"}"#, true, false), Accept);
+        assert_eq!(disposition(super::REVOCATION_TOPIC_NAME, b"{}", true, false), Reject);
+        assert_eq!(disposition(super::KEY_BINDING_TOPIC_NAME, b"{}", true, false), Reject);
+        assert_eq!(disposition(super::ENCRYPTED_TOPIC_NAME, b"{}", true, false), Reject);
+        assert_eq!(disposition(super::RECEIPT_TOPIC, b"{}", true, false), Reject);
+    }
+
+    #[test]
+    fn forwarding_disposition_accepts_valid_binding_envelope_and_receipt() {
+        use libp2p::{gossipsub::MessageAcceptance::{Accept, Reject}, identity};
+        use osiris_p2p_node::delivery_receipt::create_receipt;
+        use osiris_p2p_node::e2ee::{create_key_binding, encrypt_for_recipient, TransportKeyPair};
+        let now = 1_800_000_000u64;
+        let sender = identity::Keypair::generate_ed25519();
+        let sender_peer = PeerId::from(sender.public());
+        let transport = TransportKeyPair::generate();
+        let binding = create_key_binding(&sender, &transport.public_key, 1, now - 10, now + 3600).unwrap();
+        let binding_bytes = serde_json::to_vec(&binding).unwrap();
+        assert_eq!(
+            super::gossip_forwarding_disposition(super::KEY_BINDING_TOPIC_NAME, &binding_bytes, &sender_peer, true, true, None, now),
+            Accept
+        );
+        // A binding published by someone else is not forwarded.
+        assert_eq!(
+            super::gossip_forwarding_disposition(super::KEY_BINDING_TOPIC_NAME, &binding_bytes, &PeerId::random(), true, true, None, now),
+            Reject
+        );
+        let recipient = identity::Keypair::generate_ed25519();
+        let recipient_peer = PeerId::from(recipient.public());
+        let recipient_transport = TransportKeyPair::generate();
+        let envelope = encrypt_for_recipient(
+            &sender, 1, &recipient_peer.to_string(), &recipient_transport.public_key, 1,
+            b"observation", now - 10, now + 3600,
+        ).unwrap();
+        let envelope_bytes = serde_json::to_vec(&envelope).unwrap();
+        // Addressed to a third party: still forwarded through this node.
+        assert_eq!(
+            super::gossip_forwarding_disposition(super::ENCRYPTED_TOPIC_NAME, &envelope_bytes, &sender_peer, true, true, None, now),
+            Accept
+        );
+        let receipt = create_receipt(
+            &recipient, &sender_peer,
+            &envelope.message_id,
+            &format!("{:x}", Sha256::digest(&envelope_bytes)),
+            now,
+        ).unwrap();
+        let receipt_bytes = serde_json::to_vec(&receipt).unwrap();
+        assert_eq!(
+            super::gossip_forwarding_disposition(super::RECEIPT_TOPIC, &receipt_bytes, &recipient_peer, true, true, None, now),
+            Accept
+        );
+        assert_eq!(
+            super::gossip_forwarding_disposition(super::RECEIPT_TOPIC, &receipt_bytes, &sender_peer, true, true, None, now),
+            Reject
+        );
+    }
+
+    #[test]
+    fn revocation_sync_responder_bounds_per_peer_and_global_responses() {
+        let start = Instant::now();
+        let mut responder = super::RevocationSyncResponder::new(start);
+        let peer = PeerId::random();
+        for _ in 0..super::SYNC_RESPONSES_PER_PEER {
+            assert!(responder.allow(&peer, 1, start));
+        }
+        assert!(!responder.allow(&peer, 1, start));
+        // Legacy full snapshots cost more of the same budget.
+        let other = PeerId::random();
+        assert!(responder.allow(&other, 16, start));
+        // Global budget binds across Sybil requesters.
+        let mut responder = super::RevocationSyncResponder::new(start);
+        let mut allowed = 0;
+        for _ in 0..100 {
+            if responder.allow(&PeerId::random(), 16, start) { allowed += 1; }
+        }
+        assert_eq!(allowed, (super::SYNC_RESPONSES_GLOBAL / 16) as usize);
+        // Window expiry restores service.
+        assert!(responder.allow(&peer, 1, start + super::SYNC_RESPONSE_WINDOW));
+    }
+
+    #[test]
+    fn discovery_addresses_reject_loopback_link_local_and_peer_mismatch() {
+        let peer = PeerId::random();
+        let other = PeerId::random();
+        let addr = |raw: &str| raw.parse::<Multiaddr>().unwrap();
+        assert!(super::discovery_address_allowed(&peer, &addr("/ip4/203.0.113.7/tcp/4001"), false));
+        assert!(super::discovery_address_allowed(&peer, &addr("/ip4/192.168.1.20/tcp/4001"), false));
+        assert!(!super::discovery_address_allowed(&peer, &addr("/ip4/127.0.0.1/tcp/2375"), false));
+        assert!(super::discovery_address_allowed(&peer, &addr("/ip4/127.0.0.1/tcp/4001"), true));
+        assert!(!super::discovery_address_allowed(&peer, &addr("/ip4/169.254.169.254/tcp/80"), false));
+        assert!(!super::discovery_address_allowed(&peer, &addr("/ip4/0.0.0.0/tcp/4001"), true));
+        assert!(!super::discovery_address_allowed(&peer, &addr("/ip6/::1/tcp/4001"), false));
+        assert!(!super::discovery_address_allowed(&peer, &addr("/ip6/fe80::1/tcp/4001"), false));
+        assert!(!super::discovery_address_allowed(&peer, &addr("/dns4/localhost/tcp/4001"), false));
+        let mismatched = addr(&format!("/ip4/203.0.113.7/tcp/4001/p2p/{other}"));
+        assert!(!super::discovery_address_allowed(&peer, &mismatched, true));
+        let matched = addr(&format!("/ip4/203.0.113.7/tcp/4001/p2p/{peer}"));
+        assert!(super::discovery_address_allowed(&peer, &matched, false));
+    }
+
+    #[test]
+    fn binding_refresh_gate_bounds_durable_writes() {
+        use osiris_p2p_node::e2ee::KeyBindingRecord;
+        let record = |issued_at: u64, expires_at: u64| KeyBindingRecord {
+            schema: "osiris.p2p.key-binding.v1".into(),
+            peer_id: "peer".into(),
+            identity_public_key: "id".into(),
+            transport_public_key: "transport".into(),
+            key_epoch: 1,
+            issued_at,
+            expires_at,
+            signature: "sig".into(),
+        };
+        let existing = record(10_000, 10_000 + 30 * 24 * 3600);
+        assert!(super::binding_refresh_needed(None, &existing, 10_000));
+        assert!(!super::binding_refresh_needed(Some(&existing), &record(10_001, existing.expires_at), 10_001));
+        assert!(super::binding_refresh_needed(Some(&existing), &record(10_000 + 3601, existing.expires_at), 13_601));
+        let mut rotated = record(10_001, existing.expires_at);
+        rotated.key_epoch = 2;
+        assert!(super::binding_refresh_needed(Some(&existing), &rotated, 10_001));
+        // Near expiry, a refresh persists even without issued_at progress.
+        assert!(super::binding_refresh_needed(
+            Some(&existing),
+            &record(10_001, existing.expires_at + 3600),
+            existing.expires_at - 60,
+        ));
+    }
+
+    #[test]
+    fn kad_record_store_refuses_attacker_controlled_records() {
+        use libp2p::kad::{store::RecordStore, ProviderRecord, Record, RecordKey as Key};
+        use super::{BufReader, Instant, MemoryStore, MemoryStoreConfig, mpsc};
+        let peer = PeerId::random();
+        let mut store = MemoryStore::with_config(peer, MemoryStoreConfig {
+            max_records: 0,
+            max_value_bytes: 0,
+            max_provided_keys: 0,
+            max_providers_per_key: 0,
+        });
+        let key = Key::new(&b"key".to_vec());
+        assert!(store.put(Record {
+            key: key.clone(),
+            value: vec![1u8; 1024],
+            publisher: Some(peer),
+            expires: None,
+        }).is_err());
+        assert!(store.add_provider(ProviderRecord {
+            key,
+            provider: peer,
+            expires: None,
+            addresses: Vec::new(),
+        }).is_err());
+    }
+
+    #[tokio::test]
+    async fn bounded_stdin_reader_caps_lines_and_recovers() {
+        let mut input = Vec::new();
+        input.extend_from_slice(b"first\n");
+        input.extend(std::iter::repeat(b'x').take(super::MAX_OBSERVATION_BYTES + 100));
+        input.extend_from_slice(b"\nsecond\n");
+        input.extend_from_slice(b"\xff\xfe\n");
+        input.extend_from_slice(b"tail-without-newline");
+        let (tx, mut rx) = mpsc::channel(16);
+        super::read_bounded_lines(BufReader::new(std::io::Cursor::new(input)), tx).await;
+        let mut kinds = Vec::new();
+        while let Some(line) = rx.recv().await {
+            kinds.push(match line {
+                super::StdinLine::Line(text) => format!("line:{}", text.trim()),
+                super::StdinLine::Oversized => "oversized".to_owned(),
+                super::StdinLine::InvalidUtf8 => "invalid".to_owned(),
+            });
+        }
+        assert_eq!(kinds, ["line:first", "oversized", "line:second", "invalid", "line:tail-without-newline"]);
+    }
+
     #[test]
     fn discovery_dials_are_denied_before_transport_for_non_allowlisted_peers() {
         use libp2p::swarm::{ConnectionId, NetworkBehaviour};
@@ -921,14 +1396,7 @@ impl From<std::convert::Infallible> for BehaviourEvent {
 fn write_node_identity(path: &PathBuf) -> Result<identity::Keypair, Box<dyn Error>> {
     let key = identity::Keypair::generate_ed25519();
     let encoded = key.to_protobuf_encoding()?;
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(&encoded)?;
-    file.sync_all()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
+    write_new_private_file(path, &encoded)?;
     Ok(key)
 }
 
@@ -945,7 +1413,7 @@ fn load_or_create_identity() -> Result<identity::Keypair, Box<dyn Error>> {
     };
 
     if path.exists() && !rotate {
-        let encoded = fs::read(&path)?;
+        let encoded = read_private_file(&path)?;
         return Ok(identity::Keypair::from_protobuf_encoding(&encoded)?);
     }
     if rotate && !path.exists() {
@@ -953,7 +1421,7 @@ fn load_or_create_identity() -> Result<identity::Keypair, Box<dyn Error>> {
     }
 
     if rotate {
-        let old_key = identity::Keypair::from_protobuf_encoding(&fs::read(&path)?)?;
+        let old_key = identity::Keypair::from_protobuf_encoding(&read_private_file(&path)?)?;
         let old_peer = PeerId::from(old_key.public());
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let mut backup_name = path.as_os_str().to_os_string();
@@ -987,28 +1455,13 @@ fn load_or_create_transport_key() -> Result<TransportKeyPair, Box<dyn Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(".osiris-transport-key"));
     if path.exists() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&path)?.permissions().mode();
-            if mode & 0o077 != 0 {
-                return Err("transport key file permissions must be 0600 or stricter".into());
-            }
-        }
-        let bytes = fs::read(&path)?;
+        let bytes = read_private_file(&path)?;
         let key: [u8; 32] = bytes.try_into()
             .map_err(|_| "transport key file must contain exactly 32 bytes")?;
         return Ok(TransportKeyPair::from_private_bytes(key));
     }
     let key = TransportKeyPair::generate();
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&path)?;
-    file.write_all(&key.private_bytes())?;
-    file.sync_all()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    }
+    write_new_private_file(&path, &key.private_bytes())?;
     Ok(key)
 }
 
@@ -1030,10 +1483,23 @@ fn remember_revocation_request(pending: &mut HashMap<String, Instant>, request_i
     pending.insert(request_id, now);
 }
 
-fn parse_interval_secs(raw: Option<&str>, default: u64, min: u64, max: u64) -> u64 {
-    raw.and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(default)
-        .clamp(min, max)
+/// Operator intervals fail closed like the 0/1 flags: a typo must not
+/// silently become the default. Values are clamped to the safe range.
+fn parse_interval_secs(
+    raw: Option<&str>,
+    setting: &str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> Result<u64, Box<dyn Error>> {
+    match raw {
+        None => Ok(default),
+        Some(value) => value
+            .trim()
+            .parse::<u64>()
+            .map(|parsed| parsed.clamp(min, max))
+            .map_err(|_| format!("{setting} must be a whole number of seconds").into()),
+    }
 }
 
 fn parse_per_peer_limit(raw: Option<&str>) -> Result<u32, Box<dyn Error>> {
@@ -1383,6 +1849,7 @@ fn plan_rejoin_dials(
         if quarantined.contains(&candidate) || !is_peer_allowed(&candidate, trusted_peers, revoked_peers) { continue; }
         let addresses: Vec<Multiaddr> = cached.addresses.iter()
             .filter_map(|raw| raw.parse::<Multiaddr>().ok())
+            .filter(|address| discovery_address_allowed(&candidate, address, true))
             .take(4)
             .collect();
         if addresses.is_empty() { continue; }
@@ -1541,11 +2008,30 @@ async fn serve_health_endpoint(
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let listener = TcpListener::bind(address).await?;
     emit!("health_http_listening={}", listener.local_addr()?);
+    // Bounded concurrency: an unauthenticated local endpoint must not
+    // spawn unbounded tasks under a connection flood, and a transient
+    // accept error (e.g. EMFILE during that flood) must not kill the
+    // health server for the life of the process.
+    let permits = std::sync::Arc::new(Semaphore::new(32));
     loop {
-        let (stream, _) = listener.accept().await?;
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(error) => {
+                eprintln!("health_http_accept_error={error}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            drop(stream);
+            continue;
+        };
         let state = state.clone();
         let metrics = metrics.clone();
-        tokio::spawn(async move { serve_health_connection(stream, state, metrics).await; });
+        tokio::spawn(async move {
+            let _permit = permit;
+            serve_health_connection(stream, state, metrics).await;
+        });
     }
 }
 
@@ -1553,7 +2039,7 @@ const EMBEDDED_RELAY_RESERVATIONS_PER_PEER: usize = 2;
 const EMBEDDED_RELAY_CIRCUITS_PER_PEER: usize = 2;
 
 /// Build the embedded relay with the same operator-facing defaults as the
-/// standalone relay. libp2p-relay 0.21 checks `current > configured` before
+/// standalone relay. libp2p-relay 0.22 (locked) checks `current > configured` before
 /// insertion, so an exact limit of N requires a raw value of N - 1. Revisit
 /// this translation when upgrading libp2p-relay; these are not raw quotas.
 fn embedded_relay_config() -> relay::Config {
@@ -1602,17 +2088,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let mut local_key_binding = create_key_binding(&key, &transport_key.public_key, transport_key_epoch, now, now + 30 * 24 * 60 * 60)?;
 
-    let gossipsub_config = gossipsub::ConfigBuilder::default()
-        .heartbeat_interval(Duration::from_secs(1))
-        // Bounded-degree meshes leave most subscribers of a large cohort
-        // reliant on IHAVE/IWANT gossip. Three samples per heartbeat cannot
-        // distribute control-plane bindings to ~100 peers within startup
-        // deadlines; widen lazy gossip so re-announcements converge quickly.
-        .gossip_lazy(25)
-        .max_transmit_size(2 * 1024 * 1024)
-        .validation_mode(gossipsub::ValidationMode::Strict)
-        .build()?;
-    gossipsub_config.validate_messages();
+    let gossipsub_config = gossipsub_config()?;
 
     let gossipsub = gossipsub::Behaviour::new(
         gossipsub::MessageAuthenticity::Signed(key.clone()),
@@ -1643,9 +2119,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         peer_allowlist: None.into(),
         peer_blocklist: allow_block_list::Behaviour::default(),
         gossipsub,
+        // The node uses Kademlia only for peer discovery
+        // (get_closest_peers); it never puts or provides records.
+        // Zero-capacity record/provider stores refuse the default
+        // 1024 x 64 KiB of attacker-controlled DHT storage that any
+        // peer could otherwise fill in server mode.
         kademlia: kad::Behaviour::with_config(
             peer_id,
-            MemoryStore::new(peer_id),
+            MemoryStore::with_config(peer_id, MemoryStoreConfig {
+                max_records: 0,
+                max_value_bytes: 0,
+                max_provided_keys: 0,
+                max_providers_per_key: 0,
+            }),
             kad::Config::new(StreamProtocol::new(DHT_PROTOCOL_NAME)),
         ),
         mdns: if mdns_enabled {
@@ -1701,14 +2187,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // Public nodes behind a known public IP or DNS name should set
     // OSIRIS_EXTERNAL_ADDRS to comma-separated reachable TCP multiaddresses.
     // These are advertised to peers; firewall/NAT rules must forward the same port.
-    let external_addresses = parse_external_addresses(env::var("OSIRIS_EXTERNAL_ADDRS").ok().as_deref())?;
+    let external_addresses = parse_external_addresses(read_peer_setting("OSIRIS_EXTERNAL_ADDRS")?.as_deref())?;
     for address in &external_addresses {
         swarm.add_external_address(address.clone());
         emit!("external_address_advertised={address}");
     }
 
-    let listen: Multiaddr = env::var("OSIRIS_LISTEN_ADDR")
-        .unwrap_or_else(|_| DEFAULT_LISTEN_ADDR.to_owned())
+    let listen: Multiaddr = read_peer_setting("OSIRIS_LISTEN_ADDR")?
+        .unwrap_or_else(|| DEFAULT_LISTEN_ADDR.to_owned())
         .parse()?;
     swarm.listen_on(listen)?;
 
@@ -1803,9 +2289,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(".osiris-peer-cache.sqlite3"));
     let peer_cache_max_age_secs = parse_interval_secs(
-        env::var("OSIRIS_PEER_CACHE_MAX_AGE_SECS").ok().as_deref(), 7 * 24 * 60 * 60, 3600, 2_592_000);
+        read_peer_setting("OSIRIS_PEER_CACHE_MAX_AGE_SECS")?.as_deref(),
+        "OSIRIS_PEER_CACHE_MAX_AGE_SECS", 7 * 24 * 60 * 60, 3600, 2_592_000)?;
     let peer_cache_dial_on_start = parse_interval_secs(
-        env::var("OSIRIS_PEER_CACHE_DIAL_ON_START").ok().as_deref(), 16, 0, 64) as usize;
+        read_peer_setting("OSIRIS_PEER_CACHE_DIAL_ON_START")?.as_deref(),
+        "OSIRIS_PEER_CACHE_DIAL_ON_START", 16, 0, 64)? as usize;
     let mut peer_cache = PeerCache::open(peer_cache_path.clone())?;
     emit!("replay_protection=durable cache_entries={} cache_path={}", replay_guard.seen.len(), replay_path.display());
     for (bootstrap_peer, _) in &bootstrap_peers {
@@ -1877,7 +2365,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let (seed_tx, mut seed_rx) = tokio::sync::mpsc::channel::<Result<String, String>>(1);
     let mut seed_channel_open;
     for (seed_peer, seed_address) in parse_seed_list(&EMBEDDED_BOOTSTRAP_SEEDS.join("\n")) {
-        if seed_peer == peer_id || !admits(&seed_peer, &trusted_peers, &revoked_peers, &peer_trust) {
+        if seed_peer == peer_id || !admits(&seed_peer, &trusted_peers, &revoked_peers, &peer_trust)
+            || !discovery_address_allowed(&seed_peer, &seed_address, false) {
             continue;
         }
         swarm.behaviour_mut().kademlia.add_address(&seed_peer, seed_address.clone());
@@ -1889,8 +2378,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
             Err(error) => emit!("bootstrap_seed_skipped peer={seed_peer} error={error}"),
         }
     }
-    if let Some(seed_url) = resolve_seed_url(env::var("OSIRIS_BOOTSTRAP_SEED_URL").ok().as_deref()) {
-        emit!("bootstrap_seed_fetch=scheduled url={seed_url}");
+    if let Some(seed_url) = resolve_seed_url(read_peer_setting("OSIRIS_BOOTSTRAP_SEED_URL")?.as_deref()) {
+        emit!("bootstrap_seed_fetch=scheduled");
         tokio::task::spawn_blocking(move || {
             let result = fetch_seed_list(&seed_url, Duration::from_secs(15)).map_err(|error| error.to_string());
             let _ = seed_tx.blocking_send(result);
@@ -1907,36 +2396,36 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     emit!("peer_revocation=local revoked_peers={}", revoked_peers.as_ref().map_or(0, |peers| peers.len()));
     let reconnect_interval_secs = parse_interval_secs(
-        env::var("OSIRIS_BOOTSTRAP_RECONNECT_INTERVAL_SECS").ok().as_deref(),
-        15,
-        5,
-        300,
-    );
+        read_peer_setting("OSIRIS_BOOTSTRAP_RECONNECT_INTERVAL_SECS")?.as_deref(),
+        "OSIRIS_BOOTSTRAP_RECONNECT_INTERVAL_SECS", 15, 5, 300,
+    )?;
     // How often the node walks the DHT to discover new peers on the internet.
     let dht_walk_interval_secs = parse_interval_secs(
-        env::var("OSIRIS_DHT_WALK_INTERVAL_SECS").ok().as_deref(),
-        120,
-        30,
-        3600,
-    );
+        read_peer_setting("OSIRIS_DHT_WALK_INTERVAL_SECS")?.as_deref(),
+        "OSIRIS_DHT_WALK_INTERVAL_SECS", 120, 30, 3600,
+    )?;
     let revocation_sync_interval_secs = parse_interval_secs(
-        env::var("OSIRIS_REVOCATION_SYNC_INTERVAL_SECS").ok().as_deref(),
-        60,
-        30,
-        3600,
-    );
+        read_peer_setting("OSIRIS_REVOCATION_SYNC_INTERVAL_SECS")?.as_deref(),
+        "OSIRIS_REVOCATION_SYNC_INTERVAL_SECS", 60, 30, 3600,
+    )?;
     let mut pending_revocation_requests: HashMap<String, Instant> = HashMap::new();
+    let mut revocation_responder = RevocationSyncResponder::new(Instant::now());
+    // Peers whose binding acceptance has been logged this process, so a
+    // refresh-skip after restart still produces one evidence line
+    // without logging every re-announcement. Bounded by the key-store
+    // capacity: only stored bindings reach either path.
+    let mut binding_accepted_logged: HashSet<PeerId> = HashSet::new();
+    let mut upnp_external_addresses: HashSet<Multiaddr> = HashSet::new();
     let mut revocation_sync_tick = tokio::time::interval(Duration::from_secs(revocation_sync_interval_secs));
     revocation_sync_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut reconnect_tick = tokio::time::interval(Duration::from_secs(reconnect_interval_secs));
     reconnect_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut dht_walk_tick = tokio::time::interval(Duration::from_secs(dht_walk_interval_secs));
     dht_walk_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let health_interval_secs = env::var("OSIRIS_HEALTH_INTERVAL_SECS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(30)
-        .clamp(5, 300);
+    let health_interval_secs = parse_interval_secs(
+        read_peer_setting("OSIRIS_HEALTH_INTERVAL_SECS")?.as_deref(),
+        "OSIRIS_HEALTH_INTERVAL_SECS", 30, 5, 300,
+    )?;
     let mut health_tick = tokio::time::interval(Duration::from_secs(health_interval_secs));
     let mut key_binding_tick = tokio::time::interval(Duration::from_secs(24 * 60 * 60));
     key_binding_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1952,13 +2441,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
     binding_reannounce_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     health_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let started_at = Instant::now();
-    let health_address: SocketAddr = env::var("OSIRIS_HEALTH_HTTP_ADDR")
-        .unwrap_or_else(|_| "127.0.0.1:9090".to_owned())
+    let health_address: SocketAddr = read_peer_setting("OSIRIS_HEALTH_HTTP_ADDR")?
+        .unwrap_or_else(|| "127.0.0.1:9090".to_owned())
         .parse()?;
     let initial_health = build_health_snapshot(&peer_id, started_at, &swarm, &bootstrap_peers, relay_readiness(&relay_addresses, &active_relay_reservations), relay_addresses.len(), active_relay_reservations.len());
     let (health_tx, health_rx) = watch::channel(initial_health);
     let mut peer_metrics = osiris_p2p_node::peer_metrics::PeerMetrics::default();
     let (peer_metrics_tx, peer_metrics_rx) = watch::channel(peer_metrics.snapshot());
+    if !health_address.ip().is_loopback() {
+        emit!("health_http_warning=non_loopback_bind unauthenticated_health_and_peer_metrics_exposed");
+    }
     tokio::spawn(async move {
         if let Err(error) = serve_health_endpoint(health_address, health_rx, peer_metrics_rx).await {
             eprintln!("health_http_server_error={error}");
@@ -1987,8 +2479,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     emit!("health_interval_seconds={health_interval_secs}");
     emit!("Live trading and broker order submission are not part of this node.");
 
-    let stdin = BufReader::new(io::stdin());
-    let mut lines = stdin.lines();
+    let (mut stdin_rx, stdin_reader) = spawn_stdin_reader();
     // EOF is normal for daemonized nodes (stdin is often /dev/null).
     // Disable only the stdin branch; keep polling the swarm for incoming peers.
     let mut stdin_open = true;
@@ -2251,7 +2742,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 seed_channel_open = false;
                 match seeds {
                     Some(Ok(body)) => {
-                        let fetched_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+                        let fetched_at = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|duration| duration.as_secs())
+                            .unwrap_or_default();
                         let mut dialed = 0usize;
                         for (seed_peer, seed_address) in parse_seed_list(&body) {
                             if seed_peer == peer_id || swarm.is_connected(&seed_peer) { continue; }
@@ -2259,7 +2753,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
                                 emit!("bootstrap_seed_ignored peer={seed_peer} reason=not_in_trusted_peer_allowlist");
                                 continue;
                             }
+                            // A community seed file must never point this
+                            // node at its own loopback/link-local realm.
+                            if !discovery_address_allowed(&seed_peer, &seed_address, false) {
+                                emit!("bootstrap_seed_ignored peer={seed_peer} reason=discovery_address_not_allowed");
+                                continue;
+                            }
                             swarm.behaviour_mut().kademlia.add_address(&seed_peer, seed_address.clone());
+                            // Cap dials (and durable cache writes) at the
+                            // pending-outgoing budget; remaining seeds stay
+                            // in the DHT routing table for later queries.
+                            if dialed >= MAX_PENDING_OUTGOING { continue; }
                             let _ = peer_cache.remember(&seed_peer.to_string(), &[seed_address.to_string()], "seed", fetched_at);
                             match swarm.dial(seed_address) {
                                 Ok(()) => {
@@ -2347,13 +2851,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     emit!("peer_connected={peer_id}");
                     emit!("peer_connection_path peer={peer_id} relayed={}", endpoint.is_relayed());
                     let connected_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-                    if let Err(error) = peer_cache.remember(
-                        &peer_id.to_string(),
-                        &[endpoint.get_remote_address().to_string()],
-                        "connection",
-                        connected_at,
-                    ) {
-                        emit!("peer_cache_write_deferred peer={peer_id} error={error}");
+                    if discovery_address_allowed(&peer_id, endpoint.get_remote_address(), true) {
+                        if let Err(error) = peer_cache.remember(
+                            &peer_id.to_string(),
+                            &[endpoint.get_remote_address().to_string()],
+                            "connection",
+                            connected_at,
+                        ) {
+                            emit!("peer_cache_write_deferred peer={peer_id} error={error}");
+                        }
                     }
                     if let Some((relay_peer, address)) = relay_addresses.iter()
                         .find(|(relay_peer, _)| *relay_peer == peer_id) {
@@ -2368,6 +2874,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 SwarmEvent::ConnectionClosed { peer_id, cause, num_established, .. } => {
                     emit!("peer_disconnected={peer_id} cause={cause:?} remaining={num_established}");
                     if num_established == 0 {
+                        // GossipSub emits Unsubscribed only for an explicit
+                        // unsubscribe RPC, not on disconnect; without this
+                        // cleanup both sets grow without bound under peer
+                        // churn (one entry per Sybil identity, forever).
+                        key_binding_subscribers.remove(&peer_id);
+                        relay_hop_capable.remove(&peer_id);
                         peer_metrics.disconnected(&peer_id.to_string());
                         publish_snapshot(&peer_metrics_tx, &peer_metrics);
                         let outcome = peer_trust.note_disconnect(peer_id);
@@ -2384,6 +2896,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                             emit!("mdns_peer_ignored={peer} reason=not_in_trusted_peer_allowlist");
                             continue;
                         }
+                        if !discovery_address_allowed(&peer, &address, true) { continue; }
                         let discovered_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
                         let _ = peer_cache.remember(&peer.to_string(), &[address.to_string()], "mdns", discovered_at);
                         swarm.behaviour_mut().kademlia.add_address(&peer, address.clone());
@@ -2410,7 +2923,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         let _ = swarm.disconnect_peer_id(subscribed_peer_id);
                         continue;
                     }
-                    emit!("gossipsub_subscribed peer={subscribed_peer_id} topic={topic}");
+                    emit!("gossipsub_subscribed peer={subscribed_peer_id} topic={}", rejection_log::log_token(topic.as_str()));
                     // One connection subscribes to several topics. Announcing
                     // on each event floods all subscribers during cohort startup.
                     if topic.as_str() == KEY_BINDING_TOPIC_NAME {
@@ -2430,9 +2943,30 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 SwarmEvent::Behaviour(BehaviourEvent::Gossipsub(gossipsub::Event::Message {
-                    propagation_source, message, ..
+                    propagation_source, message_id, message,
                 })) => {
                     let authenticated_source = message.source.unwrap_or(propagation_source);
+                    // validate_messages holds the frame in the mesh cache
+                    // until this report; Reject stops honest nodes from
+                    // amplifying invalid or unauthorized traffic. Local
+                    // handling below still runs for evidence/trust.
+                    let disposition_now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|duration| duration.as_secs())
+                        .unwrap_or_default();
+                    let disposition = gossip_forwarding_disposition(
+                        message.topic.as_str(),
+                        &message.data,
+                        &authenticated_source,
+                        message.source.is_some()
+                            && admits(&authenticated_source, &trusted_peers, &revoked_peers, &peer_trust),
+                        e2ee_enabled,
+                        max_observation_age,
+                        disposition_now,
+                    );
+                    swarm.behaviour_mut().gossipsub.report_message_validation_result(
+                        &message_id, &propagation_source, disposition,
+                    );
 
                     if message.topic.as_str() == RECEIPT_TOPIC {
                         if !delivery_receipts_enabled {
@@ -2457,9 +2991,27 @@ async fn main() -> Result<(), Box<dyn Error>> {
                                 continue;
                             }
                         };
-                        let Some(binding_record) = peer_key_store.get(&authenticated_source.to_string())? else {
-                            emit!("delivery_receipt_rejected peer={authenticated_source} reason=recipient_key_binding_missing");
+                        // Receipts gossip mesh-wide; most are addressed to
+                        // other senders. Drop those (and receipts with no
+                        // pending local attempt) before any binding lookup
+                        // or signature verification.
+                        if receipt.sender_peer_id != peer_id.to_string() {
                             continue;
+                        }
+                        if !pending_receipts.has_pending(&authenticated_source, &receipt.message_id) {
+                            emit_diagnostic_lines(rejection_log_throttle.rejected(RECEIPT_TOPIC, &authenticated_source.to_string(), "receipt_no_pending_attempt", Instant::now()));
+                            continue;
+                        }
+                        let binding_record = match peer_key_store.get(&authenticated_source.to_string()) {
+                            Ok(Some(record)) => record,
+                            Ok(None) => {
+                                emit!("delivery_receipt_rejected peer={authenticated_source} reason=recipient_key_binding_missing");
+                                continue;
+                            }
+                            Err(error) => {
+                                emit!("delivery_receipt_rejected peer={authenticated_source} reason=key_store_error error={error}");
+                                continue;
+                            }
                         };
                         let receipt_now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
                         let binding = match verify_key_binding(&binding_record, receipt_now, binding_record.key_epoch) {
@@ -2539,31 +3091,71 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         match decode_key_binding(&message.data) {
                             Ok(record) => {
                                 let peer_key = authenticated_source.to_string();
-                                let existing = peer_key_store.get(&peer_key)?;
+                                let existing = match peer_key_store.get(&peer_key) {
+                                    Ok(existing) => existing,
+                                    Err(error) => {
+                                        emit!("key_binding_rejected peer={authenticated_source} reason=key_store_error error={error}");
+                                        continue;
+                                    }
+                                };
                                 let minimum_epoch = existing.as_ref()
                                     .map(|binding| binding.key_epoch).unwrap_or(1);
-                                match verify_key_binding(&record, SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(), minimum_epoch) {
+                                let binding_now = SystemTime::now()
+                                    .duration_since(UNIX_EPOCH)
+                                    .map(|duration| duration.as_secs())
+                                    .unwrap_or_default();
+                                match verify_key_binding(&record, binding_now, minimum_epoch) {
                                     Ok(verified) if verified.peer_id == authenticated_source => {
+                                        if !binding_refresh_needed(existing.as_ref(), &record, binding_now) {
+                                            // Verified re-announcement that does
+                                            // not meaningfully extend validity:
+                                            // no durable write; log acceptance
+                                            // once per peer per process.
+                                            if binding_accepted_logged.insert(authenticated_source) {
+                                                emit!("key_binding_accepted peer={authenticated_source} epoch={} durable=true", verified.key_epoch);
+                                            }
+                                            continue;
+                                        }
                                         match peer_key_store.upsert_verified(&record) {
                                             Ok(()) => {
                                                 let outcome = peer_trust.note_verified_epoch(authenticated_source, verified.key_epoch);
                                                 record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
+                                                binding_accepted_logged.insert(authenticated_source);
                                                 emit!("key_binding_accepted peer={authenticated_source} epoch={} durable=true", verified.key_epoch);
                                             }
                                             Err(error) => emit!("key_binding_rejected peer={authenticated_source} reason=durable_store_rejected error={error}"),
                                         }
                                     }
-                                    Ok(_) => emit!("key_binding_rejected peer={authenticated_source} reason=publisher_peer_id_mismatch"),
+                                    Ok(_) => {
+                                        let outcome = peer_trust.note_malformed(authenticated_source);
+                                        record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
+                                        emit!("key_binding_rejected peer={authenticated_source} reason=publisher_peer_id_mismatch");
+                                    }
                                     Err(error) => {
                                         if error == "key_binding_epoch_rollback" {
                                             let outcome = peer_trust.note_epoch_rollback(authenticated_source, record.key_epoch, minimum_epoch);
+                                            record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
+                                        } else if error == "key_binding_signature_invalid"
+                                            || error == "key_binding_peer_id_mismatch"
+                                        {
+                                            // The gossip signer is the record's
+                                            // claimed publisher; a bad signature
+                                            // or identity mismatch is the
+                                            // source's own malformed traffic.
+                                            // Expiry/clock errors are not
+                                            // penalized.
+                                            let outcome = peer_trust.note_malformed(authenticated_source);
                                             record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
                                         }
                                         emit!("key_binding_rejected peer={authenticated_source} reason={error}");
                                     }
                                 }
                             }
-                            Err(error) => emit!("key_binding_rejected peer={authenticated_source} reason=invalid_record error={error}"),
+                            Err(error) => {
+                                let outcome = peer_trust.note_malformed(authenticated_source);
+                                record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
+                                emit!("key_binding_rejected peer={authenticated_source} reason=invalid_record error={error}");
+                            }
                         }
                         continue;
                     }
@@ -2590,9 +3182,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         match parsed_envelope {
                             Ok(envelope) if envelope.sender_peer_id == authenticated_source.to_string()
                                 && envelope.recipient_peer_id == peer_id.to_string() => {
-                                let Some(binding_record) = peer_key_store.get(&authenticated_source.to_string())? else {
-                                    emit!("encrypted_message_rejected peer={authenticated_source} reason=sender_key_binding_missing");
-                                    continue;
+                                let binding_record = match peer_key_store.get(&authenticated_source.to_string()) {
+                                    Ok(Some(record)) => record,
+                                    Ok(None) => {
+                                        emit!("encrypted_message_rejected peer={authenticated_source} reason=sender_key_binding_missing");
+                                        continue;
+                                    }
+                                    Err(error) => {
+                                        emit!("encrypted_message_rejected peer={authenticated_source} reason=key_store_error error={error}");
+                                        continue;
+                                    }
                                 };
                                 let sender_binding = match verify_key_binding(
                                     &binding_record,
@@ -2623,7 +3222,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
                                     Ok(observation) => {
                                         emit!(
                                             "encrypted_observation_received peer={} instrument={} provider={} observed_at={} payload_sha256={} payload_bytes={}",
-                                            authenticated_source, observation.instrument, observation.provider,
+                                            authenticated_source,
+                                            rejection_log::log_token(&observation.instrument),
+                                            rejection_log::log_token(&observation.provider),
                                             observation.observed_at, observation.payload_sha256, observation.payload.len()
                                         );
                                         if delivery_receipts_enabled {
@@ -2679,28 +3280,53 @@ async fn main() -> Result<(), Box<dyn Error>> {
                             continue;
                         }
                         let Some(registry) = revocation_registry.as_mut() else {
-                            emit!("revocation_sync_disabled reason=authority_key_not_configured");
+                            emit_diagnostic_lines(rejection_log_throttle.rejected(REVOCATION_TOPIC_NAME, &authenticated_source.to_string(), "revocation_sync_disabled", Instant::now()));
                             continue;
                         };
                         pending_revocation_requests.retain(|_, created| created.elapsed() <= REVOCATION_REQUEST_TTL);
                         match decode_sync_message_bytes(&message.data) {
                             Ok(RevocationSyncMessage::SyncRequest) => {
-                                let snapshot = RevocationSyncMessage::Snapshot(registry.records());
-                                let bytes = serde_json::to_vec(&snapshot)?;
-                                let _ = swarm.behaviour_mut().gossipsub.publish(revocation_topic.clone(), bytes);
-                                emit!("revocation_sync_snapshot_sent requester={propagation_source} records={}", registry.records().len());
+                                if !revocation_responder.allow(&authenticated_source, 16, Instant::now()) {
+                                    emit_diagnostic_lines(rejection_log_throttle.rejected(REVOCATION_TOPIC_NAME, &authenticated_source.to_string(), "revocation_sync_rate_limited", Instant::now()));
+                                    continue;
+                                }
+                                let records = registry.records();
+                                let count = records.len();
+                                let snapshot = RevocationSyncMessage::Snapshot(records);
+                                match serde_json::to_vec(&snapshot) {
+                                    Ok(bytes) if bytes.len() <= 2 * 1024 * 1024 => {
+                                        let _ = swarm.behaviour_mut().gossipsub.publish(revocation_topic.clone(), bytes);
+                                        emit!("revocation_sync_snapshot_sent requester={propagation_source} records={count}");
+                                    }
+                                    Ok(_) => emit!("revocation_sync_snapshot_deferred requester={propagation_source} records={count} reason=snapshot_exceeds_gossip_limit_use_v2_paging"),
+                                    Err(error) => emit!("revocation_sync_snapshot_deferred requester={propagation_source} error={error}"),
+                                }
                             }
                             Ok(RevocationSyncMessage::SyncRequestPage { after_peer_id }) => {
+                                if !revocation_responder.allow(&authenticated_source, 1, Instant::now()) {
+                                    emit_diagnostic_lines(rejection_log_throttle.rejected(REVOCATION_TOPIC_NAME, &authenticated_source.to_string(), "revocation_sync_rate_limited", Instant::now()));
+                                    continue;
+                                }
                                 let (records, next_cursor) = registry.page_after(after_peer_id.as_deref(), REVOCATION_SYNC_PAGE_SIZE);
                                 let count = records.len();
                                 let page = RevocationSyncMessage::SnapshotPage { records, next_cursor: next_cursor.clone() };
-                                let bytes = serde_json::to_vec(&page)?;
-                                let _ = swarm.behaviour_mut().gossipsub.publish(revocation_topic.clone(), bytes);
-                                emit!("revocation_sync_page_sent requester={propagation_source} records={count} next_page={}", next_cursor.is_some());
+                                match serde_json::to_vec(&page) {
+                                    Ok(bytes) => {
+                                        let _ = swarm.behaviour_mut().gossipsub.publish(revocation_topic.clone(), bytes);
+                                        emit!("revocation_sync_page_sent requester={propagation_source} records={count} next_page={}", next_cursor.is_some());
+                                    }
+                                    Err(error) => emit!("revocation_sync_page_deferred requester={propagation_source} error={error}"),
+                                }
                             }
                             Ok(RevocationSyncMessage::SyncRequestPageV2 { request_id, requester_peer_id, after_peer_id }) => {
                                 if requester_peer_id != authenticated_source.to_string() || request_id.len() != 64 || !request_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                                    let outcome = peer_trust.note_malformed(authenticated_source);
+                                    record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
                                     emit!("revocation_sync_request_rejected source={propagation_source} reason=invalid_request_binding");
+                                    continue;
+                                }
+                                if !revocation_responder.allow(&authenticated_source, 1, Instant::now()) {
+                                    emit_diagnostic_lines(rejection_log_throttle.rejected(REVOCATION_TOPIC_NAME, &authenticated_source.to_string(), "revocation_sync_rate_limited", Instant::now()));
                                     continue;
                                 }
                                 let (records, next_cursor) = registry.page_after(after_peer_id.as_deref(), REVOCATION_SYNC_PAGE_SIZE);
@@ -2709,9 +3335,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
                                     request_id: request_id.clone(), requester_peer_id,
                                     responder_peer_id: peer_id.to_string(), records, next_cursor: next_cursor.clone(),
                                 };
-                                let bytes = serde_json::to_vec(&page)?;
-                                let _ = swarm.behaviour_mut().gossipsub.publish(revocation_topic.clone(), bytes);
-                                emit!("revocation_sync_page_v2_sent request_id={request_id} requester={propagation_source} records={count} next_page={}", next_cursor.is_some());
+                                match serde_json::to_vec(&page) {
+                                    Ok(bytes) => {
+                                        let _ = swarm.behaviour_mut().gossipsub.publish(revocation_topic.clone(), bytes);
+                                        emit!("revocation_sync_page_v2_sent request_id={request_id} requester={propagation_source} records={count} next_page={}", next_cursor.is_some());
+                                    }
+                                    Err(error) => emit!("revocation_sync_page_v2_deferred request_id={request_id} error={error}"),
+                                }
                             }
                             Ok(RevocationSyncMessage::Record(record)) => {
                                 match apply_synced_revocation(registry, record.clone(), true) {
@@ -2720,38 +3350,35 @@ async fn main() -> Result<(), Box<dyn Error>> {
                                         deny_peer(&mut revoked_peers, peer);
                                         swarm.behaviour_mut().peer_blocklist.block_peer(peer);
                                         let _ = peer_cache.remove(&record.peer_id);
-                                        let bytes = serde_json::to_vec(&RevocationSyncMessage::Record(record))?;
-                                        let _ = swarm.behaviour_mut().gossipsub.publish(revocation_topic.clone(), bytes);
+                                        if let Ok(bytes) = serde_json::to_vec(&RevocationSyncMessage::Record(record)) {
+                                            let _ = swarm.behaviour_mut().gossipsub.publish(revocation_topic.clone(), bytes);
+                                        }
                                         let outcome = peer_trust.note_signed_revocation(peer, sequence);
                                         record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, peer, outcome);
                                         emit!("signed_peer_revocation_applied peer={peer} source={propagation_source}");
                                         let _ = swarm.disconnect_peer_id(peer);
                                     }
                                     Ok(SyncedRevocation::StaleOrReplay) => emit!("revocation_record_ignored reason=replay_or_stale"),
-                                    Err(error) => emit!("revocation_record_rejected source={propagation_source} error={error}"),
+                                    Err(error) => {
+                                        let outcome = peer_trust.note_malformed(authenticated_source);
+                                        record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
+                                        emit!("revocation_record_rejected source={propagation_source} error={error}");
+                                    }
                                 }
                             }
                             Ok(RevocationSyncMessage::Snapshot(records)) => {
-                                let mut applied = 0usize;
-                                for record in records {
-                                    match apply_synced_revocation(registry, record.clone(), true) {
-                                        Ok(SyncedRevocation::Applied(peer)) => {
-                                            let sequence = record.sequence;
-                                            deny_peer(&mut revoked_peers, peer);
-                                            swarm.behaviour_mut().peer_blocklist.block_peer(peer);
-                                            let _ = peer_cache.remove(&record.peer_id);
-                                            let bytes = serde_json::to_vec(&RevocationSyncMessage::Record(record))?;
-                                            let _ = swarm.behaviour_mut().gossipsub.publish(revocation_topic.clone(), bytes);
-                                            let _ = swarm.disconnect_peer_id(peer);
-                                            let outcome = peer_trust.note_signed_revocation(peer, sequence);
-                                            record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, peer, outcome);
-                                            applied += 1;
+                                match apply_synced_revocations(registry, records, true) {
+                                    Ok(outcome) => {
+                                        let applied = outcome.applied.len();
+                                        if outcome.invalid > 0 {
+                                            let trust_outcome = peer_trust.note_malformed(authenticated_source);
+                                            record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, trust_outcome);
                                         }
-                                        Ok(SyncedRevocation::StaleOrReplay) => {}
-                                        Err(error) => emit!("revocation_snapshot_record_rejected source={propagation_source} error={error}"),
+                                        enforce_applied_revocations(&mut swarm, &peer_cache, &mut revoked_peers, &mut peer_trust, outcome.applied, propagation_source);
+                                        emit!("revocation_sync_snapshot_applied source={propagation_source} applied={applied} stale={} invalid={}", outcome.stale, outcome.invalid);
                                     }
+                                    Err(error) => emit!("revocation_sync_snapshot_deferred source={propagation_source} error={error}"),
                                 }
-                                emit!("revocation_sync_snapshot_applied source={propagation_source} applied={applied}");
                             }
                             Ok(RevocationSyncMessage::SnapshotPageV2 { request_id, requester_peer_id, responder_peer_id, records, next_cursor }) => {
                                 if requester_peer_id != peer_id.to_string()
@@ -2760,40 +3387,46 @@ async fn main() -> Result<(), Box<dyn Error>> {
                                     emit!("revocation_sync_response_rejected source={propagation_source} reason=unmatched_or_wrong_peer_binding");
                                     continue;
                                 }
-                                let mut applied = 0usize;
-                                for record in records {
-                                    match apply_synced_revocation(registry, record.clone(), true) {
-                                        Ok(SyncedRevocation::Applied(revoked_peer)) => {
-                                            let sequence = record.sequence;
-                                            deny_peer(&mut revoked_peers, revoked_peer);
-                                            swarm.behaviour_mut().peer_blocklist.block_peer(revoked_peer);
-                                            let _ = peer_cache.remove(&record.peer_id);
-                                            let bytes = serde_json::to_vec(&RevocationSyncMessage::Record(record))?;
-                                            let _ = swarm.behaviour_mut().gossipsub.publish(revocation_topic.clone(), bytes);
-                                            let _ = swarm.disconnect_peer_id(revoked_peer);
-                                            let outcome = peer_trust.note_signed_revocation(revoked_peer, sequence);
-                                            record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, revoked_peer, outcome);
-                                            applied += 1;
+                                // Consume the pending request so a replayed
+                                // page cannot retrigger apply/publish work.
+                                pending_revocation_requests.remove(&request_id);
+                                match apply_synced_revocations(registry, records, true) {
+                                    Ok(outcome) => {
+                                        let applied = outcome.applied.len();
+                                        if outcome.invalid > 0 {
+                                            let trust_outcome = peer_trust.note_malformed(authenticated_source);
+                                            record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, trust_outcome);
                                         }
-                                        Ok(SyncedRevocation::StaleOrReplay) => {}
-                                        Err(error) => emit!("revocation_snapshot_record_rejected source={propagation_source} error={error}"),
+                                        enforce_applied_revocations(&mut swarm, &peer_cache, &mut revoked_peers, &mut peer_trust, outcome.applied, propagation_source);
+                                        emit!("revocation_sync_page_v2_applied request_id={request_id} source={propagation_source} applied={applied} stale={} invalid={} has_more={}", outcome.stale, outcome.invalid, next_cursor.is_some());
+                                    }
+                                    Err(error) => {
+                                        emit!("revocation_sync_page_v2_deferred request_id={request_id} error={error}");
+                                        continue;
                                     }
                                 }
-                                emit!("revocation_sync_page_v2_applied request_id={request_id} source={propagation_source} applied={applied} has_more={}", next_cursor.is_some());
                                 if let Some(cursor) = next_cursor {
                                     let next_id = revocation_request_id(&peer_id, Some(&cursor));
                                     remember_revocation_request(&mut pending_revocation_requests, next_id.clone());
                                     let request = RevocationSyncMessage::SyncRequestPageV2 {
                                         request_id: next_id, requester_peer_id: peer_id.to_string(), after_peer_id: Some(cursor),
                                     };
-                                    let bytes = serde_json::to_vec(&request)?;
-                                    let _ = swarm.behaviour_mut().gossipsub.publish(revocation_topic.clone(), bytes);
+                                    match serde_json::to_vec(&request) {
+                                        Ok(bytes) => {
+                                            let _ = swarm.behaviour_mut().gossipsub.publish(revocation_topic.clone(), bytes);
+                                        }
+                                        Err(error) => emit!("revocation_sync_next_page_deferred error={error}"),
+                                    }
                                 }
                             }
                             Ok(RevocationSyncMessage::SnapshotPage { .. }) => {
                                 emit!("revocation_sync_response_rejected source={propagation_source} reason=legacy_unbound_page");
                             }
-                            Err(error) => emit!("revocation_sync_message_rejected peer={propagation_source} error={error}"),
+                            Err(error) => {
+                                let outcome = peer_trust.note_malformed(authenticated_source);
+                                record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
+                                emit!("revocation_sync_message_rejected peer={propagation_source} error={error}");
+                            }
                         }
                         continue;
                     }
@@ -2811,12 +3444,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
                             match replay_guard.record_if_new(&envelope) {
                                 Ok(true) => emit!(
                                     "observation_received peer={} instrument={} provider={} observed_at={} payload_sha256={} payload_bytes={}",
-                                    propagation_source, envelope.instrument, envelope.provider,
+                                    propagation_source,
+                                    rejection_log::log_token(&envelope.instrument),
+                                    rejection_log::log_token(&envelope.provider),
                                     envelope.observed_at, envelope.payload_sha256, envelope.payload.len()
                                 ),
                                 Ok(false) => {
-                                    let outcome = peer_trust.note_replay(propagation_source);
-                                    record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, propagation_source, outcome);
+                                    let outcome = peer_trust.note_replay(authenticated_source);
+                                    record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
                                     emit!("message_rejected peer={propagation_source} reason=replay_detected");
                                 }
                                 Err(error) => {
@@ -2826,8 +3461,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                             }
                         }
                         _ => {
-                            let outcome = peer_trust.note_malformed(propagation_source);
-                            record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, propagation_source, outcome);
+                            let outcome = peer_trust.note_malformed(authenticated_source);
+                            record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
                             eprintln!("rejected_message peer={propagation_source} reason=invalid_envelope");
                         }
                     }
@@ -2859,10 +3494,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 SwarmEvent::Behaviour(BehaviourEvent::Upnp(upnp::Event::NewExternalAddr { external_addr: address, .. })) => {
-                    swarm.add_external_address(address.clone());
-                    emit!("upnp_external_address={address}");
+                    // Router-supplied, but still cap distinct advertised
+                    // addresses so a confused/hostile LAN cannot bloat
+                    // the external address set without bound.
+                    if upnp_external_addresses.contains(&address)
+                        || upnp_external_addresses.len() < 4
+                    {
+                        upnp_external_addresses.insert(address.clone());
+                        swarm.add_external_address(address.clone());
+                        emit!("upnp_external_address={address}");
+                    } else {
+                        emit!("upnp_external_address_ignored={address} reason=external_address_cap");
+                    }
                 }
                 SwarmEvent::Behaviour(BehaviourEvent::Upnp(upnp::Event::ExpiredExternalAddr { external_addr: address, .. })) => {
+                    upnp_external_addresses.remove(&address);
                     swarm.remove_external_address(&address);
                     emit!("upnp_external_address_expired={address}");
                 }
@@ -2884,16 +3530,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
                             emit!("dht_peer_ignored peer={discovered} reason=not_in_trusted_peer_allowlist");
                             continue;
                         }
-                        if peer_info.addrs.is_empty() { continue; }
-                        for address in peer_info.addrs.iter().take(4) {
+                        let addrs: Vec<Multiaddr> = peer_info.addrs.iter()
+                            .filter(|address| discovery_address_allowed(&discovered, address, false))
+                            .take(4)
+                            .cloned()
+                            .collect();
+                        if addrs.is_empty() { continue; }
+                        for address in &addrs {
                             swarm.behaviour_mut().kademlia.add_address(&discovered, address.clone());
                         }
-                        let discovered_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-                        let cache_addresses: Vec<String> = peer_info.addrs.iter().take(4).map(ToString::to_string).collect();
+                        let discovered_at = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|duration| duration.as_secs())
+                            .unwrap_or_default();
+                        let cache_addresses: Vec<String> = addrs.iter().map(ToString::to_string).collect();
                         let _ = peer_cache.remember(&discovered.to_string(), &cache_addresses, "dht", discovered_at);
                         if dialed >= 4 { continue; }
                         let dial = DialOpts::peer_id(discovered)
-                            .addresses(peer_info.addrs.clone())
+                            .addresses(addrs)
                             .build();
                         match swarm.dial(dial) {
                             Ok(()) => {
@@ -2906,6 +3560,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     }
                     emit!("dht_walk_finished peers_found={} dialed={dialed}", found.peers.len());
                 }
+                SwarmEvent::Behaviour(BehaviourEvent::Kademlia(
+                    kad::Event::InboundRequest { .. },
+                )) => {
+                    // Peer-controlled and arbitrarily frequent (FindNode,
+                    // rejected PutRecord/AddProvider): logging each one
+                    // is a log-flood vector. The zero-capacity store
+                    // already refused any record/provider write.
+                }
                 SwarmEvent::Behaviour(BehaviourEvent::Kademlia(event)) => {
                     println!("dht_event={event:?}");
                 }
@@ -2917,14 +3579,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         emit!("identify_ignored peer={identified_peer} reason=not_in_trusted_peer_allowlist");
                         continue;
                     }
-                    let mut added = 0usize;
-                    for address in info.listen_addrs.iter().take(8) {
+                    let listen_addrs: Vec<Multiaddr> = info.listen_addrs.iter()
+                        .filter(|address| discovery_address_allowed(&identified_peer, address, false))
+                        .take(8)
+                        .cloned()
+                        .collect();
+                    let added = listen_addrs.len();
+                    for address in &listen_addrs {
                         swarm.behaviour_mut().kademlia.add_address(&identified_peer, address.clone());
-                        added += 1;
                     }
-                    let identified_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-                    let cache_addresses: Vec<String> = info.listen_addrs.iter().take(8).map(ToString::to_string).collect();
-                    let _ = peer_cache.remember(&identified_peer.to_string(), &cache_addresses, "identify", identified_at);
+                    let identified_at = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|duration| duration.as_secs())
+                        .unwrap_or_default();
+                    if !listen_addrs.is_empty() {
+                        let cache_addresses: Vec<String> = listen_addrs.iter().map(ToString::to_string).collect();
+                        let _ = peer_cache.remember(&identified_peer.to_string(), &cache_addresses, "identify", identified_at);
+                    }
                     let advertises_relay_hop = info.protocols.iter()
                         .any(|protocol| *protocol == libp2p::relay::HOP_PROTOCOL_NAME);
                     if advertises_relay_hop {
@@ -2932,15 +3603,28 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     } else {
                         relay_hop_capable.remove(&identified_peer);
                     }
-                    emit!("identify_received peer={identified_peer} agent={} dht_addrs_added={added} relay_hop={advertises_relay_hop}", info.agent_version);
+                    emit!("identify_received peer={identified_peer} agent={} dht_addrs_added={added} relay_hop={advertises_relay_hop}", rejection_log::log_token(&info.agent_version));
+                }
+                SwarmEvent::Behaviour(BehaviourEvent::Identify(
+                    identify::Event::Sent { .. } | identify::Event::Pushed { .. },
+                )) => {
+                    // Routine per-connection chatter; Received is logged
+                    // above and Error below. Logging every Sent lets
+                    // connection churn flood the log.
                 }
                 SwarmEvent::Behaviour(BehaviourEvent::Identify(event)) => {
                     println!("identify_event={event:?}");
                 }
                 _ => {}
             },
-            line = lines.next_line(), if stdin_open => match line? {
-                Some(line) if !line.trim().is_empty() => {
+            stdin_line = stdin_rx.recv(), if stdin_open => match stdin_line {
+                Some(StdinLine::Oversized) => {
+                    eprintln!("publish_rejected reason=stdin_line_too_large");
+                }
+                Some(StdinLine::InvalidUtf8) => {
+                    eprintln!("publish_rejected reason=stdin_line_invalid_utf8");
+                }
+                Some(StdinLine::Line(line)) if !line.trim().is_empty() => {
                     let envelope = match parse_observation(line.as_bytes(), max_observation_age) {
                         Ok(envelope) => envelope,
                         Err(reason) => {
@@ -2950,7 +3634,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     };
                     if e2ee_enabled {
                         let recipients_raw = if let Some(path) = env::var_os("OSIRIS_E2EE_RECIPIENTS_FILE") {
-                            match fs::read_to_string(PathBuf::from(path)) {
+                            // Bounded read: the size cap must apply before
+                            // allocation, not after reading the whole file.
+                            use std::io::Read as _;
+                            let read = fs::File::open(PathBuf::from(path)).and_then(|file| {
+                                let mut value = String::new();
+                                file.take(16_385).read_to_string(&mut value).map(|_| value)
+                            });
+                            match read {
                                 Ok(value) => value,
                                 Err(error) => {
                                     emit!("publish_rejected reason=recipient_file_read_error error={error}");
@@ -2958,7 +3649,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
                                 }
                             }
                         } else {
-                            env::var("OSIRIS_E2EE_RECIPIENTS").unwrap_or_default()
+                            match read_peer_setting("OSIRIS_E2EE_RECIPIENTS") {
+                                Ok(value) => value.unwrap_or_default(),
+                                Err(error) => {
+                                    emit!("publish_rejected reason=recipient_configuration_invalid error={error}");
+                                    continue;
+                                }
+                            }
                         };
                         if recipients_raw.len() > 16_384 {
                             emit!("publish_rejected reason=recipient_configuration_too_large");
@@ -2993,9 +3690,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
                                 emit!("publish_deferred recipient={recipient_peer} reason=receipt_tracking_capacity");
                                 continue;
                             }
-                            let Some(binding_record) = peer_key_store.get(&recipient_peer.to_string())? else {
-                                emit!("publish_deferred recipient={recipient_peer} reason=recipient_key_binding_missing");
-                                continue;
+                            let binding_record = match peer_key_store.get(&recipient_peer.to_string()) {
+                                Ok(Some(record)) => record,
+                                Ok(None) => {
+                                    emit!("publish_deferred recipient={recipient_peer} reason=recipient_key_binding_missing");
+                                    continue;
+                                }
+                                Err(error) => {
+                                    emit!("publish_deferred recipient={recipient_peer} reason=key_store_error error={error}");
+                                    continue;
+                                }
                             };
                             let recipient_binding = match verify_key_binding(
                                 &binding_record,
@@ -3055,7 +3759,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         }
                     }
                 }
-                Some(_) => {}
+                Some(StdinLine::Line(_)) => {}
                 None => {
                     emit!("stdin_eof=ignored_daemon_mode");
                     stdin_open = false;
@@ -3064,5 +3768,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
+    // The stdin reader blocks on a pipe that may never reach EOF;
+    // abort it so runtime shutdown cannot hang on SIGTERM/SIGINT.
+    stdin_reader.abort();
     Ok(())
 }
