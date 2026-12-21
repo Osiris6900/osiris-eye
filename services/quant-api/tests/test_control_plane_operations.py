@@ -192,6 +192,7 @@ def test_actual_loopback_sntp_exchange_and_nonce_rejection():
             packet[0] = 0x24
             packet[1] = 1
             packet[24:32] = request[40:48]
+            packet[16:24] = ntp_stamp(time.time())
             packet[32:40] = ntp_stamp(time.time())
             packet[40:48] = ntp_stamp(time.time())
             server.sendto(packet, address)

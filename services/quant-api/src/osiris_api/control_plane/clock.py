@@ -59,6 +59,15 @@ def measure_reply(
         or abs((received - sent) - elapsed) > 0.25
     ):
         raise ValueError("untrusted_or_invalid_ntp_reply")
+    root_delay = struct.unpack("!i", packet[4:8])[0] / 65536
+    root_dispersion = struct.unpack("!I", packet[8:12])[0] / 65536
+    if (
+        packet[16:24] == b"\x00" * 8
+        or root_delay < 0
+        or root_delay > 1
+        or root_dispersion > 1
+    ):
+        raise ValueError("untrusted_or_invalid_ntp_reply")
     server_receive, server_send = unix_stamp(packet[32:40]), unix_stamp(packet[40:48])
     delay = (received - sent) - (server_send - server_receive)
     if server_send < server_receive or delay < -0.001 or abs(server_receive - sent) > 86400:
@@ -77,10 +86,12 @@ def probe(host: str, port: int = 123, *, timeout: float = 2) -> dict:
     if (
         not isinstance(host, str)
         or not host
+        or host != host.strip()
+        or any(ord(character) < 33 or ord(character) == 127 for character in host)
         or len(host) > 253
         or type(port) is not int
         or not 1 <= port <= 65535
-        or not 0 < timeout <= 5
+        or type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 5
     ):
         raise ValueError("invalid_clock_probe")
     nonce = secrets.token_bytes(8)
@@ -140,11 +151,19 @@ class TrustedClock:
         offset_ms: float | None = None,
         uncertainty_ms: float | None = None,
     ):
-        if not isinstance(source_id, str) or not source_id.strip() or len(source_id) > 64:
+        if (
+            not isinstance(source_id, str)
+            or not source_id.strip()
+            or source_id != source_id.strip()
+            or len(source_id) > 64
+            or any(ord(character) < 33 or ord(character) == 127 for character in source_id)
+        ):
             raise ValueError("invalid_clock_source")
-        if offset_ms is not None and not _finite(offset_ms):
+        if offset_ms is not None and (not _finite(offset_ms) or abs(offset_ms) > 86_400_000):
             raise ValueError("invalid_clock_offset")
-        if uncertainty_ms is not None and (not _finite(uncertainty_ms) or uncertainty_ms < 0):
+        if uncertainty_ms is not None and (
+            not _finite(uncertainty_ms) or not 0 <= uncertainty_ms <= 86_400_000
+        ):
             raise ValueError("invalid_clock_uncertainty")
         self.source_id = source_id
         self.offset_ms = None if offset_ms is None else float(offset_ms)
@@ -154,6 +173,8 @@ class TrustedClock:
     def now_utc(self) -> datetime:
         current = datetime.now(timezone.utc) if self._now is None else self._now()
         if _finite(current):
+            if not 0 <= float(current) <= 253_402_300_799:
+                raise ValueError("invalid_clock")
             current = datetime.fromtimestamp(float(current), timezone.utc)
         if not isinstance(current, datetime) or current.tzinfo is None or current.utcoffset() is None:
             raise ValueError("invalid_clock")
@@ -218,10 +239,12 @@ def assess_timestamp_provenance(
     limit = _tolerance(max_latency_s)
     if not isinstance(clock_source_id, str) or not clock_source_id.strip():
         raise ValueError("invalid_clock_source")
-    if clock_offset_ms is not None and not _finite(clock_offset_ms):
+    if clock_offset_ms is not None and (
+        not _finite(clock_offset_ms) or abs(clock_offset_ms) > 86_400_000
+    ):
         raise ValueError("invalid_clock_offset")
     if clock_uncertainty_ms is not None and (
-        not _finite(clock_uncertainty_ms) or clock_uncertainty_ms < 0
+        not _finite(clock_uncertainty_ms) or not 0 <= clock_uncertainty_ms <= 86_400_000
     ):
         raise ValueError("invalid_clock_uncertainty")
     latency = (receive - event).total_seconds()
@@ -239,6 +262,13 @@ def assess_timestamp_provenance(
         )
         if not clock_jumped_back:
             causes.append("event_regression")
+    if clock_offset_ms is not None and abs(float(clock_offset_ms)) > MAX_CLOCK_OFFSET_MS:
+        causes.append("clock_offset_exceeded")
+    if (
+        clock_uncertainty_ms is not None
+        and float(clock_uncertainty_ms) > MAX_CLOCK_OFFSET_MS
+    ):
+        causes.append("clock_uncertainty_exceeded")
     trusted = not causes
     return {
         "source_event_time": event.isoformat(),
@@ -315,8 +345,9 @@ def _parse_chrony(text: str) -> dict | None:
         return None
     system = values["System time"]
     magnitude = _seconds(system)
-    if magnitude is None:
+    if magnitude is None or magnitude < 0:
         return None
+    stratum = _seconds(values["Stratum"]) if "Stratum" in values else None
     direction = system.split()
     if len(direction) < 3 or direction[2] not in {"fast", "slow"}:
         return None
@@ -324,7 +355,8 @@ def _parse_chrony(text: str) -> dict | None:
     uncertainty = _seconds(values["RMS offset"]) if "RMS offset" in values else None
     leap = values["Leap status"]
     return {
-        "synchronized": leap in {"Normal", "Insert second", "Delete second"},
+        "synchronized": leap in {"Normal", "Insert second", "Delete second"}
+        and (stratum is None or 1 <= stratum <= 15),
         "offset_ms": offset_s * 1000,
         "uncertainty_ms": None if uncertainty is None else uncertainty * 1000,
     }
@@ -387,7 +419,16 @@ def _parse_ntp_rv(text: str) -> dict | None:
             uncertainty = None
         if uncertainty is not None and not math.isfinite(uncertainty):
             uncertainty = None
-    synchronized = "sync_ntp" in text or "sync_pps" in text
+    try:
+        stratum = float(fields["stratum"]) if "stratum" in fields else None
+    except ValueError:
+        stratum = 16
+    synchronized = (
+        ("sync_ntp" in text or "sync_pps" in text)
+        and "leap_alarm" not in text
+        and fields.get("leap") not in {"11", "3"}
+        and (stratum is None or 1 <= stratum <= 15)
+    )
     return {
         "synchronized": synchronized,
         "offset_ms": offset,
@@ -454,6 +495,11 @@ def _health(source: str, reading: dict, max_offset_ms: float) -> dict:
         return {**body, "status": "degraded", "reason": "offset_unknown", "orders_fail_closed": True}
     if abs(body["offset_ms"]) > max_offset_ms:
         return {**body, "status": "degraded", "reason": "offset_exceeded", "orders_fail_closed": True}
+    if body["uncertainty_ms"] is None:
+        return {
+            **body, "status": "degraded", "reason": "uncertainty_unknown",
+            "orders_fail_closed": True,
+        }
     if body["uncertainty_ms"] is not None and (
         body["uncertainty_ms"] < 0 or body["uncertainty_ms"] > max_offset_ms
     ):
@@ -503,6 +549,7 @@ def labelled_process_clock(*, source_id: str = "osiris.labelled-process") -> dic
     Production leaves ``OSIRIS_CLOCK_HEALTH_JSON`` unset and reads the host.
     ``live_trading_authorized`` stays false even if a caller tries to set it.
     """
+    TrustedClock(source_id=source_id)
     return {
         "status": "healthy",
         "reason": "synchronized",
@@ -545,17 +592,45 @@ def _health_from_env() -> dict | None:
     return parsed
 
 
+def _validated_health(body: dict, max_offset_ms: float) -> dict:
+    """An injected/env health claim is only as good as its own numbers.
+
+    A body claiming healthy while its offset/uncertainty exceed the bound, or
+    with unknown offset/uncertainty, is degraded fail-closed, never trusted
+    on the strength of its status string alone.
+    """
+    body = dict(body)
+    body["live_trading_authorized"] = False
+    body["network_probe"] = False
+    offset, uncertainty = body.get("offset_ms"), body.get("uncertainty_ms")
+    source = body.get("clock_source_id")
+    healthy = (
+        body.get("status") == "healthy"
+        and body.get("orders_fail_closed") is False
+        and isinstance(source, str)
+        and bool(source.strip())
+        and _finite(offset)
+        and abs(float(offset)) <= max_offset_ms
+        and _finite(uncertainty)
+        and 0 <= float(uncertainty) <= max_offset_ms
+    )
+    if healthy:
+        return body
+    if body.get("status") == "degraded" and body.get("orders_fail_closed") is True:
+        return body
+    return _unknown(max_offset_ms)
+
+
 def current_clock_health(*, max_offset_ms: float = MAX_CLOCK_OFFSET_MS) -> dict:
     """Injected health in tests; otherwise a short-lived local status reading."""
     global _health_cache, _health_cache_until
+    if not _finite(max_offset_ms) or max_offset_ms < 0:
+        raise ValueError("invalid_clock_offset_threshold")
     if _health_override is not None:
-        body = dict(_health_override)
-        body["live_trading_authorized"] = False
-        body["network_probe"] = False
-        return body
+        return _validated_health(_health_override, float(max_offset_ms))
     inherited = _health_from_env()
     if inherited is not None:
-        return inherited
+        return _validated_health(inherited, float(max_offset_ms))
     now = time.monotonic()
     if (
         _health_cache is not None

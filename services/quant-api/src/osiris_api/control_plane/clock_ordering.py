@@ -39,6 +39,7 @@ QUARANTINE = "clock-drift-quarantine"
 
 _DECISION_REASONS = (
     "excessive_clock_drift",
+    "excessive_round_trip",
     "clock_sample_from_future",
     "stale_clock_sample",
 )
@@ -80,6 +81,7 @@ _REFUSAL_REASONS = frozenset({
     "clock_decision_ahead_of_authority",
     *_DECISION_REASONS,
     "event_timestamp_skew",
+    "clock_event_time_regression",
     "clock_sequence_gap",
     "clock_sequence_regression",
     "clock_event_id_conflict",
@@ -193,11 +195,13 @@ def evaluate_sample(
     if type(sample["stratum"]) is not int or not 1 <= sample["stratum"] <= 15:
         raise ValueError("invalid_clock_sample")
     offset_ms = _real(sample["offset_ms"], "invalid_clock_sample", -MAX_OFFSET_MS, MAX_OFFSET_MS)
-    round_trip_ms = _real(sample["round_trip_ms"], "invalid_clock_sample", 0, max_round_trip_ms)
+    round_trip_ms = _real(sample["round_trip_ms"], "invalid_clock_sample", 0, MAX_OFFSET_MS)
     sampled_at = _real(sample["sampled_at"], "invalid_clock_sample", 0, 253_402_300_799)
     reasons = []
     if abs(offset_ms) > max_abs_offset_ms:
         reasons.append("excessive_clock_drift")
+    if round_trip_ms > max_round_trip_ms:
+        reasons.append("excessive_round_trip")
     if sampled_at > now:
         reasons.append("clock_sample_from_future")
     elif now - sampled_at > max_sample_age_s:
@@ -255,10 +259,18 @@ def _check_decision(value: object, peer_id: str) -> dict:
         or type(value["stratum"]) is not int
         or not 1 <= value["stratum"] <= 15
         or type(value["max_abs_offset_ms"]) is not int
+        or not 1 <= value["max_abs_offset_ms"] <= 60_000
+        or ("excessive_clock_drift" in reasons)
+        != (type(value["offset_ms"]) in (int, float)
+            and abs(value["offset_ms"]) > value["max_abs_offset_ms"])
+        or ("clock_sample_from_future" in reasons)
+        != (type(value["sampled_at"]) in (int, float)
+            and type(value["evaluated_at"]) in (int, float)
+            and value["sampled_at"] > value["evaluated_at"])
     ):
         raise ValueError("clock_decision_corrupt")
     _real(value["offset_ms"], "clock_decision_corrupt", -MAX_OFFSET_MS, MAX_OFFSET_MS)
-    _real(value["round_trip_ms"], "clock_decision_corrupt", 0, DEFAULT_MAX_ROUND_TRIP_MS)
+    _real(value["round_trip_ms"], "clock_decision_corrupt", 0, MAX_OFFSET_MS)
     _real(value["sampled_at"], "clock_decision_corrupt", 0, 253_402_300_799)
     _real(value["evaluated_at"], "clock_decision_corrupt", 0, 253_402_300_799)
     return value
@@ -410,6 +422,8 @@ class ClockOrderGate:
                 max_sample_age_s=self.max_sample_age_s,
                 max_round_trip_ms=self.max_round_trip_ms,
             )
+            if previous is not None and stamped["sampled_at"] < previous["sampled_at"]:
+                raise ValueError("clock_sample_regression")
             record_id = f"sample-{self._take_counter(conn, 'decisions'):020d}"
             stored = _assign_record_id(stamped, record_id)
             _check_decision(stored, self.peer_id)
@@ -493,7 +507,14 @@ class ClockOrderGate:
                 "json_extract(body,'$.origin')=? ORDER BY json_extract(body,'$.seq')",
                 (EVENTS, origin),
             ).fetchall()
-        return [_check_event(json.loads(row["body"]), origin) for row in rows]
+        events = [_check_event(json.loads(row["body"]), origin) for row in rows]
+        if [item["seq"] for item in events] != list(range(1, len(events) + 1)):
+            raise ValueError("clock_event_log_corrupt")
+        if len({item["event_id"] for item in events}) != len(events):
+            raise ValueError("clock_event_log_corrupt")
+        if any(b["event_ms"] < a["event_ms"] for a, b in zip(events, events[1:])):
+            raise ValueError("clock_event_log_corrupt")
+        return events
 
     def _latest(self, conn) -> dict | None:
         row = conn.execute(
@@ -514,7 +535,9 @@ class ClockOrderGate:
             return decision["reasons"][0]
         if abs(decision["offset_ms"]) > self.max_abs_offset_ms:
             return "excessive_clock_drift"
-        if now - decision["evaluated_at"] > self.max_sample_age_s:
+        if decision["round_trip_ms"] > self.max_round_trip_ms:
+            return "excessive_round_trip"
+        if now - decision["sampled_at"] > self.max_sample_age_s:
             return "stale_clock_sample"
         return None
 
@@ -531,6 +554,15 @@ class ClockOrderGate:
         if abs(event_ms - (now * 1000)) > self.max_event_skew_ms:
             return "event_timestamp_skew"
         cursor = self._cursor(conn, origin)
+        if cursor is not None and event_ms < cursor["last_event_ms"]:
+            return "clock_event_time_regression"
+        duplicate_seq = conn.execute(
+            "SELECT 1 FROM cp_documents WHERE collection=? AND "
+            "json_extract(body,'$.origin')=? AND json_extract(body,'$.seq')=?",
+            (EVENTS, origin, seq),
+        ).fetchone()
+        if duplicate_seq is not None:
+            return "clock_sequence_regression"
         last_seq = 0 if cursor is None else cursor["last_seq"]
         if seq <= last_seq:
             return "clock_sequence_regression"
@@ -558,6 +590,22 @@ class ClockOrderGate:
             or value["origin"] != origin
             or type(value["last_seq"]) is not int
             or not 1 <= value["last_seq"] <= MAX_SQLITE_INTEGER
+            or type(value["last_event_ms"]) is not int
+            or not 0 <= value["last_event_ms"] <= MAX_EVENT_MS
+        ):
+            raise ValueError("clock_cursor_corrupt")
+        identifier(value["last_event_id"])
+        event_row = conn.execute(
+            "SELECT body FROM cp_documents WHERE collection=? AND id=?",
+            (EVENTS, value["last_event_id"]),
+        ).fetchone()
+        if event_row is None:
+            raise ValueError("clock_cursor_corrupt")
+        event = _check_event(json.loads(event_row["body"]), origin)
+        if (
+            event["seq"] != value["last_seq"]
+            or event["event_ms"] != value["last_event_ms"]
+            or event["event_id"] != value["last_event_id"]
         ):
             raise ValueError("clock_cursor_corrupt")
         return value
@@ -664,8 +712,17 @@ def _check_event(value: object, origin: str) -> dict:
         value["independent_host_verified"] is not False
         or value["live_trading_authorized"] is not False
         or value["evidence_level"] != EVENT_EVIDENCE
+        or type(value["seq"]) is not int
+        or not 1 <= value["seq"] <= MAX_SQLITE_INTEGER
+        or type(value["event_ms"]) is not int
+        or not 0 <= value["event_ms"] <= MAX_EVENT_MS
     ):
         raise ValueError("clock_event_corrupt")
+    identifier(value["event_id"])
+    identifier(value["peer_id"])
+    _content_digest(value["content_sha256"])
+    _content_digest(value["decision_sha256"])
+    _real(value["admitted_at"], "clock_event_corrupt", 0, 253_402_300_799)
     return value
 
 
@@ -677,7 +734,7 @@ def admit_mesh(
     event_ms: int,
     content_sha256: str,
 ) -> list[dict]:
-    """Admit one event on every gate, or record refusals and admit it on none.
+    """Admit one event on every gate; preflight refusals admit it on none.
 
     This is a single-process stand-in. Each gate must own a different database.
     It is not a distributed transaction and not independent-host acceptance.
@@ -690,6 +747,8 @@ def admit_mesh(
         raise ValueError("invalid_clock_mesh")
     if len({gate.db.path for gate in gates}) != len(gates):
         raise ValueError("clock_mesh_database_not_isolated")
+    if len({gate.peer_id for gate in gates}) != len(gates):
+        raise ValueError("clock_mesh_peer_not_distinct")
     reasons = [
         gate.refusal_reason(origin, seq, event_id, event_ms, content_sha256) for gate in gates
     ]
@@ -699,9 +758,29 @@ def admit_mesh(
             if reason is not None:
                 gate.record_refusal(origin, seq, event_id, event_ms, content_sha256, reason)
         raise ValueError(first)
-    return [
-        gate.admit(origin, seq, event_id, event_ms, content_sha256) for gate in gates
-    ]
+    admitted = []
+    for index, gate in enumerate(gates):
+        try:
+            admitted.append(gate.admit(origin, seq, event_id, event_ms, content_sha256))
+        except ValueError as exc:
+            # Preflight cannot make separate databases atomic: a clock can move
+            # between check and admit. Never pretend none admitted when some did;
+            # record refusals on the rest and name the partial admission.
+            for remaining in gates[index + 1:]:
+                try:
+                    reason = remaining.refusal_reason(
+                        origin, seq, event_id, event_ms, content_sha256
+                    )
+                    if reason is not None:
+                        remaining.record_refusal(
+                            origin, seq, event_id, event_ms, content_sha256, reason
+                        )
+                except ValueError:
+                    pass
+            if admitted:
+                raise ValueError(f"clock_mesh_partial_admission:{exc}") from None
+            raise
+    return admitted
 
 
 def assess_operator_samples(document: object) -> dict:
@@ -749,8 +828,14 @@ def assess_operator_samples(document: object) -> dict:
         host_id = identifier(host["host_id"])
         duplicate = duplicate or host_id in seen
         seen.add(host_id)
-        lowered = host_id.lower()
-        loopback = loopback or lowered in _LOCAL_HOSTS or lowered.startswith("127.")
+        lowered = host_id.lower().rstrip(".")
+        loopback = (
+            loopback
+            or lowered in _LOCAL_HOSTS
+            or lowered.endswith(".localhost")
+            or lowered.startswith("127.")
+            or lowered.startswith("0.")
+        )
         sample = {key: host[key] for key in host if key != "host_id"}
         decision = evaluate_sample(sample, now=document["now"], peer_id=host_id)
         scored.append({
@@ -758,7 +843,12 @@ def assess_operator_samples(document: object) -> dict:
             "admitted": decision["admitted"],
             "reasons": decision["reasons"],
         })
-    mesh_admitted = all(item["admitted"] for item in scored) and not duplicate
+    mesh_admitted = (
+        len(scored) >= 2
+        and all(item["admitted"] for item in scored)
+        and not duplicate
+        and not loopback
+    )
     return {
         "status": "BLOCKED",
         "blocked_reason": (
