@@ -40,12 +40,21 @@ impl ObservationEnvelope {
         if self.payload.len() > 1_048_576 {
             return Err("payload_too_large");
         }
+        // Canonical digest form is lowercase hex on every side of the
+        // contract: Python ingestion rejects uppercase, and record keys
+        // embed the declared digest, so accepting uppercase here would
+        // let one payload mint two identities and then be dropped at
+        // ingestion. Reject non-canonical case fail-closed.
         let digest = self.payload_sha256.as_bytes();
-        if digest.len() != 64 || !digest.iter().all(u8::is_ascii_hexdigit) {
+        if digest.len() != 64
+            || !digest
+                .iter()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+        {
             return Err("invalid_payload_sha256");
         }
         let actual = format!("{:x}", Sha256::digest(self.payload.as_bytes()));
-        if !actual.eq_ignore_ascii_case(&self.payload_sha256) {
+        if actual != self.payload_sha256 {
             return Err("payload_hash_mismatch");
         }
         Ok(())
@@ -74,4 +83,36 @@ pub fn parse_observation(
         serde_json::from_slice(data).map_err(|_| "invalid_json")?;
     observation.validate_for_network(max_age)?;
     Ok(observation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn envelope(payload_sha256: String) -> ObservationEnvelope {
+        ObservationEnvelope {
+            schema: "osiris.observation.v1".into(),
+            instrument: "BTC-USD".into(),
+            observed_at: "2026-11-03T00:00:00Z".into(),
+            provider: "coinbase-public".into(),
+            payload_sha256,
+            payload: "mid=101.25".into(),
+        }
+    }
+
+    #[test]
+    fn payload_digest_must_be_canonical_lowercase_hex() {
+        let digest = format!("{:x}", Sha256::digest(b"mid=101.25"));
+        assert!(envelope(digest.clone()).validate().is_ok());
+        // Uppercase hex is the same digest bytes but not the canonical
+        // contract form Python ingestion accepts; reject fail-closed.
+        assert_eq!(
+            envelope(digest.to_uppercase()).validate(),
+            Err("invalid_payload_sha256")
+        );
+        assert_eq!(
+            envelope("0".repeat(64)).validate(),
+            Err("payload_hash_mismatch")
+        );
+    }
 }

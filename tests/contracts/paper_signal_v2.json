@@ -1,0 +1,67 @@
+{
+  "schema": "osiris.paper-signal.v2",
+  "description": "Golden vectors for the paper-signal HMAC contract. Test-only secret; never use in production. Canonical message and signature must match byte-for-byte in Python, Rust and TypeScript.",
+  "secret": "osiris-paper-signal-test-secret-v2",
+  "vectors": [
+    {
+      "name": "basic",
+      "fields": {
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0
+      },
+      "canonical_message": "osiris.paper-signal.v2|peer-a|BTC-USD|1767225600|100.00000000|0.80000000|1.00000000|0.00000000|0.00000000",
+      "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+    },
+    {
+      "name": "risk_fields_negative_pnl",
+      "fields": {
+        "peer_id": "12D3KooWExamplePeer",
+        "instrument": "NIFTY-FUT",
+        "observed_at": 1767225630,
+        "price": 24123.45678901,
+        "signal": -0.25,
+        "quantity": 2.5,
+        "current_position_notional": 49999.99999999,
+        "daily_pnl": -999.995
+      },
+      "canonical_message": "osiris.paper-signal.v2|12D3KooWExamplePeer|NIFTY-FUT|1767225630|24123.45678901|-0.25000000|2.50000000|49999.99999999|-999.99500000",
+      "signature": "cef34b113301eca481b4442b3442320d210a6fa3fed37f083fb9d85d71c53c86"
+    },
+    {
+      "name": "negative_zero_normalized",
+      "fields": {
+        "peer_id": "peer-a",
+        "instrument": "ETH-USD",
+        "observed_at": 1767225601,
+        "price": 1e-08,
+        "signal": -0.0,
+        "quantity": 1e-08,
+        "current_position_notional": 0.0,
+        "daily_pnl": -0.0
+      },
+      "canonical_message": "osiris.paper-signal.v2|peer-a|ETH-USD|1767225601|0.00000001|0.00000000|0.00000001|0.00000000|0.00000000",
+      "signature": "5d0ffd98545b384f4d2a1c43f8aaa3fbed2df6d991db8adf341bd155644f702e"
+    },
+    {
+      "name": "rounding_beyond_8dp",
+      "fields": {
+        "peer_id": "peer.b:1",
+        "instrument": "SOL-USD",
+        "observed_at": 4102444800,
+        "price": 100.123456789,
+        "signal": 0.123456789,
+        "quantity": 3.14159265358979,
+        "current_position_notional": 1234567.89101112,
+        "daily_pnl": 42.000000005
+      },
+      "canonical_message": "osiris.paper-signal.v2|peer.b:1|SOL-USD|4102444800|100.12345679|0.12345679|3.14159265|1234567.89101112|42.00000000",
+      "signature": "2885b3abc66b248430c3e5ad6b3b40fc9ab0e030c808843fc72148e558535701"
+    }
+  ]
+}

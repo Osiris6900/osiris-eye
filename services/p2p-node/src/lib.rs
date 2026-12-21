@@ -9,6 +9,7 @@ pub mod e2ee;
 pub mod metrics_publish;
 pub mod observation;
 pub mod observation_policy;
+pub mod paper_signal;
 pub mod peer_metrics;
 pub mod revocation;
 pub mod wire_decode;

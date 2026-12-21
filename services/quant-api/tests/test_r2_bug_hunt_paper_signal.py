@@ -28,7 +28,7 @@ def _client(monkeypatch):
 
 
 def _signed(**overrides):
-    payload = dict(peer_id="peer-a", instrument="BTC-USD",
+    payload = dict(schema="osiris.paper-signal.v2", peer_id="peer-a", instrument="BTC-USD",
                    observed_at=int(time.time()), price=100.0, signal=0.8,
                    quantity=1.0, current_position_notional=0.0, daily_pnl=0.0)
     payload.update(overrides)
