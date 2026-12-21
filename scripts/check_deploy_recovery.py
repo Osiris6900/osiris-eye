@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -49,8 +51,23 @@ def validate(plan: dict) -> list[str]:
                 errors.append(f"{name} rollback_command required")
             if env.get("drill_status") not in ("not_run", "passed", "failed"):
                 errors.append(f"{name} drill_status must be not_run, passed, or failed")
-            if env.get("drill_status") == "passed" and not _valid_evidence_url(env.get("evidence_url")):
-                errors.append(f"{name} passed drill requires a valid HTTPS evidence_url")
+            if env.get("drill_status") == "passed":
+                if not _valid_evidence_url(env.get("evidence_url")):
+                    errors.append(f"{name} passed drill requires a valid HTTPS evidence_url")
+                # #371: a URL alone is not a recovery measurement.
+                if not isinstance(env.get("evidence_sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", env["evidence_sha256"]):
+                    errors.append(f"{name} passed drill requires evidence_sha256 of downloaded bytes")
+                if not isinstance(env.get("candidate_commit"), str) or not re.fullmatch(r"[0-9a-f]{40}", env["candidate_commit"]):
+                    errors.append(f"{name} passed drill requires candidate_commit")
+                for key in ("measured_rto_seconds", "measured_rpo_seconds"):
+                    value = env.get(key)
+                    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                        errors.append(f"{name} passed drill requires finite {key}")
+                if env.get("independent_host") is not True:
+                    errors.append(f"{name} passed drill requires independent_host=true")
+                fingerprint = env.get("host_fingerprint")
+                if not isinstance(fingerprint, str) or len(fingerprint.strip()) < 8:
+                    errors.append(f"{name} passed drill requires host_fingerprint")
     if plan.get("executes_commands") is not False:
         errors.append("executes_commands must be false")
     return errors
