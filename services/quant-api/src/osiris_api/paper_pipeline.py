@@ -26,6 +26,7 @@ from .market_gateway import MarketDataGateway, MarketDataUnavailable, parse_mark
 from .paper_pipeline_status import record_pipeline_run
 from .paper_workflow import evaluate_paper_workflow
 from .public_market_data import CoinbasePublicMarketDataAdapter, KrakenPublicMarketDataAdapter
+from .research_lab.paper_lineage import attach_lineage
 from .risk import RiskLimits
 
 router = APIRouter(prefix="/paper/pipeline", tags=["paper-pipeline"])
@@ -98,7 +99,10 @@ def _account_result(result: dict) -> dict:
     state = execution.execution_status()
     if not state["reconciliation"]["passed"]:
         raise ValueError("paper_reconciliation_failed")
-    return {**result, "order": order, "account": state["account"], "reconciliation": state["reconciliation"]}
+    # #415: every returned/persisted paper result carries a verified
+    # hash-linked lineage chain (source->...->paper_fill); incomplete or
+    # mismatched lineage fails closed instead of returning the result.
+    return attach_lineage({**result, "order": order, "account": state["account"], "reconciliation": state["reconciliation"]})
 
 
 def run_paper_pipeline(
