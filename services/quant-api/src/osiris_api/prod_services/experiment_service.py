@@ -1,8 +1,9 @@
 """#400 Experiment registry with JSON persistence.
 
 Immutable like the control-plane registry: same config + same metrics is
-idempotent, different metrics raise. Writes are atomic (tmp + replace) and a
-corrupt store fails closed instead of being silently overwritten.
+idempotent, different metrics raise. Writes are atomic (tmp + fsync +
+replace + directory fsync) and a corrupt or tampered store fails closed
+instead of being silently overwritten or trusted.
 
 Experiment IDs are the full SHA-256 of the canonical config (v2). The
 pre-R3 ID truncated the hash to 16 hex chars (64 bits), where birthday
@@ -11,14 +12,40 @@ migrated on re-record of the same config; a truncated key whose config
 differs is a collision and is never merged into. ``legacy_experiment_id``
 (the old prefix) is still returned and accepted for lookup only when
 unambiguous.
+
+Tamper evidence: every record written by this version carries
+``record_sha256``, a SHA-256 seal over the experiment ID, config, metrics,
+operator and timestamp. Loading re-validates every record structurally,
+recomputes the config hash for full-length keys and verifies any seal, so
+editing metrics/operator/timestamp (or swapping a config) in the store
+file is refused on the next load/read instead of being served as history.
+Pre-seal legacy records are still accepted for compatibility (their
+contents cannot be retroactively authenticated); they are sealed when
+migrated or re-recorded, which binds their contents from that point on.
+This is tamper evidence against edits that do not recompute the seal, not
+a signature: anyone who can rewrite the whole file can reseal it, so it
+is not independent provenance or model approval.
+
+Concurrency: the router constructs a fresh registry per request, so
+``record`` reloads the store from disk under an inter-process file lock
+(where ``fcntl`` is available) before mutating; two concurrent writers no
+longer silently lose each other's records. A failed persist rolls the
+in-memory store back so memory never claims a record disk does not have.
 """
 import copy
 import hashlib
 import json
 import math
 import os
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None
 
 
 def _canonical(value, _depth=0):
@@ -45,11 +72,66 @@ def _canonical(value, _depth=0):
 
 EXPERIMENT_ID_VERSION = 2
 _LEGACY_ID_LEN = 16
+_RECORD_FIELDS = {"config", "metrics", "operator", "recorded_at"}
+_HEX = set("0123456789abcdef")
 
 
 def experiment_id_for(cfg: dict) -> str:
+    """Full SHA-256 of the canonical config.
+
+    Canonicalize here, not only in ``record``: raw ``json.dumps`` coerces
+    int keys to strings and tuples to arrays, so ``{1: "a"}`` collided with
+    ``{"1": "a"}`` and ``{"x": (1,)}`` with ``{"x": [1]}`` for any direct
+    caller, merging distinct experiments under one immutable ID. IDs for
+    already-valid configs are unchanged.
+    """
+    if not isinstance(cfg, dict):
+        raise ValueError("config must be a dict")
     return hashlib.sha256(
-        json.dumps(cfg, sort_keys=True).encode()).hexdigest()
+        json.dumps(_canonical(cfg), sort_keys=True).encode()).hexdigest()
+
+
+def _record_seal(eid: str, record: dict) -> str:
+    body = {"experiment_id": eid,
+            **{field: record[field] for field in sorted(_RECORD_FIELDS)}}
+    return hashlib.sha256(
+        json.dumps(_canonical(body), sort_keys=True).encode()).hexdigest()
+
+
+def _validate_store(loaded) -> dict:
+    """Fail closed on any structurally invalid or tampered record."""
+    if not isinstance(loaded, dict):
+        raise ValueError("experiment store must contain a JSON object")
+    for key, record in loaded.items():
+        if (not isinstance(key, str) or len(key) not in (_LEGACY_ID_LEN, 64)
+                or any(c not in _HEX for c in key)
+                or not isinstance(record, dict)
+                or set(record) - _RECORD_FIELDS - {"record_sha256"}
+                or not _RECORD_FIELDS <= set(record)):
+            raise ValueError("experiment_store_tampered")
+        config, metrics = record["config"], record["metrics"]
+        if (not isinstance(config, dict) or not config
+                or not isinstance(metrics, dict)
+                or not isinstance(record["operator"], str)
+                or not record["operator"].strip()
+                or isinstance(record["recorded_at"], bool)
+                or not isinstance(record["recorded_at"], (int, float))
+                or not math.isfinite(record["recorded_at"])):
+            raise ValueError("experiment_store_tampered")
+        try:
+            _canonical(config)
+            _canonical(metrics)
+        except ValueError:
+            raise ValueError("experiment_store_tampered") from None
+        # A full-length key must be the hash of its config; a legacy
+        # truncated key may legitimately hold a colliding config, so it
+        # is only checked structurally (and by seal when present).
+        if len(key) == 64 and experiment_id_for(config) != key:
+            raise ValueError("experiment_store_tampered")
+        seal = record.get("record_sha256")
+        if seal is not None and seal != _record_seal(key, record):
+            raise ValueError("experiment_store_tampered")
+    return loaded
 
 
 def _resolve_key(store: dict, eid):
@@ -69,24 +151,68 @@ def _resolve_key(store: dict, eid):
 
 
 class ProductionExperimentRegistry:
+    _thread_lock = threading.Lock()
+
     def __init__(self, path: str = None):
         self.path = Path(path or os.getenv("OSIRIS_EXPERIMENT_DB", "./experiments.json"))
-        if self.path.exists():
+        self.store = self._load()
+        self._existed = self.path.exists()
+
+    def _load(self) -> dict:
+        if not self.path.exists():
+            return {}
+        try:
+            loaded = json.loads(self.path.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"experiment store unreadable/corrupt: {self.path}") from exc
+        return _validate_store(loaded)
+
+    def _reload(self) -> None:
+        if not self.path.exists():
+            if self._existed or self.store:
+                raise ValueError("experiment store disappeared")
+            return
+        self.store = self._load()
+        self._existed = True
+
+    @contextmanager
+    def _locked(self):
+        with self._thread_lock:
+            handle = None
             try:
-                loaded = json.loads(self.path.read_text())
-            except (OSError, json.JSONDecodeError) as exc:
-                raise ValueError(f"experiment store unreadable/corrupt: {self.path}") from exc
-            if not isinstance(loaded, dict):
-                raise ValueError("experiment store must contain a JSON object")
-            self.store = loaded
-        else:
-            self.store = {}
+                if fcntl is not None:
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                    handle = open(self.path.with_suffix(
+                        self.path.suffix + ".lock"), "a+")
+                    fcntl.flock(handle, fcntl.LOCK_EX)
+                yield
+            finally:
+                if handle is not None:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+                    handle.close()
 
     def _persist(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp.write_text(json.dumps(self.store, indent=2, sort_keys=True))
-        os.replace(tmp, self.path)
+        tmp = self.path.with_suffix(
+            f"{self.path.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            with open(tmp, "w") as handle:
+                handle.write(json.dumps(self.store, indent=2, sort_keys=True))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, self.path)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+        try:
+            dir_fd = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass  # directory fsync is best-effort on some filesystems
+        self._existed = True
 
     def record(self, cfg: dict, metrics: dict, operator: str) -> dict:
         if not isinstance(cfg, dict) or not cfg:
@@ -98,12 +224,24 @@ class ProductionExperimentRegistry:
         cfg, metrics = _canonical(cfg), _canonical(metrics)
         eid = experiment_id_for(cfg)
         legacy_id = eid[:_LEGACY_ID_LEN]
+        with self._locked():
+            # Another instance/process may have written since construction
+            # (the router builds one registry per request); never mutate a
+            # stale snapshot over newer records.
+            self._reload()
+            snapshot = copy.deepcopy(self.store)
+            try:
+                return self._record_locked(cfg, metrics, operator, eid, legacy_id)
+            except Exception:
+                self.store = snapshot
+                raise
+
+    def _record_locked(self, cfg, metrics, operator, eid, legacy_id) -> dict:
         existing = self.store.get(eid)
         migrated = False
         if existing is None and legacy_id in self.store:
             legacy = self.store[legacy_id]
-            if isinstance(legacy, dict) and \
-                    json.dumps(legacy.get("config"), sort_keys=True) == \
+            if json.dumps(legacy.get("config"), sort_keys=True) == \
                     json.dumps(cfg, sort_keys=True):
                 # Same experiment recorded under a truncated ID: migrate.
                 existing = self.store[eid] = self.store.pop(legacy_id)
@@ -112,15 +250,18 @@ class ProductionExperimentRegistry:
             # legacy record is left untouched and this experiment gets its
             # own full-hash key instead of being merged into it.
         if existing is not None:
-            if not isinstance(existing, dict) or \
-                    json.dumps(existing.get("config"), sort_keys=True) != \
+            if json.dumps(existing.get("config"), sort_keys=True) != \
                     json.dumps(cfg, sort_keys=True):
                 raise ValueError("experiment_id_collision")
             if json.dumps(existing.get("metrics"), sort_keys=True) != \
                     json.dumps(metrics, sort_keys=True):
                 raise ValueError(
                     "experiment already recorded with different metrics (immutable)")
-            if migrated:
+            if migrated or "record_sha256" not in existing:
+                # Seal on migration / first re-record of a pre-seal record;
+                # this binds current contents, it does not authenticate
+                # whatever happened before the seal existed.
+                existing["record_sha256"] = _record_seal(eid, existing)
                 self._persist()
             return {"experiment_id": eid,
                     "experiment_id_version": EXPERIMENT_ID_VERSION,
@@ -128,9 +269,11 @@ class ProductionExperimentRegistry:
                     "reproducible": True, "persisted": True,
                     "already_recorded": True,
                     "live_trading_authorized": False}
-        self.store[eid] = {"config": copy.deepcopy(cfg),
-                           "metrics": copy.deepcopy(metrics),
-                           "operator": operator, "recorded_at": time.time()}
+        record = {"config": copy.deepcopy(cfg),
+                  "metrics": copy.deepcopy(metrics),
+                  "operator": operator, "recorded_at": time.time()}
+        record["record_sha256"] = _record_seal(eid, record)
+        self.store[eid] = record
         self._persist()
         return {"experiment_id": eid,
                 "experiment_id_version": EXPERIMENT_ID_VERSION,
@@ -139,9 +282,13 @@ class ProductionExperimentRegistry:
                 "already_recorded": False, "live_trading_authorized": False}
 
     def get(self, eid: str):
-        key = _resolve_key(self.store, eid)
-        record = self.store.get(key) if key is not None else None
-        return copy.deepcopy(record) if record is not None else None
+        with self._locked():
+            self._reload()
+            key = _resolve_key(self.store, eid)
+            record = self.store.get(key) if key is not None else None
+            return copy.deepcopy(record) if record is not None else None
 
     def list(self):
-        return sorted(self.store.keys())
+        with self._locked():
+            self._reload()
+            return sorted(self.store.keys())
