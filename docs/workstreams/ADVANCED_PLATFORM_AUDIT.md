@@ -72,3 +72,16 @@ Focused suites merged with #559: `services/quant-api/tests/test_advanced_market_
 verified green (python/rust/web) on the merged PRs on 2026-12-21. That is
 not independent acceptance: every issue above stays open for the external
 remainder named in the table.
+
+## Round-5 #393 re-audit (base `33f07a2`)
+
+Constant-baseline PSI collapse fixed (quantile edges all equal the constant,
+so an upward-shifted candidate scored PSI 0.0 and never quarantined);
+moderate drift (PSI > 0.1) now raises warning alerts without quarantine,
+critical drift (PSI > 0.25) still quarantines and blocks prediction
+(policy `snapshot-psi-and-candidate-mse-v2`, v1 reports still validate).
+Resealed report/quarantine records must now be internally consistent
+(alerts/flags/quarantine agree with claimed metrics and thresholds), and
+research/prod PSI rejects coerced/non-numeric input and never recommends
+quarantine below the 8-row minimum sample. Closure still requires the
+independent model-risk review named above; no gate ticked, paper-only.

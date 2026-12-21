@@ -12,7 +12,9 @@ from .models import ModelService
 
 REPORTS = "model-drift-reports"
 QUARANTINES = "model-quarantines"
-POLICY = "snapshot-psi-and-candidate-mse-v1"
+POLICY = "snapshot-psi-and-candidate-mse-v2"
+LEGACY_POLICY = "snapshot-psi-and-candidate-mse-v1"
+PSI_WARNING_THRESHOLD = 0.1
 MINIMUM_ROWS = 8
 PSI_THRESHOLD = 0.25
 MSE_RATIO_THRESHOLD = 2.0
@@ -29,17 +31,40 @@ def _sealed(value: object, hash_field: str, error: str) -> dict:
     return body
 
 
+_ALERT_CODES = {"input_drift", "output_drift", "calibration_decay"}
+_QUARANTINE_KEYS = {
+    "model_id", "report_id", "model_artifact_sha256", "evaluation_as_of_ms",
+    "reasons", "active", "independent_review_required", "live_execution",
+    "quarantine_sha256",
+}
+_HEX64 = set("0123456789abcdef")
+
+
+def _is_sha256(value: object) -> bool:
+    return isinstance(value, str) and len(value) == 64 and set(value) <= _HEX64
+
+
 def _validated_quarantine(value: object, model_id: str) -> dict:
     body = _sealed(value, "quarantine_sha256", "model_quarantine_digest_mismatch")
+    reasons = body.get("reasons")
     if (
-        body.get("model_id") != model_id
+        set(value) != _QUARANTINE_KEYS
+        or body.get("model_id") != model_id
         or body.get("active") is not True
-        or not isinstance(body.get("reasons"), list)
-        or not body["reasons"]
+        or not isinstance(reasons, list)
+        or not reasons
+        or any(reason not in _ALERT_CODES for reason in reasons)
         or body.get("independent_review_required") is not True
         or body.get("live_execution") is not False
+        or not _is_sha256(body.get("model_artifact_sha256"))
+        or type(body.get("evaluation_as_of_ms")) is not int
+        or body["evaluation_as_of_ms"] < 0
     ):
         raise ValueError("invalid_model_quarantine")
+    try:
+        identifier(body["report_id"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("invalid_model_quarantine") from None
     return value
 
 
@@ -53,13 +78,25 @@ def active_quarantine(db: Database, model_id: str) -> dict | None:
 def _psi(baseline: list[float], candidate: list[float]) -> float:
     if min(len(baseline), len(candidate)) < MINIMUM_ROWS:
         raise ValueError("insufficient_drift_rows")
+    if len(set(baseline)) == 1:
+        # Degenerate baseline: every decile edge equals the constant, so
+        # quantile binning puts an upward-shifted candidate in the same
+        # top bin as the baseline and PSI collapses to 0. Compare the
+        # equal/not-equal mass instead; any departure is maximal drift.
+        constant = baseline[0]
+        equal = sum(1 for value in candidate if value == constant) / len(candidate)
+        result = 0.0
+        for expected, actual in ((1.0, equal), (0.0, 1.0 - equal)):
+            expected, actual = max(expected, 1e-6), max(actual, 1e-6)
+            result += (actual - expected) * math.log(actual / expected)
+        return max(0.0, float(result))
     ordered = sorted(baseline)
-    edges = [
+    edges = sorted({
         ordered[int(len(ordered) * fraction)]
         for fraction in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
-    ]
-    baseline_counts = [0] * 10
-    candidate_counts = [0] * 10
+    })
+    baseline_counts = [0] * (len(edges) + 1)
+    candidate_counts = [0] * (len(edges) + 1)
     for value in baseline:
         baseline_counts[bisect.bisect_right(edges, value)] += 1
     for value in candidate:
@@ -118,20 +155,118 @@ def _fingerprint(report_id: str, actor: str, request: dict) -> str:
     return digest({"report_id": report_id, "actor": actor, "request": request})
 
 
+_REPORT_KEYS = {
+    "report_id", "actor", "input_sha256", "policy", "request", "model_id",
+    "model_artifact_sha256", "baseline_snapshot_id", "baseline_snapshot_sha256",
+    "candidate_snapshot_id", "candidate_snapshot_sha256", "baseline_rows",
+    "candidate_rows", "input_drift", "output_drift", "calibration",
+    "thresholds", "alerts", "quarantined", "quarantine", "diagnostic_only",
+    "independent_model_approval", "live_execution", "report_sha256",
+}
+
+
+def _finite_nonnegative(value: object) -> bool:
+    return type(value) in (int, float) and 0 <= value <= 1e308 and math.isfinite(value)
+
+
 def _validated_report(value: object) -> dict:
+    # The digest is unkeyed, so a resealed record must also be internally
+    # consistent: alerts, flags and quarantine must agree with the metrics
+    # and thresholds the report itself claims.
     body = _sealed(value, "report_sha256", "model_drift_report_digest_mismatch")
     try:
+        if set(value) != _REPORT_KEYS or body["policy"] not in (POLICY, LEGACY_POLICY):
+            raise ValueError("invalid_model_drift_report")
         request = _request(body["request"])
+        identifier(body["report_id"]); identifier(body["actor"])
         if (
             body["input_sha256"] != _fingerprint(body["report_id"], body["actor"], request)
             or body["model_id"] != request["model_id"]
             or body["baseline_snapshot_id"] != request["baseline_snapshot_id"]
             or body["candidate_snapshot_id"] != request["candidate_snapshot_id"]
+            or not _is_sha256(body["model_artifact_sha256"])
+            or not _is_sha256(body["baseline_snapshot_sha256"])
+            or not _is_sha256(body["candidate_snapshot_sha256"])
             or body["live_execution"] is not False
             or body["independent_model_approval"] is not False
+            or body["diagnostic_only"] is not True
+            or body["thresholds"] != {
+                "psi": PSI_THRESHOLD,
+                "mse_ratio": MSE_RATIO_THRESHOLD,
+                "mse_absolute_tolerance": MSE_ABSOLUTE_TOLERANCE,
+            }
+            or type(body["baseline_rows"]) is not int
+            or body["baseline_rows"] < MINIMUM_ROWS
+            or type(body["candidate_rows"]) is not int
+            or body["candidate_rows"] != len(request["candidate_labels"])
+            or body["candidate_rows"] < MINIMUM_ROWS
         ):
-            raise ValueError("model_drift_report_digest_mismatch")
-    except KeyError:
+            raise ValueError("invalid_model_drift_report")
+        warnings = body["policy"] == POLICY
+        expected_alerts = []
+        if not isinstance(body["input_drift"], list) or not body["input_drift"]:
+            raise ValueError("invalid_model_drift_report")
+        seen_features = set()
+        for metric in body["input_drift"]:
+            if (
+                not isinstance(metric, dict)
+                or set(metric) != {"feature", "psi", "drifted"}
+                or not _finite_nonnegative(metric["psi"])
+                or metric["drifted"] is not (metric["psi"] > PSI_THRESHOLD)
+                or metric["feature"] in seen_features
+            ):
+                raise ValueError("invalid_model_drift_report")
+            identifier(metric["feature"]); seen_features.add(metric["feature"])
+            if metric["drifted"]:
+                expected_alerts.append(
+                    {"code": "input_drift", "feature": metric["feature"], "severity": "critical"})
+            elif warnings and metric["psi"] > PSI_WARNING_THRESHOLD:
+                expected_alerts.append(
+                    {"code": "input_drift", "feature": metric["feature"], "severity": "warning"})
+        output = body["output_drift"]
+        if (
+            not isinstance(output, dict) or set(output) != {"psi", "drifted"}
+            or not _finite_nonnegative(output["psi"])
+            or output["drifted"] is not (output["psi"] > PSI_THRESHOLD)
+        ):
+            raise ValueError("invalid_model_drift_report")
+        if output["drifted"]:
+            expected_alerts.append({"code": "output_drift", "severity": "critical"})
+        elif warnings and output["psi"] > PSI_WARNING_THRESHOLD:
+            expected_alerts.append({"code": "output_drift", "severity": "warning"})
+        calibration = body["calibration"]
+        if not isinstance(calibration, dict) or set(calibration) != {
+            "candidate_mse", "model_holdout_mse", "model_baseline_mse",
+            "candidate_to_holdout_ratio", "decayed",
+        } or not all(_finite_nonnegative(calibration[key]) for key in (
+            "candidate_mse", "model_holdout_mse", "model_baseline_mse")):
+            raise ValueError("invalid_model_drift_report")
+        holdout = calibration["model_holdout_mse"]
+        expected_ratio = (
+            (0.0 if calibration["candidate_mse"] == 0 else None)
+            if holdout == 0 else calibration["candidate_mse"] / holdout
+        )
+        decayed = calibration["candidate_mse"] > max(
+            MSE_RATIO_THRESHOLD * holdout, MSE_ABSOLUTE_TOLERANCE)
+        if calibration["candidate_to_holdout_ratio"] != expected_ratio \
+                or calibration["decayed"] is not decayed:
+            raise ValueError("invalid_model_drift_report")
+        if decayed:
+            expected_alerts.append({"code": "calibration_decay", "severity": "critical"})
+        if body["alerts"] != expected_alerts:
+            raise ValueError("invalid_model_drift_report")
+        quarantine = body["quarantine"]
+        if body["quarantined"] is not (quarantine is not None):
+            raise ValueError("invalid_model_drift_report")
+        if quarantine is not None:
+            _validated_quarantine(quarantine, body["model_id"])
+            if quarantine["model_artifact_sha256"] != body["model_artifact_sha256"]:
+                raise ValueError("invalid_model_drift_report")
+        elif any(alert["severity"] == "critical" for alert in expected_alerts):
+            # A critical alert always quarantines (or finds an existing
+            # quarantine); a report claiming otherwise is forged/corrupt.
+            raise ValueError("invalid_model_drift_report")
+    except (KeyError, TypeError):
         raise ValueError("invalid_model_drift_report") from None
     return value
 
@@ -199,10 +334,14 @@ class ModelDriftMonitor:
             input_metrics.append({"feature": name, "psi": psi, "drifted": drifted})
             if drifted:
                 alerts.append({"code": "input_drift", "feature": name, "severity": "critical"})
+            elif psi > PSI_WARNING_THRESHOLD:
+                alerts.append({"code": "input_drift", "feature": name, "severity": "warning"})
         output_psi = _psi(baseline_predictions, candidate_predictions)
         output_drifted = output_psi > PSI_THRESHOLD
         if output_drifted:
             alerts.append({"code": "output_drift", "severity": "critical"})
+        elif output_psi > PSI_WARNING_THRESHOLD:
+            alerts.append({"code": "output_drift", "severity": "warning"})
         candidate_mse = float(
             sum(
                 (prediction - label["value"]) ** 2
@@ -211,6 +350,9 @@ class ModelDriftMonitor:
             / len(labels)
         )
         holdout_mse = artifact["holdout_mse"]
+        if not _finite_nonnegative(candidate_mse) or not _finite_nonnegative(holdout_mse) \
+                or not _finite_nonnegative(artifact["baseline_mse"]):
+            raise ValueError("drift_calibration_nonfinite")
         if holdout_mse == 0:
             calibration_ratio = 0.0 if candidate_mse == 0 else None
         else:
@@ -239,13 +381,14 @@ class ModelDriftMonitor:
                 if row is None
                 else _validated_quarantine(json.loads(row["body"]), request["model_id"])
             )
-            if quarantine is None and alerts:
+            critical = [a for a in alerts if a["severity"] == "critical"]
+            if quarantine is None and critical:
                 quarantine = {
                     "model_id": request["model_id"],
                     "report_id": report_id,
                     "model_artifact_sha256": artifact["artifact_sha256"],
                     "evaluation_as_of_ms": evaluation_as_of_ms,
-                    "reasons": [alert["code"] for alert in alerts],
+                    "reasons": list(dict.fromkeys(a["code"] for a in critical)),
                     "active": True,
                     "independent_review_required": True,
                     "live_execution": False,
