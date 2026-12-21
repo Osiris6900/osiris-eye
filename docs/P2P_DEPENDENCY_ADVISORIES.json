@@ -31,14 +31,14 @@
   "query": {
     "batch_size": 100,
     "batches": 7,
-    "queried_at": "2026-12-21T14:52:57Z",
+    "queried_at": "2026-12-21T19:07:01Z",
     "querybatch_url": "https://api.osv.dev/v1/querybatch",
     "service": "OSV",
     "vulnerability_url_template": "https://api.osv.dev/v1/vulns/{id}"
   },
   "schema": "osiris.dependency-advisory-report.v1",
   "source": {
-    "commit": "0f12958c62f0b7fbbc08becad5d383cb21804222",
+    "commit": "5868112914fca1865e8b29f8f7b9a13199cb5de8",
     "inputs": {
       "apps/web/package-lock.json": {
         "sha256": "b405ec290de7415fe28d84ca4e3e1f9403c129bd1dd60f6ec14b9ff36009dc07"
@@ -53,10 +53,10 @@
         "sha256": "74e9c1ca1b8109da39b63394475de46ed0df591cbc494fbfbfd4f5355e693df6"
       },
       "services/quant-api/pyproject.toml": {
-        "sha256": "512fc54ed77e6e2ffcda0c5d40a3b342272cdae2792f90e51b5d159c63b98711"
+        "sha256": "fdb287768337ce0329c23f618d7d5221648b1e6e2e1d78f310af6fa479624b19"
       },
       "services/quant-api/requirements-lock.txt": {
-        "sha256": "b7f990b1d5e99d0b18bf87213172c0771939541782b66c0b519a199d0bd70618"
+        "sha256": "2c86f01f87f4877e249c415a673e22c83445ca67d28b91eb82f0069406e2cef6"
       }
     },
     "repository": "Osiris6900/osiris-eye"

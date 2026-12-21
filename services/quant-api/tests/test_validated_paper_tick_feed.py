@@ -252,3 +252,33 @@ def test_tick_websocket_rejects_missing_token_and_bad_symbol(monkeypatch):
             assert False, "invalid symbol accepted"
     except WebSocketDisconnect as exc:
         assert exc.code == 1008
+
+
+def test_tick_websocket_many_concurrent_authenticated_clients(monkeypatch):
+    """Legitimate concurrent clients must not be throttled (no 429/1013),
+    while unauthenticated handshakes still fail closed alongside them."""
+    from contextlib import ExitStack
+
+    from fastapi.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+
+    from osiris_api.main import app
+    from osiris_api.ultra_fast_routes import initialize_market_feed
+
+    token = "paper-token-" + "fixture"
+    monkeypatch.setenv("OSIRIS_API_TOKEN", token)
+    initialize_market_feed(app)
+    headers = {"authorization": "Bearer " + token}
+    client = TestClient(app)
+    with ExitStack() as stack:
+        sessions = [
+            stack.enter_context(client.websocket_connect(
+                "/ws/market-data/ticks/BTCUSDT", headers=headers))
+            for _ in range(8)
+        ]
+        assert len(sessions) == 8
+        try:
+            with client.websocket_connect("/ws/market-data/ticks/BTCUSDT"):
+                assert False, "unauthenticated websocket accepted"
+        except WebSocketDisconnect as exc:
+            assert exc.code == 1008

@@ -60,3 +60,30 @@ def test_gross_below_position_rejected():
     )
     assert approved is False
     assert reason == "invalid_order_or_position"
+
+
+@pytest.mark.parametrize("side,quantity", [("BUY", 1), ("SELL", 1)])
+def test_gross_below_position_rejected_for_both_sides(side, quantity):
+    from osiris_api.risk import check_execution
+    approved, reason, _ = check_execution(
+        side=side, quantity=quantity, price=100,
+        current_position_notional=9000, current_gross_exposure=5000,
+        daily_pnl=0, limits=RiskLimits(max_gross_exposure=100000),
+        kill_switch_active=False, market_data_fresh=True,
+        risk_service_available=True,
+    )
+    assert (approved, reason) == (False, "invalid_order_or_position")
+
+
+def test_position_limit_reason_precedes_gross_consistency():
+    # A position already over its cap keeps the precise limit reason even
+    # when the gross figure is also inconsistent; both reject, neither
+    # approves.
+    from osiris_api.risk import check_execution
+    approved, reason, _ = check_execution(
+        side="BUY", quantity=1, price=100,
+        current_position_notional=49950, current_gross_exposure=0,
+        daily_pnl=0, kill_switch_active=False, market_data_fresh=True,
+        risk_service_available=True,
+    )
+    assert (approved, reason) == (False, "max_position_notional_exceeded")

@@ -185,11 +185,6 @@ def check_execution(
         return False, "invalid_order_or_position", True
     if not isinstance(side, str) or side.upper() not in ("BUY", "SELL"):
         return False, "invalid_order_or_position", True
-    if float(current_gross_exposure) < float(current_position_notional):
-        # Gross exposure includes this position; a smaller gross figure is
-        # inconsistent input that would bypass the gross cap (kernel mirror).
-        return False, "invalid_order_or_position", True
-
     try:
         notional = float(quantity) * float(price)
     except (OverflowError, ValueError):
@@ -209,6 +204,12 @@ def check_execution(
         )
         if not approved:
             return False, reason, True
+        if float(current_gross_exposure) < float(current_position_notional):
+            # Gross exposure includes this position; a smaller gross figure
+            # is inconsistent input that would bypass the gross cap. Checked
+            # after the specific order/position/daily-loss limits so those
+            # rejection reasons stay precise, but before any approval.
+            return False, "invalid_order_or_position", True
         projected_gross = float(current_gross_exposure) + notional
         if not math.isfinite(projected_gross):
             return False, "invalid_numeric_input", True
@@ -217,5 +218,9 @@ def check_execution(
         return True, "approved_for_simulation_only", True
 
     if notional > float(current_position_notional) or notional > float(current_gross_exposure):
+        return False, "invalid_order_or_position", True
+    if float(current_gross_exposure) < float(current_position_notional):
+        # Same gross/position consistency rule as the BUY path: never
+        # approve against an exposure figure smaller than the position.
         return False, "invalid_order_or_position", True
     return True, "approved_for_simulation_only", True
