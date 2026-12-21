@@ -14,6 +14,13 @@ Rust p2p-node and web implementations must reproduce byte-for-byte):
   decision, including quantity, current_position_notional and daily_pnl.
 - Authenticated observations are single-use inside their freshness window.
 - Secrets shorter than 16 characters are treated as not configured.
+
+Conformance: tests/contracts/paper_signal_v2.json carries positive,
+negative, secret-length and freshness vectors consumed by the Python and
+Rust tests. This endpoint does not consult the P2P ingestion kill switch
+(OSIRIS_P2P_INGEST_ENABLED) or the paper-execution kill switch; that
+gating is a known gap tracked outside this contract (see
+docs/PAPER_SIGNAL_CONTRACT.md).
 """
 import hashlib
 import hmac
@@ -38,16 +45,24 @@ MIN_SECRET_CHARS = 16
 # risk limits, so no approvable paper signal is excluded.
 MAX_MAGNITUDE = 1e15
 MAX_OBSERVED_AT = 4_102_444_800  # 2100-01-01T00:00:00Z
+# Freshness window, boundaries inclusive; mirrored by Rust verify_at.
+MAX_OBSERVATION_AGE_SECONDS = 30
+MAX_OBSERVATION_FUTURE_SECONDS = 5
+# Replay-cache entry lifetime: freshness window plus future skew.
+REPLAY_EXPIRY_SECONDS = MAX_OBSERVATION_AGE_SECONDS + MAX_OBSERVATION_FUTURE_SECONDS
 # '|' is the canonical-message separator, so it (and whitespace/control
 # characters) can never appear inside a signed string field; otherwise
 # field boundaries would be ambiguous across implementations.
-_ID_PATTERN = r"^[A-Za-z0-9._:-]+$"
+_ID_PATTERN = r"^[A-Za-z0-9._:-]+\z"
 
 
 class PaperSignalRequest(BaseModel):
     # Unknown fields are unsigned by definition; reject them instead of
     # silently ignoring data another implementation might act on.
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    # No populate_by_name: the wire name is "schema" only. Accepting the
+    # Python attribute name "schema_" as well would let a payload parse
+    # here that Rust (deny_unknown_fields) and TypeScript reject.
+    model_config = ConfigDict(extra="forbid")
 
     # Wire name is "schema"; the attribute avoids shadowing BaseModel.schema.
     schema_: Literal["osiris.paper-signal.v2"] = Field(alias="schema")
@@ -61,7 +76,7 @@ class PaperSignalRequest(BaseModel):
         default=0, ge=0, le=MAX_MAGNITUDE, allow_inf_nan=False)
     daily_pnl: float = Field(
         default=0, ge=-MAX_MAGNITUDE, le=MAX_MAGNITUDE, allow_inf_nan=False)
-    signature: str = Field(pattern=r"^[0-9a-f]{64}$")
+    signature: str = Field(pattern=r"^[0-9a-f]{64}\z")
 
     @field_validator(
         "price", "signal", "quantity",
@@ -100,52 +115,103 @@ def observation_message(request: PaperSignalRequest) -> bytes:
     captured observation could be resubmitted with a larger quantity or a
     doctored daily_pnl under the original signature. The schema prefix
     domain-separates v2 signatures from the rejected unversioned format.
+
+    The request is re-validated first: pydantic models are mutable, and
+    the Rust signer refuses to sign a struct whose fields were mutated
+    out of contract (separator in peer_id, NaN quantity, ...). Signing
+    or verifying such a mutated model must fail closed here too, not
+    canonicalize values no other implementation would emit.
     """
+    validated = PaperSignalRequest.model_validate(
+        request.model_dump(by_alias=True))
     return (
-        f"{SCHEMA}|{request.peer_id}|{request.instrument}|"
-        f"{request.observed_at}|{_canonical_number(request.price)}|"
-        f"{_canonical_number(request.signal)}|"
-        f"{_canonical_number(request.quantity)}|"
-        f"{_canonical_number(request.current_position_notional)}|"
-        f"{_canonical_number(request.daily_pnl)}"
+        f"{SCHEMA}|{validated.peer_id}|{validated.instrument}|"
+        f"{validated.observed_at}|{_canonical_number(validated.price)}|"
+        f"{_canonical_number(validated.signal)}|"
+        f"{_canonical_number(validated.quantity)}|"
+        f"{_canonical_number(validated.current_position_notional)}|"
+        f"{_canonical_number(validated.daily_pnl)}"
     ).encode("utf-8")
+
+
+def _secret_bytes(secret: object) -> bytes | None:
+    """UTF-8 secret bytes, or None if unusable. Length counts Unicode
+    code points (Python len / Rust chars().count), never bytes. A secret
+    that is not a str, is too short, or cannot encode as UTF-8 (e.g.
+    surrogateescape bytes from a non-UTF-8 environment value) is treated
+    as not configured instead of raising into a 500."""
+    if not isinstance(secret, str) or len(secret) < MIN_SECRET_CHARS:
+        return None
+    try:
+        return secret.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
 
 
 def sign_paper_signal(secret: str, request: PaperSignalRequest) -> str:
     """Signer side of the contract; refuses weak secrets fail-closed."""
-    if len(secret) < MIN_SECRET_CHARS:
+    key = _secret_bytes(secret)
+    if key is None:
         raise ValueError("paper-signal secret must be at least 16 characters")
-    return hmac.new(
-        secret.encode("utf-8"), observation_message(request), hashlib.sha256
-    ).hexdigest()
+    return hmac.new(key, observation_message(request), hashlib.sha256).hexdigest()
 
 
 def verify_paper_signal(secret: str, request: PaperSignalRequest) -> bool:
-    if len(secret) < MIN_SECRET_CHARS:
+    """Verifier side; fail-closed (False, never an exception) on weak or
+    unencodable secrets and on models mutated out of contract, matching
+    the Rust verify() which returns false on any sign error."""
+    try:
+        if _secret_bytes(secret) is None:
+            return False
+        return hmac.compare_digest(
+            sign_paper_signal(secret, request), request.signature)
+    except (ValueError, TypeError, AttributeError):
         return False
-    return hmac.compare_digest(sign_paper_signal(secret, request), request.signature)
+
+
+def is_fresh(observed_at: int, now: int) -> bool:
+    """Freshness window, boundaries inclusive: at most 30s old, at most
+    5s in the future. Mirrored by Rust PaperSignal::is_fresh/verify_at
+    and pinned by the freshness vectors in the conformance file."""
+    return (
+        observed_at <= now + MAX_OBSERVATION_FUTURE_SECONDS
+        and now - observed_at <= MAX_OBSERVATION_AGE_SECONDS
+    )
 
 
 # Authenticated observations are single-use inside their freshness window.
 # NOTE: this cache is per-process. A multi-worker deployment must pin this
 # endpoint to one worker (or move the cache to shared storage) or the same
-# signed observation could be accepted once per worker.
-_seen_signatures: dict[str, float] = {}
-_seen_lock = threading.Lock()
+# signed observation could be accepted once per worker. The Rust
+# ReplayGuard mirrors these exact semantics (purge expired, reject
+# duplicates, fail closed when full of live signatures).
 _MAX_SEEN_SIGNATURES = 10000
 
 
+class _ReplayGuard:
+    def __init__(self, capacity: int = _MAX_SEEN_SIGNATURES):
+        self._capacity = capacity
+        self._seen: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def claim(self, signature: str, expires_at: float, now: float) -> bool:
+        with self._lock:
+            expired = [sig for sig, exp in self._seen.items() if exp <= now]
+            for sig in expired:
+                del self._seen[sig]
+            if signature in self._seen:
+                return False
+            if len(self._seen) >= self._capacity:
+                return False  # full of live signatures: fail closed
+            self._seen[signature] = expires_at
+            return True
+
+
+_replay_guard = _ReplayGuard()
+
+
 def _claim_signature(signature: str, expires_at: float, now: float) -> bool:
-    with _seen_lock:
-        expired = [sig for sig, exp in _seen_signatures.items() if exp <= now]
-        for sig in expired:
-            del _seen_signatures[sig]
-        if signature in _seen_signatures:
-            return False
-        if len(_seen_signatures) >= _MAX_SEEN_SIGNATURES:
-            return False  # full of live signatures: fail closed
-        _seen_signatures[signature] = expires_at
-        return True
+    return _replay_guard.claim(signature, expires_at, now)
 
 
 def _response(approved: bool, reason: str, **extra) -> dict:
@@ -164,16 +230,19 @@ def evaluate_paper_signal(request: PaperSignalRequest):
     """Fail closed on missing trust config, bad signature, stale feed and risk."""
     secret = os.getenv("OSIRIS_OBSERVATION_HMAC_KEY", "")
     allowed = {peer.strip() for peer in os.getenv("OSIRIS_TRUSTED_PEERS", "").split(",") if peer.strip()}
-    if len(secret) < MIN_SECRET_CHARS or not allowed:
+    if _secret_bytes(secret) is None or not allowed:
         return _response(False, "trust_not_configured")
     if request.peer_id not in allowed:
         return _response(False, "untrusted_peer")
     if not verify_paper_signal(secret, request):
         return _response(False, "invalid_observation_signature")
     now = int(time.time())
-    if request.observed_at > now + 5 or now - request.observed_at > 30:
+    if not is_fresh(request.observed_at, now):
         return _response(False, "stale_or_future_observation")
-    if not _claim_signature(request.signature, request.observed_at + 35, now):
+    # Claimed before the risk checks on purpose: a risk-rejected signal
+    # is still consumed, so it cannot be resubmitted until it expires.
+    if not _claim_signature(
+            request.signature, request.observed_at + REPLAY_EXPIRY_SECONDS, now):
         return _response(False, "observation_replayed")
     if not math.isfinite(request.price * request.quantity):
         return _response(False, "invalid_notional")

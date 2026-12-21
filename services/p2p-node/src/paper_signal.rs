@@ -13,6 +13,16 @@
 //! The pre-v2 unversioned format (no `schema` field, canonical message
 //! without the schema prefix) is rejected fail-closed; there is no
 //! legacy fallback.
+//!
+//! `verify` alone is only the signature check. Callers accepting
+//! observations must also enforce freshness and single-use, exactly as
+//! the quant-api endpoint does: use `verify_at` for the freshness
+//! window and `ReplayGuard::verify_and_claim` for both. Neither this
+//! library nor the quant-api endpoint consults the ingestion or
+//! paper-execution kill switch, and the trusted-peer allowlist lives
+//! only in quant-api; those remain caller/operator responsibilities.
+
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -24,6 +34,15 @@ pub const MIN_SECRET_CHARS: usize = 16;
 pub const MAX_MAGNITUDE: f64 = 1e15;
 /// 2100-01-01T00:00:00Z.
 pub const MAX_OBSERVED_AT: u64 = 4_102_444_800;
+/// Freshness window, boundaries inclusive; mirrored by the quant-api
+/// endpoint (`is_fresh`) and pinned by the conformance vectors.
+pub const MAX_OBSERVATION_AGE_SECONDS: u64 = 30;
+pub const MAX_OBSERVATION_FUTURE_SECONDS: u64 = 5;
+/// Replay-cache entry lifetime: freshness window plus future skew.
+pub const REPLAY_EXPIRY_SECONDS: u64 =
+    MAX_OBSERVATION_AGE_SECONDS + MAX_OBSERVATION_FUTURE_SECONDS;
+/// Live-signature capacity of the replay cache; full means fail closed.
+pub const MAX_SEEN_SIGNATURES: usize = 10_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,8 +72,14 @@ fn valid_id(value: &str, max_len: usize) -> bool {
 }
 
 fn canonical_number(value: f64) -> String {
+    // Fixed 8-decimal formatting rounds half-to-even on the exact
+    // binary value in both Rust and Python (e.g. 1/512 = 0.001953125
+    // canonicalizes to 0.00195312); the rounding_tie_half_even vector
+    // pins this. JavaScript toFixed rounds ties up instead.
     // Normalize -0.0: Rust/Python would format "-0.00000000" while
     // JavaScript emits "0.00000000", which would split the contract.
+    // A tiny negative that rounds to zero keeps its sign
+    // ("-0.00000000") on every side; only exact -0.0 is normalized.
     let value = if value == 0.0 { 0.0 } else { value };
     format!("{value:.8}")
 }
@@ -134,12 +159,97 @@ impl PaperSignal {
         Ok(hex_lower(&hmac_sha256(secret.as_bytes(), message.as_bytes())))
     }
 
-    /// Verifier side; constant-time signature comparison.
+    /// Verifier side; constant-time signature comparison. Signature
+    /// only: no freshness, replay, allowlist or kill-switch check.
     pub fn verify(&self, secret: &str) -> bool {
         match self.sign(secret) {
             Ok(expected) => constant_time_eq(expected.as_bytes(), self.signature.as_bytes()),
             Err(_) => false,
         }
+    }
+
+    /// Freshness window, boundaries inclusive: at most 30s old, at
+    /// most 5s in the future. Mirrors quant-api `is_fresh`.
+    pub fn is_fresh(&self, now: u64) -> bool {
+        let skew = i128::from(now) - i128::from(self.observed_at);
+        skew <= i128::from(MAX_OBSERVATION_AGE_SECONDS)
+            && skew >= -i128::from(MAX_OBSERVATION_FUTURE_SECONDS)
+    }
+
+    /// Signature plus freshness, the minimum a verifier accepting
+    /// observations must check (single-use needs `ReplayGuard`).
+    pub fn verify_at(&self, secret: &str, now: u64) -> bool {
+        self.verify(secret) && self.is_fresh(now)
+    }
+}
+
+/// Single-use guard mirroring the quant-api replay cache exactly:
+/// expired entries are purged, a live duplicate is rejected, and a
+/// cache full of live signatures fails closed. Per-process state; a
+/// multi-worker deployment needs shared storage or one worker, same
+/// caveat as quant-api.
+#[derive(Debug)]
+pub struct ReplayGuard {
+    seen: HashMap<String, u64>,
+    capacity: usize,
+}
+
+impl Default for ReplayGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ReplayGuard {
+    pub fn new() -> Self {
+        Self::with_capacity(MAX_SEEN_SIGNATURES)
+    }
+
+    pub fn with_capacity(capacity: usize) -> Self {
+        ReplayGuard {
+            seen: HashMap::new(),
+            capacity,
+        }
+    }
+
+    /// Claim a signature until `expires_at` (epoch seconds). Returns
+    /// false for a live duplicate or a full cache, both fail-closed.
+    pub fn claim(&mut self, signature: &str, expires_at: u64, now: u64) -> bool {
+        self.seen.retain(|_, expiry| *expiry > now);
+        if self.seen.contains_key(signature) {
+            return false;
+        }
+        if self.seen.len() >= self.capacity {
+            return false;
+        }
+        self.seen.insert(signature.to_owned(), expires_at);
+        true
+    }
+
+    /// Full acceptance check in the quant-api endpoint's order and
+    /// with its reason strings: signature, then freshness, then the
+    /// single-use claim. A stale or badly signed observation does not
+    /// consume its signature; a claimed one stays consumed even if a
+    /// later risk check rejects it.
+    pub fn verify_and_claim(
+        &mut self,
+        signal: &PaperSignal,
+        secret: &str,
+        now: u64,
+    ) -> Result<(), &'static str> {
+        if !signal.verify(secret) {
+            return Err("invalid_observation_signature");
+        }
+        if !signal.is_fresh(now) {
+            return Err("stale_or_future_observation");
+        }
+        // observed_at is validated <= MAX_OBSERVED_AT by verify(), so
+        // this cannot overflow.
+        let expires_at = signal.observed_at + REPLAY_EXPIRY_SECONDS;
+        if !self.claim(&signal.signature, expires_at, now) {
+            return Err("observation_replayed");
+        }
+        Ok(())
     }
 }
 
@@ -336,5 +446,150 @@ mod tests {
             assert!(bad.validate().is_err());
             assert!(!bad.verify(doc["secret"].as_str().unwrap()));
         }
+    }
+    #[test]
+    fn negative_vectors_are_rejected_fail_closed() {
+        let doc = vectors();
+        let secret = doc["secret"].as_str().expect("secret");
+        let cases = doc["negative_vectors"].as_array().expect("negative vectors");
+        assert!(cases.len() >= 30);
+        for case in cases {
+            // Either the payload does not parse/validate, or signature
+            // verification fails; it must never verify.
+            if let Ok(signal) =
+                serde_json::from_value::<PaperSignal>(case["payload"].clone())
+            {
+                assert!(!signal.verify(secret), "{}", case["name"]);
+            }
+        }
+    }
+
+    #[test]
+    fn secret_length_counts_code_points() {
+        let doc = vectors();
+        let case = &doc["vectors"][0];
+        let signal = signal_from(&case["fields"], case["signature"].as_str().unwrap());
+        for vector in doc["secret_vectors"].as_array().expect("secret vectors") {
+            let secret = vector["secret"].as_str().expect("secret");
+            assert_eq!(
+                signal.sign(secret).is_ok(),
+                vector["valid"].as_bool().expect("valid"),
+                "{}",
+                vector["name"]
+            );
+            if !vector["valid"].as_bool().unwrap() {
+                assert!(!signal.verify(secret), "{}", vector["name"]);
+            }
+        }
+    }
+
+    #[test]
+    fn freshness_vectors_match_verify_at_boundaries() {
+        let doc = vectors();
+        let secret = doc["secret"].as_str().expect("secret");
+        for case in doc["freshness_vectors"].as_array().expect("freshness") {
+            let signal: PaperSignal =
+                serde_json::from_value(case["payload"].clone()).expect("signal parses");
+            let now = case["now"].as_u64().expect("now");
+            // Every freshness payload is validly signed; only the
+            // window decides.
+            assert!(signal.verify(secret), "{}", case["name"]);
+            assert_eq!(
+                signal.is_fresh(now),
+                case["expected_fresh"].as_bool().expect("expected"),
+                "{}",
+                case["name"]
+            );
+            assert_eq!(
+                signal.verify_at(secret, now),
+                case["expected_fresh"].as_bool().unwrap(),
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn replay_guard_is_single_use_and_fails_closed_when_full() {
+        let doc = vectors();
+        let secret = doc["secret"].as_str().expect("secret");
+        let case = &doc["freshness_vectors"][0];
+        let signal: PaperSignal =
+            serde_json::from_value(case["payload"].clone()).expect("signal parses");
+        let now = case["now"].as_u64().expect("now");
+
+        let mut guard = ReplayGuard::new();
+        assert_eq!(guard.verify_and_claim(&signal, secret, now), Ok(()));
+        // Second submission inside the window is a replay.
+        assert_eq!(
+            guard.verify_and_claim(&signal, secret, now),
+            Err("observation_replayed")
+        );
+        // After the window it is stale, not fresh again: expiry of the
+        // replay entry never resurrects an old observation.
+        assert_eq!(
+            guard.verify_and_claim(&signal, secret, now + REPLAY_EXPIRY_SECONDS + 1),
+            Err("stale_or_future_observation")
+        );
+
+        // A badly signed or stale observation does not consume its
+        // signature for a later valid submission.
+        let mut guard = ReplayGuard::new();
+        let mut bad = signal.clone();
+        bad.quantity = 50.0;
+        assert_eq!(
+            guard.verify_and_claim(&bad, secret, now),
+            Err("invalid_observation_signature")
+        );
+        assert_eq!(
+            guard.verify_and_claim(&signal, secret, now + 31),
+            Err("stale_or_future_observation")
+        );
+        assert_eq!(guard.verify_and_claim(&signal, secret, now), Ok(()));
+
+        // Full of live signatures: fail closed, but expired entries
+        // are purged so capacity recovers.
+        let mut guard = ReplayGuard::with_capacity(2);
+        assert!(guard.claim("a", now + 35, now));
+        assert!(guard.claim("b", now + 35, now));
+        assert!(!guard.claim("c", now + 35, now));
+        assert!(!guard.claim("a", now + 35, now));
+        assert!(guard.claim("c", now + 71, now + 36));
+    }
+
+    #[test]
+    fn non_finite_and_duplicate_fields_fail_closed() {
+        let doc = vectors();
+        let secret = doc["secret"].as_str().expect("secret");
+        let case = &doc["vectors"][0];
+        let base = signal_from(&case["fields"], case["signature"].as_str().unwrap());
+        // NaN/Infinity cannot appear in the strict-JSON vectors file.
+        for mutate in [
+            |s: &mut PaperSignal| s.price = f64::INFINITY,
+            |s: &mut PaperSignal| s.signal = f64::NAN,
+            |s: &mut PaperSignal| s.quantity = f64::NEG_INFINITY,
+            |s: &mut PaperSignal| s.current_position_notional = f64::NAN,
+            |s: &mut PaperSignal| s.daily_pnl = f64::INFINITY,
+        ] {
+            let mut bad = base.clone();
+            mutate(&mut bad);
+            assert!(bad.validate().is_err());
+            assert!(!bad.verify(secret));
+            assert!(bad.sign(secret).is_err());
+        }
+        // Duplicate JSON keys are a parse error here. (Python's JSON
+        // layer keeps the last value instead; see the contract doc's
+        // known-divergences note.)
+        let duplicated = format!(
+            concat!(
+                "{{\"schema\":\"{}\",\"peer_id\":\"peer-a\",",
+                "\"peer_id\":\"peer-b\",\"instrument\":\"BTC-USD\",",
+                "\"observed_at\":1767225600,\"price\":100.0,\"signal\":0.8,",
+                "\"quantity\":1.0,\"signature\":\"{}\"}}"
+            ),
+            PAPER_SIGNAL_SCHEMA,
+            case["signature"].as_str().unwrap()
+        );
+        assert!(serde_json::from_str::<PaperSignal>(&duplicated).is_err());
     }
 }

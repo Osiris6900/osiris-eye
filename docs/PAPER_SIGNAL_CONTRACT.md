@@ -50,9 +50,15 @@ so it can never appear inside `peer_id`/`instrument`.
 osiris.paper-signal.v2|{peer_id}|{instrument}|{observed_at}|{price:.8f}|{signal:.8f}|{quantity:.8f}|{current_position_notional:.8f}|{daily_pnl:.8f}
 ```
 
-- Fixed 8-decimal formatting, UTF-8, no trailing newline.
+- Fixed 8-decimal formatting, UTF-8, no trailing newline. Rounding is
+  half-to-even on the exact binary value (Python `format` and Rust
+  `format!` agree; e.g. `1/512 = 0.001953125` → `0.00195312`, pinned by
+  the `rounding_tie_half_even` vector). JavaScript `toFixed` rounds
+  ties up instead, so the web implementation must not use it raw.
 - `-0.0` canonicalizes to `0.00000000` (Python/Rust would otherwise
-  emit `-0.00000000`; JavaScript emits `0.00000000`).
+  emit `-0.00000000`; JavaScript emits `0.00000000`). A tiny negative
+  that merely rounds to zero keeps its sign (`-0.00000000`) on every
+  side; only exact `-0.0` is normalized.
 - `signature = lowercase_hex(HMAC-SHA256(secret_utf8, canonical_utf8))`,
   compared in constant time.
 - Every risk-relevant field is signed, including `quantity`,
@@ -61,7 +67,16 @@ osiris.paper-signal.v2|{peer_id}|{instrument}|{observed_at}|{price:.8f}|{signal:
 Golden vectors: `tests/contracts/paper_signal_v2.json` (test-only
 secret). Python, Rust and TypeScript tests all consume this one file
 and must reproduce `canonical_message` and `signature` byte-for-byte.
-Changing the format requires a new schema version and new vectors.
+The same file carries `negative_vectors` (payloads that must not parse
+or must not verify: unknown/`schema_` fields, booleans, numeric
+strings, nulls, separator/unicode/overlong ids, out-of-range numbers,
+uppercase/short/newline-terminated signatures, tampered risk fields),
+`secret_vectors` (length counted in code points, astral characters
+included) and `freshness_vectors` (inclusive 30s/5s boundaries),
+consumed by the Python and Rust tests with identical expectations.
+NaN/Infinity cannot be written in strict JSON and are covered by
+per-language tests. Changing the format requires a new schema version
+and new vectors.
 
 ## Versioning: the old format is rejected
 
@@ -80,7 +95,14 @@ present. Signers must upgrade atomically with the verifier.
   submission returns `observation_replayed`. The replay cache is
   **per-process**: a multi-worker deployment must pin this endpoint to
   one worker or move the cache to shared storage, otherwise the same
-  signed observation could be accepted once per worker.
+  signed observation could be accepted once per worker. Entries expire
+  at `observed_at + 35s`, the cache holds at most 10000 live
+  signatures and fails closed when full, and a signature is claimed
+  before the risk checks, so a risk-rejected signal stays consumed.
+  The Rust `ReplayGuard::verify_and_claim` mirrors the endpoint's
+  check order (signature → freshness → claim) and reason strings;
+  bare Rust `verify` is signature-only and must not be used alone to
+  accept observations.
 - Other rejection reasons: `trust_not_configured`, `untrusted_peer`,
   `invalid_observation_signature`, `invalid_notional`,
   `research_signal_abstains` (signal ≤ 0), plus the risk-gate reasons
@@ -94,8 +116,27 @@ present. Signers must upgrade atomically with the verifier.
 | Side | Entry points |
 |---|---|
 | Python (quant-api verifier + signer) | `osiris_api.paper_integration`: `PaperSignalRequest`, `observation_message`, `sign_paper_signal`, `verify_paper_signal` |
-| Rust (p2p-node library) | `osiris_p2p_node::paper_signal::PaperSignal::{validate, canonical_message, sign, verify}` |
+| Rust (p2p-node library) | `osiris_p2p_node::paper_signal::PaperSignal::{validate, canonical_message, sign, verify, is_fresh, verify_at}`, `ReplayGuard::verify_and_claim` |
 | TypeScript (web) | `apps/web/src/paperSignal.ts`: `canonicalPaperSignalMessage`, `signPaperSignal`, `verifyPaperSignal` |
+
+## Known gaps and divergences
+
+- **Kill switch / allowlist**: the quant-api endpoint checks the
+  trusted-peer allowlist, but neither it nor the Rust verifier consults
+  the P2P ingestion kill switch (`OSIRIS_P2P_INGEST_ENABLED`) or the
+  paper-execution kill switch. A valid, fresh, first-use signal from a
+  trusted peer can therefore be `approved_for_simulation_only` while
+  ingestion is switched off. Paper-only, so no live order can result,
+  but operators must not treat the kill switch as covering this
+  endpoint until that gating lands.
+- **Duplicate JSON keys**: Rust serde rejects them; Python's JSON layer
+  keeps the last value. The signature still binds whichever fields
+  survive parsing, so this cannot widen what a captured signature
+  authorizes, but strict parsers and quant-api disagree on acceptance.
+- **TypeScript**: `toFixed` tie rounding (above) and `null` for the
+  optional `current_position_notional`/`daily_pnl` being treated as
+  the default `0` (Python/Rust reject null) are web-side divergences;
+  the shared vectors pin the Python/Rust behaviour.
 
 ## Related contract: `osiris.observation.v1` bounds
 
