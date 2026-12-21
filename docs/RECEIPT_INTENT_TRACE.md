@@ -20,7 +20,18 @@ insert another row while the current lease is unexpired.
 
 Replaying a saved decision does not re-authorize it. The durable intent stays
 the first committed outcome. Current risk is still reported beside that
-history by the existing receipt path.
+history by the existing receipt path. A decision saved before intent traces
+existed is traced on replay from its original workflow status and order
+state (never current risk), or fails closed if that material is missing.
+Stored traces are fully revalidated on read — amounts must be canonical,
+a blocked/held intent cannot carry a submitted order state, and sender and
+recipient must differ — so recomputing the unkeyed digests over tampered
+fields does not make a forged row readable. The retained-artifact verifier
+(`scripts/verify_receipt_paper_artifact.py`) likewise recomputes the ledger
+correlation and paper intent ids and binds them to the receipt, the order
+economics and the origin fingerprint; the stage binder and cross-module
+checker refuse duplicate traces/ids, symlinked stage files and integer
+lookalikes for boolean claims.
 
 ## Single-runner evidence
 

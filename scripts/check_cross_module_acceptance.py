@@ -39,6 +39,7 @@ def validate(report, root):
     if set(stages) != set(STAGES):
         errors.append("exact three stages required")
     seen = set()
+    output_ids = set()
     previous = None
     run_url = None
     root = Path(root).resolve()
@@ -66,6 +67,12 @@ def validate(report, root):
         seen.add(rel)
         if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
             errors.append(f"{name}: invalid digest")
+            continue
+        if (root / rel).is_symlink() or any(
+            (root / Path(*Path(rel).parts[:index])).is_symlink()
+            for index in range(1, len(Path(rel).parts))
+        ):
+            errors.append(f"{name}: artifact path contains a symlink")
             continue
         target = (root / rel).resolve()
         if not target.is_relative_to(root) or not target.is_file():
@@ -97,7 +104,9 @@ def validate(report, root):
                     ("live_execution_enabled", False),
                     ("broker_order_submitted", False),
                 ):
-                    if payload.get(field) != expected:
+                    # Strict type equality: 1/0 must not impersonate the
+                    # boolean passed/live-execution claims.
+                    if type(payload.get(field)) is not type(expected) or payload.get(field) != expected:
                         errors.append(f"{name}: payload {field} does not match manifest")
                 if name == "paper_execution":
                     if payload.get("mode") != "paper_only":
@@ -109,8 +118,14 @@ def validate(report, root):
         if previous is None and stage.get("input_receipt_id") is not None:
             errors.append(f"{name}: initial stage cannot claim input receipt")
         receipt = stage.get("output_receipt_id")
-        if not isinstance(receipt, str) or not receipt.strip():
+        if not isinstance(receipt, str) or not receipt.strip() or receipt != receipt.strip():
             errors.append(f"{name}: output receipt id missing")
+        elif receipt in output_ids:
+            # Each stage must mint a distinct id; one id recycled through
+            # receipt, ledger and paper stages is not a trace chain.
+            errors.append(f"{name}: output receipt id reused across stages")
+        else:
+            output_ids.add(receipt)
         previous = receipt
     return errors
 

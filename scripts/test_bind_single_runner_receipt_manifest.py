@@ -41,6 +41,7 @@ def trace(event_id, order_state="filled"):
         "intent_status": status,
         "order_state": order_state,
         "ledger_correlation_id": correlation,
+        "fingerprint": "cd" * 32,
         "live_execution": False,
         "broker_order_submitted": False,
     }
@@ -139,6 +140,31 @@ class BindManifestTests(unittest.TestCase):
         body = report([trace("c" * 64), trace("d" * 64)])
         with self.assertRaises(binder.BindError):
             binder.bind_trace(body, body["traces"][0]["intent_trace"], ci_run_url="http://example", artifact_sha256="e" * 64)
+
+    def test_forged_filled_trace_fields_are_refused(self):
+        for changes in (
+            {"intent_status": "BLOCKED_BY_RISK"},
+            {"side": "HOLD"},
+            {"event_id": "not-a-digest"},
+            {"fingerprint": "short"},
+            {"sender_peer_id": "recipient"},
+            {"quantity": "1.2.3"},
+            {"quantity": "0"},
+        ):
+            item = trace("a" * 64)
+            item.update(changes)
+            body = report([item, trace("b" * 64)])
+            with self.subTest(changes=changes), self.assertRaises(binder.BindError):
+                binder.bind_trace(body, item, ci_run_url=URL, artifact_sha256="e" * 64)
+
+    def test_duplicate_trace_cannot_be_bound_twice(self):
+        item = trace("a" * 64)
+        body = report([item, item])
+        with tempfile.TemporaryDirectory() as folder, self.assertRaises(binder.BindError):
+            binder.write_binding(
+                body, [item, item], ci_run_url=URL, artifact_sha256="a" * 64,
+                output_dir=Path(folder) / "out",
+            )
 
     def test_blocked_intent_is_not_bound_as_a_fill(self):
         body = report([trace("e" * 64, order_state="not_submitted"), trace("f" * 64)])

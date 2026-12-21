@@ -261,6 +261,8 @@ def _amount(value: object, *, positive: bool) -> str:
         char not in "0123456789." for char in value
     ):
         raise ValueError("receipt_intent_amount_invalid")
+    if value.count(".") > 1:
+        raise ValueError("receipt_intent_amount_invalid")
     whole, dot, fraction = value.partition(".")
     if not whole or (whole != "0" and whole[0] == "0") or (dot and (not fraction or fraction[-1] == "0")):
         raise ValueError("receipt_intent_amount_invalid")
@@ -302,6 +304,12 @@ def _trace_from_parts(
         raise ValueError("receipt_intent_status_invalid")
     if order_state not in _ORDER_STATES:
         raise ValueError("receipt_intent_order_state_missing")
+    # A risk block or hold never reaches the paper OMS, so it cannot carry a
+    # submitted/filled order state; only an approved intent may.
+    if intent_status != "PAPER_INTENT_APPROVED" and order_state != "not_submitted":
+        raise ValueError("receipt_intent_status_state_conflict")
+    if sender == recipient:
+        raise ValueError("receipt_intent_peer_conflict")
     rust_pid = event.get("rust_pid")
     rust_uid = event.get("rust_uid")
     accepted_at = event.get("accepted_at")
@@ -380,9 +388,34 @@ def _public(row: sqlite3.Row) -> dict[str, Any]:
     )
     if material["paper_intent_id"] != expected or material["ledger_correlation_id"] != correlation:
         raise ValueError("receipt_intent_trace_corrupt")
-    return {
-        "schema": TRACE_SCHEMA,
-        **material,
-        "live_execution": False,
-        "broker_order_submitted": False,
-    }
+    # Digests are unkeyed, so a tampered row can recompute them. Re-run the
+    # full field validation (identifiers, amounts, side/status/state
+    # consistency) and require the stored row to equal the rebuilt trace.
+    try:
+        rebuilt = _trace_from_parts(
+            event={
+                "event_id": material["event_id"],
+                "message_id": material["message_id"],
+                "recipient_peer_id": material["recipient_peer_id"],
+                "sender_peer_id": material["sender_peer_id"],
+                "envelope_sha256": material["envelope_sha256"],
+                "rust_pid": material["rust_pid"],
+                "rust_uid": material["rust_uid"],
+                "accepted_at": material["accepted_at"],
+            },
+            trace_id=material["paper_order_trace_id"],
+            strategy_id=material["strategy_id"],
+            observation_key=material["observation_key"],
+            side=material["side"],
+            quantity=material["quantity"],
+            price=material["price"],
+            fee=material["fee"],
+            intent_status=material["intent_status"],
+            order_state=material["order_state"],
+            fingerprint=material["fingerprint"],
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError("receipt_intent_trace_corrupt") from error
+    if any(rebuilt[name] != material[name] for name in _COLUMNS):
+        raise ValueError("receipt_intent_trace_corrupt")
+    return rebuilt

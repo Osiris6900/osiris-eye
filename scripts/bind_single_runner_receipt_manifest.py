@@ -85,6 +85,25 @@ def bind_trace(report, trace, *, ci_run_url, artifact_sha256):
     _require(trace.get("live_execution") is False and trace.get("broker_order_submitted") is False,
              "trace claims live execution")
     _require(trace.get("order_state") == "filled", "only a filled paper trace is bound")
+    _require(trace.get("intent_status") == "PAPER_INTENT_APPROVED",
+             "a filled trace must carry an approved paper intent")
+    _require(trace.get("side") in ("BUY", "SELL"), "a filled trace must carry a traded side")
+    for name in ("event_id", "envelope_sha256", "fingerprint",
+                 "ledger_correlation_id", "paper_intent_id"):
+        _require(isinstance(trace.get(name), str) and SHA256.fullmatch(trace[name]),
+                 f"trace {name} must be a sha256 digest")
+    for name in ("message_id", "recipient_peer_id", "sender_peer_id",
+                 "paper_order_trace_id", "strategy_id", "observation_key"):
+        _require(isinstance(trace.get(name), str) and trace[name].strip(),
+                 f"trace {name} missing")
+    _require(trace["sender_peer_id"] != trace["recipient_peer_id"],
+             "receipt sender and recipient must differ")
+    for name in ("quantity", "price", "fee"):
+        value = trace.get(name)
+        _require(isinstance(value, str) and value.count(".") <= 1
+                 and all(char in "0123456789." for char in value)
+                 and value not in ("", ".", "0" if name != "fee" else ""),
+                 f"trace {name} must be a canonical amount")
     correlation, intent = _intent_ids(trace)
     _require(correlation == trace.get("ledger_correlation_id"), "ledger correlation id mismatch")
     _require(intent == trace.get("paper_intent_id"), "paper intent id mismatch")
@@ -139,6 +158,13 @@ def bind_trace(report, trace, *, ci_run_url, artifact_sha256):
 
 
 def write_binding(report, traces, *, ci_run_url, artifact_sha256, output_dir: Path):
+    # The same receipt/intent bound twice is one trace, not two.
+    identities = [
+        (trace.get("event_id"), trace.get("paper_intent_id"))
+        if isinstance(trace, dict) else None
+        for trace in traces
+    ]
+    _require(len(set(identities)) == len(identities), "duplicate intent trace refused")
     if output_dir.exists() and any(output_dir.iterdir()):
         raise BindError("output directory is not empty")
     output_dir.mkdir(parents=True, exist_ok=True)

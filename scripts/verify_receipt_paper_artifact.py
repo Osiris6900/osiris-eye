@@ -137,7 +137,7 @@ def verify(files: dict[str, bytes], repository: Path, commit: str) -> dict:
             and sum(r["event"] == "fill_recorded" for r in rows.values()) == 2, "audit order/fill count mismatch")
     traces = report.get("traces")
     require(isinstance(traces, list) and len(traces) == 2, "two receipt/order traces required")
-    identifiers, receipts = set(), set()
+    identifiers, receipts, messages, intent_ids = set(), set(), set(), set()
     for index, trace in enumerate(traces):
         side, price, cash, pnl = ("BUY", "100", "799", "0") if index == 0 else ("SELL", "110", "1018", "18")
         fields(trace, {"schema": "osiris.receipt-paper-execution.v1", "mode": "paper_only",
@@ -183,6 +183,52 @@ def verify(files: dict[str, bytes], repository: Path, commit: str) -> dict:
             require(isinstance(receipt.get(name), str) and receipt[name].strip(), "receipt identity missing")
         for name, minimum in (("rust_pid", 1), ("rust_uid", 0), ("accepted_at", 1)):
             require(type(receipt.get(name)) is int and receipt[name] >= minimum, "receipt process provenance missing")
+        require(receipt["sender_peer_id"] != receipt["recipient_peer_id"],
+                "receipt sender and recipient must differ")
+        require(receipt["message_id"] not in messages, "receipt message reused across traces")
+        messages.add(receipt["message_id"])
+        # The #367 chain itself: retained evidence must carry the durable
+        # receipt -> ledger -> paper intent trace, bound to this receipt,
+        # this order's economics and origin fingerprint, with both ids
+        # recomputed rather than trusted.
+        intent_trace = trace.get("intent_trace")
+        fields(intent_trace, {"schema": "osiris.receipt-intent-trace.v1",
+                              "live_execution": False, "broker_order_submitted": False,
+                              "paper_order_trace_id": identifier,
+                              "event_id": receipt["event_id"],
+                              "message_id": receipt["message_id"],
+                              "recipient_peer_id": receipt["recipient_peer_id"],
+                              "sender_peer_id": receipt["sender_peer_id"],
+                              "envelope_sha256": receipt["envelope_sha256"],
+                              "rust_pid": receipt["rust_pid"], "rust_uid": receipt["rust_uid"],
+                              "accepted_at": receipt["accepted_at"],
+                              "side": side, "quantity": "2", "price": price, "fee": "1",
+                              "intent_status": "PAPER_INTENT_APPROVED", "order_state": "filled",
+                              "fingerprint": origin}, "intent_trace")
+        for name in ("strategy_id", "observation_key"):
+            require(isinstance(intent_trace.get(name), str) and intent_trace[name].strip(),
+                    "intent trace " + name + " missing")
+        correlation = digest(json.dumps(
+            {"schema": "osiris.receipt-ledger-correlation.v1",
+             "message_id": receipt["message_id"],
+             "recipient_peer_id": receipt["recipient_peer_id"],
+             "envelope_sha256": receipt["envelope_sha256"]},
+            sort_keys=True, separators=(",", ":"), allow_nan=False).encode())
+        require(intent_trace.get("ledger_correlation_id") == correlation,
+                "intent trace ledger correlation mismatch")
+        intent_id = digest(json.dumps(
+            {"schema": "osiris.receipt-paper-intent.v1",
+             "event_id": receipt["event_id"], "ledger_correlation_id": correlation,
+             "paper_order_trace_id": identifier,
+             "strategy_id": intent_trace["strategy_id"],
+             "observation_key": intent_trace["observation_key"],
+             "side": side, "quantity": "2", "price": price, "fee": "1",
+             "intent_status": "PAPER_INTENT_APPROVED", "order_state": "filled"},
+            sort_keys=True, separators=(",", ":"), allow_nan=False).encode())
+        require(intent_trace.get("paper_intent_id") == intent_id,
+                "intent trace paper intent mismatch")
+        require(intent_id not in intent_ids, "paper intent reused across traces")
+        intent_ids.add(intent_id)
     require(identifiers == set(decided) == set(fills), "untraced order or fill")
     return {"checkout_commit": commit, "checkout_tree": expected_source["git_tree"],
             "source_files_verified": len(expected_source["files_sha256"]),
