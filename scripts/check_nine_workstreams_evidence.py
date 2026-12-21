@@ -28,6 +28,11 @@ def evaluate(manifest: object, root: Path) -> dict:
     entries = manifest["workstreams"]
     if not isinstance(entries, dict) or set(entries) != set(WORKSTREAMS):
         return {"status": "blocked", "failures": failures + ["missing_or_extra_workstreams"], "paper_only": True}
+    # Each workstream needs its own evidence: one artifact (or one byte-identical
+    # copy of it) must not satisfy several workstreams at once. This mirrors the
+    # reuse rejection in check_master_integration.py.
+    seen_artifacts: dict[str, str] = {}
+    seen_digests: dict[str, str] = {}
     for name in WORKSTREAMS:
         item = entries[name]
         if not isinstance(item, dict) or set(item) != {"issue", "artifact", "sha256", "reviewed"}:
@@ -45,9 +50,28 @@ def evaluate(manifest: object, root: Path) -> dict:
                 or any(c not in "0123456789abcdef" for c in digest)):
             failures.append(f"{name}:invalid_artifact_reference")
             continue
+        normalized = "/".join(Path(rel).parts)
+        if normalized in seen_artifacts:
+            failures.append(f"{name}:artifact_reused")
+            continue
+        if digest in seen_digests:
+            failures.append(f"{name}:artifact_digest_reused")
+            continue
+        seen_artifacts[normalized] = name
+        seen_digests[digest] = name
         path = root / rel
         try:
-            if path.is_symlink() or not path.is_file() or path.stat().st_size > 10_000_000:
+            # Reject symlinks at any component below root, not just the final
+            # file, and anything resolving outside root.
+            component = root
+            for part in Path(rel).parts:
+                component = component / part
+                if component.is_symlink():
+                    raise ValueError("unsafe_or_missing_artifact")
+            if not path.resolve().is_relative_to(root.resolve()):
+                raise ValueError("unsafe_or_missing_artifact")
+            size = path.stat().st_size if path.is_file() else -1
+            if size <= 0 or size > 10_000_000:
                 raise ValueError("unsafe_or_missing_artifact")
             if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
                 failures.append(f"{name}:digest_mismatch")
