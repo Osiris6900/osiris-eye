@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import secrets
 import sqlite3
@@ -45,11 +46,18 @@ def _b64d(value: str, *, max_length: int = 2_000_000) -> bytes:
     if not isinstance(value, str) or not value or len(value) > max_length:
         raise ValueError("invalid_encoded_field")
     try:
-        return base64.b64decode(
+        raw = base64.b64decode(
             value + "=" * (-len(value) % 4), altchars=b"-_", validate=True
         )
     except Exception as exc:
         raise ValueError("invalid_encoded_field") from exc
+    # Canonical unpadded base64url only, mirroring the Rust envelope screen:
+    # padded, standard-alphabet, or nonzero-pad-bit variants decode to the
+    # same bytes but are different wire text (and a different replay-guard
+    # key for message_id), so they fail closed instead of aliasing.
+    if _b64e(raw) != value:
+        raise ValueError("invalid_encoded_field")
+    return raw
 
 
 def _raw_private(key: Any) -> bytes:
@@ -95,8 +103,27 @@ def generate_transport_identity() -> dict[str, str]:
 
 
 def _derive_key(shared_secret: bytes, salt: bytes, sender_id: str, recipient_id: str) -> bytes:
+    # A low-order peer/ephemeral point yields an all-zero shared secret that
+    # anyone can reproduce; never derive a message key from it. The
+    # comparison is constant-time and does not short-circuit on position.
+    if hmac.compare_digest(shared_secret, bytes(len(shared_secret))):
+        raise ValueError("invalid_low_order_shared_secret")
     info = f"{ENVELOPE_VERSION}:{sender_id}:{recipient_id}".encode("ascii")
     return HKDF(algorithm=SHA256(), length=32, salt=salt, info=info).derive(shared_secret)
+
+
+def _exchange(private: X25519PrivateKey, public_raw: bytes) -> bytes:
+    """X25519 exchange with a stable fail-closed error for low-order keys.
+
+    The underlying library already refuses low-order points; that refusal
+    must not leak as a library error string or be mistaken for success if
+    the backend changes, so it is normalised here and the all-zero check
+    in ``_derive_key`` remains as a second barrier.
+    """
+    try:
+        return private.exchange(X25519PublicKey.from_public_bytes(public_raw))
+    except ValueError as exc:
+        raise ValueError("invalid_low_order_transport_key") from exc
 
 
 def encrypt_for_peer(
@@ -127,11 +154,9 @@ def encrypt_for_peer(
     recipient_raw = _b64d(recipient_transport_public_key, max_length=128)
     if len(recipient_raw) != 32:
         raise ValueError("invalid_recipient_transport_key")
-    recipient_public = X25519PublicKey.from_public_bytes(recipient_raw)
-
     ephemeral_private = X25519PrivateKey.generate()
     salt, nonce = secrets.token_bytes(32), secrets.token_bytes(12)
-    shared = ephemeral_private.exchange(recipient_public)
+    shared = _exchange(ephemeral_private, recipient_raw)
     key = _derive_key(shared, salt, sender_node_id, recipient_node_id)
     header = {
         "version": ENVELOPE_VERSION,
@@ -322,8 +347,8 @@ def decrypt_from_peer(
     if len(recipient_private_raw) != 32:
         raise ValueError("invalid_recipient_transport_key")
     try:
-        shared = X25519PrivateKey.from_private_bytes(recipient_private_raw).exchange(
-            X25519PublicKey.from_public_bytes(ephemeral_raw)
+        shared = _exchange(
+            X25519PrivateKey.from_private_bytes(recipient_private_raw), ephemeral_raw
         )
         key = _derive_key(shared, salt, expected_sender_node_id, recipient_node_id)
         plaintext = ChaCha20Poly1305(key).decrypt(
