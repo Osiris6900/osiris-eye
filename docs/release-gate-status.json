@@ -209,7 +209,7 @@
           "gate": "T01"
         }
       ],
-      "blocker": "RUSTSEC-2026-0459 is cleared: rusqlite 0.41.1 and libsqlite3-sys 0.39.1 are the only copies, and the lock ratchet floor is libsqlite3-sys >= 0.39.0. #302 merged at 8ef21a84846a0e525978d6589b458caf3afc75e4 (head d47d14d0c9b429fbc5c6a7d9c8df6fc75bec961c). CI 42677260186 and Dependency Security Audit 42677259943 passed on that head, including rust-audit. #306's lock bump is the same fix and is superseded; its only unique merged change is fetch-depth 0. T01 stays Partial because paste 1.0.15 (RUSTSEC-2024-0436) remains. The SBOM generator no longer marks Python resolution unresolved, and Dependency Security Audit already runs scripts/check_license_provenance.py. Accepted final-candidate audit, SBOM, and provenance artifacts, plus a reviewed paste disposition, are still required. facts.cargo_versions and facts.advisory_source_commit still match the worktree (source 452c9d4c8bb7a1d391bbe7406c9477476d1e11c8). #302's advisory file recorded source 2501a07441c7a3e124a7494f2384903c85f5b6ca; later refreshes replaced that file. #436 merged at 9f9e27a3cf286cb3bb95cf33b5a245ec2b413118 (head 666a3e5599363f6347e671664b8135aeab0d38e6). Dependency Security Audit 43416302544 passed. The retained scan covers all locked roots and still leaves paste 1.0.15. Final-candidate audit, SBOM, and provenance acceptance remain open. Status stays Partial."
+      "blocker": "RUSTSEC-2026-0459 is cleared: rusqlite 0.41.1 and libsqlite3-sys 0.39.1 are the only copies, and the lock ratchet floor is libsqlite3-sys >= 0.39.0. #302 merged at 8ef21a84846a0e525978d6589b458caf3afc75e4 (head d47d14d0c9b429fbc5c6a7d9c8df6fc75bec961c). CI 42677260186 and Dependency Security Audit 42677259943 passed on that head, including rust-audit. #306's lock bump is the same fix and is superseded; its only unique merged change is fetch-depth 0. T01 stays Partial because paste 1.0.15 (RUSTSEC-2024-0436) remains. The SBOM generator no longer marks Python resolution unresolved, and Dependency Security Audit already runs scripts/check_license_provenance.py. Accepted final-candidate audit, SBOM, and provenance artifacts, plus a reviewed paste disposition, are still required. facts.cargo_versions and facts.advisory_source_commit still match the worktree (source c6649a79c8d20a13332b11d112b1f243ca38bf95, OSV queried 2026-12-12; #541 patched serde_json to 1.0.157 and #504 patched snow/curve25519-dalek/ws, leaving paste 1.0.15 as the only maintenance-only finding). #302's advisory file recorded source 2501a07441c7a3e124a7494f2384903c85f5b6ca; later refreshes replaced that file. #436 merged at 9f9e27a3cf286cb3bb95cf33b5a245ec2b413118 (head 666a3e5599363f6347e671664b8135aeab0d38e6). Dependency Security Audit 43416302544 passed. The retained scan covers all locked roots and still leaves paste 1.0.15. Final-candidate audit, SBOM, and provenance acceptance remain open. Status stays Partial."
     },
     {
       "id": "T02",
@@ -371,15 +371,17 @@
         "https://github.com/Osiris6900/osiris-eye/pull/280",
         "https://github.com/Osiris6900/osiris-eye/actions/runs/42677901050",
         "https://github.com/Osiris6900/osiris-eye/actions/runs/42677901276",
-        "docs/P2P_OUTAGE_LOAD_ACCEPTANCE.md"
+        "docs/P2P_OUTAGE_LOAD_ACCEPTANCE.md",
+        "docs/workstreams/evidence/p2p-live-node-20261219-1610.md"
       ],
       "evidence_commits": [
         "5176eae8843a1e5144ac903f37843fe9bb46cdd9",
         "d9bb0a959faf5d9c7c97bd6502a143f9df9123d0",
-        "d42e422edaa928e907f519de055a766e8e7e14ce"
+        "d42e422edaa928e907f519de055a766e8e7e14ce",
+        "dd818e43b9051ace09234f6a697c6887d14d0837"
       ],
       "open_prs": [],
-      "blocker": "Operator-dispatched GitHub Actions run 42740964830 (main d9bb0a959faf5d9c7c97bd6502a143f9df9123d0) succeeded on three runner jobs. Retained artifact capacity-report-42740964830-1 (ZIP SHA-256 229553051305aabbc28c44af50bb58c4f6dfe9ec746ff3f2f85178333661d239) contains 10/50/100 peer sweeps: 200/200 delivered, zero lost in each, binary SHA-256 and self-reported distinct boot fingerprints. Scope is one private tailnet, recipient-bootstrap star, 35-49 seconds per sweep; workload paused during bootstrap outage. Raw host fingerprint independence is not independently attested, and sustained multi-host NAT, relay, open-mesh and production outage recovery are unproven. Partial evidence only; acceptance remains false. #280 merged at d42e422edaa928e907f519de055a766e8e7e14ce as local reconnect-tick backoff only. CI 42677901050 and Dependency Security Audit 42677901276 passed on that commit. #176 and #255 stay open because this is not multi-host evidence. Status stays Partial. The actual 900-second/10,000-message run 43570579823 delivered 10,000/10,000 but failed the predeclared per-host aggregate-RSS limit. The new opt-in traffic-on harness and explicit bounded Tokio worker configuration retain actual loss/resource results and do not accept T04.",
+      "blocker": "Operator-dispatched GitHub Actions run 42740964830 (main d9bb0a959faf5d9c7c97bd6502a143f9df9123d0) succeeded on three runner jobs. Retained artifact capacity-report-42740964830-1 (ZIP SHA-256 229553051305aabbc28c44af50bb58c4f6dfe9ec746ff3f2f85178333661d239) contains 10/50/100 peer sweeps: 200/200 delivered, zero lost in each, binary SHA-256 and self-reported distinct boot fingerprints. Scope is one private tailnet, recipient-bootstrap star, 35-49 seconds per sweep; workload paused during bootstrap outage. Raw host fingerprint independence is not independently attested, and sustained multi-host NAT, relay, open-mesh and production outage recovery are unproven. Partial evidence only; acceptance remains false. #280 merged at d42e422edaa928e907f519de055a766e8e7e14ce as local reconnect-tick backoff only. CI 42677901050 and Dependency Security Audit 42677901276 passed on that commit. #176 and #255 stay open because this is not multi-host evidence. Status stays Partial. The actual 900-second/10,000-message run 43570579823 delivered 10,000/10,000 but failed the predeclared per-host aggregate-RSS limit. The new opt-in traffic-on harness and explicit bounded Tokio worker configuration retain actual loss/resource results and do not accept T04. #553 (2026-12-19, dd818e43b9051ace09234f6a697c6887d14d0837) adds real single-node live-mesh evidence (4 connected peers, E2EE enabled, docs/workstreams/evidence/p2p-live-node-20261219-1610.md); it is supporting evidence only and does not supply the sustained multi-host NAT/relay/outage acceptance or a second operator host E2EE receipt exchange. Status stays Partial.",
       "contributions": [
         {
           "pr": 280,
@@ -516,14 +518,16 @@
         "https://github.com/Osiris6900/osiris-eye/pull/310",
         "https://github.com/Osiris6900/osiris-eye/actions/runs/42680025127",
         "https://github.com/Osiris6900/osiris-eye/actions/runs/42680025148",
-        "docs/security-reviewer-intake-checklist.md"
+        "docs/security-reviewer-intake-checklist.md",
+        "docs/workstreams/evidence/security-internal-20261219-1610.md"
       ],
       "evidence_commits": [
         "c91b2c1c7d633229914234502925010e93bdd341",
-        "a49b5ca6318088d6f7b885c5bf568999e0e3788f"
+        "a49b5ca6318088d6f7b885c5bf568999e0e3788f",
+        "dd818e43b9051ace09234f6a697c6887d14d0837"
       ],
       "open_prs": [],
-      "blocker": "Independent crypto/operational-security intake and validation are implemented. No independently signed reviewer report, verified reviewer identity, remediation/retest and approval decision has been supplied; source tests cannot commission or approve that review. #310 is merged scaffolding for fail-closed crypto tests and recipient-hash retention. It is not an independent review. Head CI 42680025127 and audit 42680025148 passed. Status stays Remaining. Approval intake now requires consistent independence/conflict attestations and a signed-report reference; unconditional approval refuses open critical/high findings. These declarations remain unverified and T06 is not accepted.",
+      "blocker": "Independent crypto/operational-security intake and validation are implemented. No independently signed reviewer report, verified reviewer identity, remediation/retest and approval decision has been supplied; source tests cannot commission or approve that review. #310 is merged scaffolding for fail-closed crypto tests and recipient-hash retention. It is not an independent review. Head CI 42680025127 and audit 42680025148 passed. Status stays Remaining. Approval intake now requires consistent independence/conflict attestations and a signed-report reference; unconditional approval refuses open critical/high findings. These declarations remain unverified and T06 is not accepted. #553 (2026-12-19) adds internal automated audit evidence (docs/workstreams/evidence/security-internal-20261219-1610.md: cargo/pip audits clean, one npm high finding recorded) as an auditor intake bundle only; it is not an independent review. Status stays Remaining.",
       "contributions": [
         {
           "pr": 310,
@@ -1384,16 +1388,18 @@
         "docs/evidence/deploy-recovery.schema.json",
         "https://github.com/Osiris6900/osiris-eye/pull/308",
         "https://github.com/Osiris6900/osiris-eye/actions/runs/42679237031",
-        "docs/PAPER_SERVICE_RECOVERY_ACCEPTANCE.md"
+        "docs/PAPER_SERVICE_RECOVERY_ACCEPTANCE.md",
+        "docs/workstreams/evidence/dr-local-20261219-1610.md"
       ],
       "evidence_commits": [
         "0a610db74cac5381ebbb4abe358286a80a6e6298",
         "efc40cd1040d33042586e190e834f33cdd1237cb",
         "187f0c16a2afdb3a37bbe3950d841816d8fe5115",
-        "3975e8561318a8bb9c360b01aff2d0c2b941861e"
+        "3975e8561318a8bb9c360b01aff2d0c2b941861e",
+        "dd818e43b9051ace09234f6a697c6887d14d0837"
       ],
       "open_prs": [],
-      "blocker": "Actual temporary SQLite backup/restore/continuation, cross-runner integrity intake, authority fencing and rollout/rollback checks are implemented. Approved independent-host service DR with measured RTO/RPO, accepted custody/storage and operator signoff remain pending. #307 is scaffolding only (dry-run 42685744834 on merge 187f0c16). It does not implement this row. Next evidence: a real staging recovery drill artifact conforming to docs/evidence/deploy-recovery.schema.json. An actual local authenticated FastAPI process drill now exercises online backup, acknowledged post-backup write, SIGKILL, different-path restore, credential rotation, exact journal/account recovery and stable-ID continuation. Local RTO and acknowledged-write loss are measured; this does not establish approved independent-host or production DR.",
+      "blocker": "Actual temporary SQLite backup/restore/continuation, cross-runner integrity intake, authority fencing and rollout/rollback checks are implemented. Approved independent-host service DR with measured RTO/RPO, accepted custody/storage and operator signoff remain pending. #307 is scaffolding only (dry-run 42685744834 on merge 187f0c16). It does not implement this row. Next evidence: a real staging recovery drill artifact conforming to docs/evidence/deploy-recovery.schema.json. An actual local authenticated FastAPI process drill now exercises online backup, acknowledged post-backup write, SIGKILL, different-path restore, credential rotation, exact journal/account recovery and stable-ID continuation. Local RTO and acknowledged-write loss are measured; this does not establish approved independent-host or production DR. #553 (2026-12-19) adds single-host local backup/restore hash-match evidence (docs/workstreams/evidence/dr-local-20261219-1610.md); two-physical-machine RTO/RPO evidence (#379/#322) is still required. Status stays Partial.",
       "contributions": [
         {
           "pr": 307,

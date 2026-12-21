@@ -482,6 +482,7 @@ def collect_market_observations(
     transport: Transport = _http_get,
     timeout_seconds: float = 8.0,
     now: datetime | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """Fetch live quotes from every keyless source; errors are collected,
     never fatal, and no value is ever fabricated.
@@ -504,7 +505,7 @@ def collect_market_observations(
     errors: list[dict[str, str]] = []
     latencies: list[dict[str, Any]] = []
     for provider, symbols in sorted(watchlist.items()):
-        started = time.monotonic()
+        started = clock()
         try:
             fetched = _SOURCE_FETCHERS[provider](
                 tuple(symbols), transport, timeout_seconds, current
@@ -512,12 +513,12 @@ def collect_market_observations(
         except (RuntimeError, ValueError) as exc:
             latencies.append({
                 "source": provider,
-                "fetch_roundtrip_ms": round((time.monotonic() - started) * 1000.0, 3),
+                "fetch_roundtrip_ms": round((clock() - started) * 1000.0, 3),
                 "ok": False,
             })
             errors.append({"source": provider, "error": str(exc)})
             continue
-        elapsed_ms = (time.monotonic() - started) * 1000.0
+        elapsed_ms = (clock() - started) * 1000.0
         latencies.append({
             "source": provider,
             "fetch_roundtrip_ms": round(elapsed_ms, 3),

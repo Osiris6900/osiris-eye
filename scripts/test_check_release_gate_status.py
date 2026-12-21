@@ -11,6 +11,7 @@ from check_release_gate_status import (
     collect_facts,
     validate,
     validate_document,
+    validate_evidence_paths,
 )
 
 
@@ -64,6 +65,29 @@ class ReleaseGateInventoryTests(unittest.TestCase):
         facts = copy.deepcopy(self.facts)
         facts["mutable_action_uses"] = 59
         self.assertTrue(any("mutable_action_uses" in error for error in validate(self.manifest, facts)))
+
+    def test_checked_in_evidence_paths_exist(self):
+        self.assertEqual(validate_evidence_paths(self.manifest, ROOT), [])
+
+    def test_missing_evidence_path_is_rejected(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest["items"][0]["evidence"].append("docs/evidence/does-not-exist.md")
+        errors = validate_evidence_paths(manifest, ROOT)
+        self.assertTrue(any("T01" in error and "does-not-exist" in error for error in errors))
+
+    def test_evidence_path_escaping_repository_is_rejected(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest["items"][0]["evidence"].append("../outside/evidence.md")
+        errors = validate_evidence_paths(manifest, ROOT)
+        self.assertTrue(any("stay in the repository" in error for error in errors))
+
+    def test_artifact_names_and_urls_are_not_treated_as_paths(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest["items"][0]["evidence"] = [
+            "capacity-report-1-1 (downloaded ZIP SHA-256: " + "0" * 64 + ")",
+            "https://github.com/Osiris6900/osiris-eye/actions/runs/1",
+        ]
+        self.assertEqual(validate_evidence_paths(manifest, ROOT), [])
 
     def test_document_must_repeat_status(self):
         self.assertTrue(any("T02" in error for error in validate_document(self.manifest, "T02 missing")))
