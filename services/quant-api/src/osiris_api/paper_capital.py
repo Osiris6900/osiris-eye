@@ -7,7 +7,7 @@ no strategy tag, so a per-strategy budget is not invented.
 """
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from typing import Any
 
@@ -36,37 +36,85 @@ def paper_capital_usage(as_of: object) -> dict[str, Any]:
             except ValueError:
                 report["reason"] = "audit_chain_corrupt"
                 return report
-            if ledger._reconcile_breaks(conn):
+            try:
+                breaks = ledger._reconcile_breaks(conn)
+            except (ValueError, InvalidOperation, OverflowError,
+                    ArithmeticError, KeyError, TypeError):
+                # e.g. a non-numeric stored cash/limit raises
+                # InvalidOperation inside reconciliation; that is a
+                # corrupt book, not a 500.
+                report["reason"] = "corrupt_capital_inputs"
+                return report
+            if breaks:
                 report["reason"] = "reconciliation_break"
                 return report
             exact = ledger._closing_settlement_enabled(conn)
-            positions = {
-                row["symbol"]: (Decimal(row["quantity"]), Decimal(row["average_cost"]))
+            try:
+                positions = {}
                 for row in conn.execute(
                     "SELECT symbol, quantity, average_cost FROM paper_exec_positions"
-                )
-                if Decimal(row["quantity"]) != 0
-            }
-            marks = {
-                row["symbol"]: row
+                ):
+                    quantity = _dec(row["quantity"])
+                    average = _dec(row["average_cost"])
+                    # A negative holding or cost basis is not a book this
+                    # report can price: shorts are not permitted (sells are
+                    # limited to holdings), so it is corrupt input, and
+                    # abs()-pricing it would publish invented totals.
+                    if not row["symbol"].strip() or quantity < 0 or average < 0:
+                        raise ValueError("corrupt_position")
+                    if quantity != 0:
+                        positions[row["symbol"]] = (quantity, average)
+                marks = {
+                    row["symbol"]: row
+                    for row in conn.execute(
+                        "SELECT symbol, price, observed_at FROM paper_exec_marks"
+                    )
+                }
+                open_buys: dict[str, Fraction] = {}
+                open_sell_leaves: dict[str, Decimal] = {}
                 for row in conn.execute(
-                    "SELECT symbol, price, observed_at FROM paper_exec_marks"
-                )
-            }
-            open_buys: dict[str, Fraction] = {}
-            for row in conn.execute(
-                """SELECT symbol, leaves_quantity, price FROM paper_exec_orders
-                   WHERE state IN ('accepted', 'partially_filled') AND side='BUY'"""
-            ):
-                notion = Fraction(Decimal(row["leaves_quantity"])) * Fraction(Decimal(row["price"]))
-                open_buys[row["symbol"]] = open_buys.get(row["symbol"], Fraction(0)) + notion
-            cash = Decimal(account["cash"])
-            initial = Decimal(account["initial_cash"])
-            realized = Decimal(account["realized_pnl"])
-            recorded_unrealized = Decimal(account["unrealized_pnl"])
-            exposure_limit = Decimal(account["max_gross_exposure"])
-            position_limit = Decimal(account["max_position_notional"])
-            loss_limit = Decimal(account["max_daily_loss"])
+                    """SELECT symbol, side, leaves_quantity, price
+                       FROM paper_exec_orders
+                       WHERE state IN ('accepted', 'partially_filled')"""
+                ):
+                    leaves = _dec(row["leaves_quantity"])
+                    price = _dec(row["price"])
+                    # A non-positive resting-buy price/leaves would subtract
+                    # from gross exposure and hide a limit breach.
+                    if not row["symbol"].strip() or leaves <= 0 or price <= 0:
+                        raise ValueError("corrupt_open_order")
+                    if row["side"] == "BUY":
+                        notion = Fraction(leaves) * Fraction(price)
+                        open_buys[row["symbol"]] = \
+                            open_buys.get(row["symbol"], Fraction(0)) + notion
+                    elif row["side"] == "SELL":
+                        open_sell_leaves[row["symbol"]] = \
+                            open_sell_leaves.get(row["symbol"], Decimal(0)) + leaves
+                    else:
+                        raise ValueError("corrupt_open_order")
+                cash = _dec(account["cash"])
+                initial = _dec(account["initial_cash"])
+                realized = _dec(account["realized_pnl"])
+                recorded_unrealized = _dec(account["unrealized_pnl"])
+                exposure_limit = _dec(account["max_gross_exposure"])
+                position_limit = _dec(account["max_position_notional"])
+                loss_limit = _dec(account["max_daily_loss"])
+            except (ValueError, InvalidOperation, OverflowError, ArithmeticError):
+                # Non-numeric / NaN / Infinity stored values used to raise
+                # out of the report (500) instead of failing closed.
+                report["reason"] = "corrupt_capital_inputs"
+                return report
+            if exposure_limit <= 0 or position_limit <= 0 or loss_limit < 0:
+                report["reason"] = "invalid_stored_limits"
+                return report
+            for symbol, leaves in open_sell_leaves.items():
+                held = positions.get(symbol, (Decimal(0), Decimal(0)))[0]
+                if leaves > held:
+                    # Committed sells beyond holdings would create a short
+                    # this report does not count in gross exposure.
+                    report.update(state="incomplete",
+                                  reason="resting_sell_exceeds_holdings")
+                    return report
         finally:
             conn.close()
     if initial <= 0:
@@ -85,7 +133,14 @@ def paper_capital_usage(as_of: object) -> dict[str, Any]:
             if mark is None or not ledger._fresh(account, mark["observed_at"], as_of):
                 report.update(state="incomplete", reason="mark_required")
                 return report
-            price = Decimal(mark["price"])
+            try:
+                price = _dec(mark["price"])
+            except (ValueError, InvalidOperation, OverflowError):
+                report.update(state="incomplete", reason="invalid_mark")
+                return report
+            if price <= 0:
+                report.update(state="incomplete", reason="invalid_mark")
+                return report
             if exact:
                 unrealized += Fraction(quantity) * (Fraction(price) - Fraction(average))
             else:
@@ -107,7 +162,7 @@ def paper_capital_usage(as_of: object) -> dict[str, Any]:
             "position_notional": _money(used),
             "position_limit_breached": used > Fraction(position_limit),
         })
-    if not _matches(unrealized, account["unrealized_pnl"]):
+    if not _matches(unrealized, recorded_unrealized):
         report["reason"] = "reconciliation_break"
         return report
     equity = Fraction(cash) + market_value
@@ -179,5 +234,12 @@ def _money(value: Fraction) -> str:
     return ledger._canonical(ledger._finite_decimal(value))
 
 
-def _matches(value: Fraction, recorded: str) -> bool:
-    return ledger._finite_decimal(value) == Decimal(recorded)
+def _matches(value: Fraction, recorded: Decimal) -> bool:
+    return ledger._finite_decimal(value) == recorded
+
+
+def _dec(value: object) -> Decimal:
+    number = Decimal(value)  # type: ignore[arg-type]
+    if not number.is_finite():
+        raise ValueError("non_finite_capital_input")
+    return number
