@@ -236,7 +236,7 @@ def test_catalog_get_is_read_only_and_versions_match_across_databases(tmp_path, 
     assert calendar["bse_seeded"] is False
     assert calendar["early_closes_seeded"] is True
     assert {row["venue"]: row["early_close_count"] for row in calendar["venues"]} == {
-        "NSE": 0, "XNYS": 8,
+        "NSE": 0, "XNYS": 9,
     }
     symbols = {item["instrument"]["symbol"] for item in body["instruments"]}
     assert {"AAPL", "RELIANCE", "BTC", "BTC-USD", "ETH", "ETH-USD", "TEST", "HALT", "SOON"} <= symbols

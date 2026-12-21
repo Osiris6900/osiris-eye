@@ -21,6 +21,16 @@ def _load() -> dict[str, Any]:
     payload = json.loads(raw)
     if payload.get("schema") != "osiris.exchange-holiday-calendar.v1":
         raise ValueError("invalid_exchange_holiday_calendar")
+    # Full schema/provenance/monotonic/gap validation (see calendar_refresh).
+    # The seeded file's own sources are legacy provenance; any refresh must
+    # have passed merge_refresh before landing here. Invalid data fails
+    # closed at load instead of being read as an always-open calendar.
+    from .calendar_refresh import validate_calendar_payload
+
+    try:
+        validate_calendar_payload(payload, existing=payload)
+    except ValueError as exc:
+        raise ValueError("invalid_exchange_holiday_calendar") from exc
     sources = payload.get("sources")
     venues = payload.get("venues")
     if not isinstance(sources, dict) or not isinstance(venues, dict) or not venues:
@@ -117,7 +127,15 @@ def summary() -> dict[str, Any]:
         "sha256": loaded["sha256"],
         "venues": venues,
         "sources": [
-            {"id": key, "title": value.get("title"), "published": value.get("published"), "url": value["url"]}
+            {
+                "id": key,
+                "title": value.get("title"),
+                "published": value.get("published"),
+                "url": value["url"],
+                "kind": value.get("kind", "legacy_exchange_notice"),
+                "retrieved": value.get("retrieved"),
+                "licence_note": value.get("licence_note"),
+            }
             for key, value in sorted(loaded["sources"].items())
         ],
         "early_closes_seeded": any(body["early_closes"] for body in loaded["venues"].values()),
