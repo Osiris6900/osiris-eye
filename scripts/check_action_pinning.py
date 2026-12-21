@@ -1,29 +1,181 @@
 """Fail-closed ratchet for third-party GitHub Actions references.
 
-Scans every workflow YAML, including composite local actions' workflow files.
+Parses workflow YAML properly (duplicate keys rejected, escaped keys
+decoded) and scans every ``uses:`` (job-level reusable workflows and step
+actions), every ``container:``/``services:`` image, and local composite
+actions under ``.github/actions/``. Explicit top-level ``permissions:``
+are required, ``write-all`` is rejected at any level, and no permission
+may be ``write`` except the one documented legacy exception below -- a
+job must not silently escalate beyond the read-only top level.
 This does not establish that pinned commits have been independently audited.
 """
 import argparse
 import re
 from pathlib import Path
 
-USE = re.compile(r"(?:^|[\s{\[,])['\"]?uses['\"]?\s*:\s*['\"]?([^\s#'\",}\]]+)", re.MULTILINE)
-SHA = re.compile(r"^[0-9a-fA-F]{40}$")
+import yaml
 
-def inspect(text, filename):
+SHA = re.compile(r"^[0-9a-fA-F]{40}$")
+DIGEST = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
+
+# Legacy exception: the temporary ghost-sniffer lock-refresh workflow
+# pushes a refreshed Cargo.lock to its feature branch. It is the only
+# write permission in the tree; removing that workflow (or its push step)
+# must remove this entry in the same change.
+WRITE_EXCEPTIONS = {
+    ("ghost-sniffer-lock-refresh.yml", "contents"),
+}
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """Reject duplicate mapping keys rather than silently losing a gate."""
+
+
+def _unique_mapping(loader, node, deep=False):
+    mapping = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise yaml.constructor.ConstructorError(
+                "workflow mapping", node.start_mark,
+                f"duplicate key: {key}", key_node.start_mark,
+            )
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _unique_mapping
+)
+
+
+def _reference_error(action) -> str | None:
+    if not isinstance(action, str) or not action.strip():
+        return "uses reference must be non-empty text"
+    action = action.strip()
+    if action.startswith("./"):
+        if "@" in action:
+            return f"local action must not carry a ref: {action}"
+        if ".." in Path(action).parts:
+            return f"local action escapes the repository: {action}"
+        return None
+    if action.startswith("../") or action.startswith("/"):
+        return f"action reference escapes the repository: {action}"
+    if action.startswith("docker://"):
+        ref = action[len("docker://"):]
+        if "@" not in ref or not DIGEST.fullmatch(ref.rsplit("@", 1)[-1]):
+            return f"unpinned docker action {action}"
+        return None
+    if action.count("@") != 1 or not SHA.fullmatch(action.rsplit("@", 1)[-1]):
+        return f"mutable action reference {action}"
+    return None
+
+
+def _image_error(image) -> str | None:
+    if not isinstance(image, str) or not image.strip():
+        return "container image must be non-empty text"
+    image = image.strip()
+    if image.startswith("./") or image == "Dockerfile" or image.endswith("/Dockerfile"):
+        if ".." in Path(image).parts:
+            return f"container image escapes the repository: {image}"
+        return None
+    if "@" not in image or not DIGEST.fullmatch(image.rsplit("@", 1)[-1]):
+        return f"unpinned container image {image}"
+    return None
+
+
+def _permissions_errors(value, filename, *, top_level: bool) -> list[str]:
     errors = []
-    for action in USE.findall(text):
-        if action.startswith("./"):
-            continue
-        if action.startswith("docker://"):
-            if "@sha256:" not in action or not re.fullmatch(r"[0-9a-fA-F]{64}", action.split("@sha256:", 1)[-1]):
-                errors.append(f"{filename}: unpinned docker action {action}")
-            continue
-        if "@" not in action or not SHA.fullmatch(action.rsplit("@", 1)[-1]):
-            errors.append(f"{filename}: mutable action reference {action}")
-    if not re.search(r"(?m)^permissions:\s*$", text):
-        errors.append(f"{filename}: missing explicit top-level permissions")
+    if isinstance(value, str):
+        # ``permissions: write-all`` / ``read-all`` grant every scope; the
+        # explicit-mapping form is required so grants stay reviewable.
+        errors.append(f"{filename}: permissions must be an explicit mapping, not {value!r}")
+        return errors
+    if not isinstance(value, dict):
+        errors.append(f"{filename}: permissions must be a mapping")
+        return errors
+    for scope, level in value.items():
+        if level not in ("read", "write", "none"):
+            errors.append(f"{filename}: invalid permission level {scope}: {level!r}")
+        elif level == "write" and (Path(filename).name, scope) not in WRITE_EXCEPTIONS:
+            errors.append(
+                f"{filename}: write permission {scope!r} is not allowlisted; "
+                "workflows run untrusted code and must stay read-only"
+            )
     return errors
+
+
+def inspect(text, filename, *, require_permissions=True):
+    errors = []
+    try:
+        data = yaml.load(text, Loader=_UniqueKeyLoader)
+    except yaml.YAMLError as error:
+        return [f"{filename}: invalid workflow YAML: {error}"]
+    if not isinstance(data, dict):
+        return [f"{filename}: workflow must be a YAML mapping"]
+    if require_permissions:
+        if "permissions" not in data:
+            errors.append(f"{filename}: missing explicit top-level permissions")
+        else:
+            errors.extend(_permissions_errors(data["permissions"], filename, top_level=True))
+
+    def check_uses(value):
+        if error := _reference_error(value):
+            errors.append(f"{filename}: {error}")
+
+    def check_image(value):
+        if error := _image_error(value):
+            errors.append(f"{filename}: {error}")
+
+    def walk_steps(steps):
+        if not isinstance(steps, list):
+            errors.append(f"{filename}: steps must be a list")
+            return
+        for step in steps:
+            if isinstance(step, dict) and "uses" in step:
+                check_uses(step["uses"])
+
+    def walk_job(job):
+        if not isinstance(job, dict):
+            errors.append(f"{filename}: job must be a mapping")
+            return
+        if "uses" in job:
+            check_uses(job["uses"])
+        if "permissions" in job:
+            errors.extend(_permissions_errors(job["permissions"], filename, top_level=False))
+        container = job.get("container")
+        if isinstance(container, str):
+            check_image(container)
+        elif isinstance(container, dict) and "image" in container:
+            check_image(container["image"])
+        services = job.get("services")
+        if isinstance(services, dict):
+            for service in services.values():
+                if isinstance(service, dict) and "image" in service:
+                    check_image(service["image"])
+                elif isinstance(service, str):
+                    check_image(service)
+        if "steps" in job:
+            walk_steps(job["steps"])
+
+    jobs = data.get("jobs")
+    if isinstance(jobs, dict):
+        for job in jobs.values():
+            walk_job(job)
+    elif jobs is not None:
+        errors.append(f"{filename}: jobs must be a mapping")
+    # Composite action definition (runs:) and bare fragments in tests.
+    runs = data.get("runs")
+    if isinstance(runs, dict):
+        if "image" in runs:
+            check_image(runs["image"])
+        if "steps" in runs:
+            walk_steps(runs["steps"])
+    if "steps" in data:
+        walk_steps(data["steps"])
+
+    return errors
+
 
 def check(root):
     root = Path(root)
@@ -33,7 +185,18 @@ def check(root):
     errors = []
     for path in files:
         errors.extend(inspect(path.read_text(encoding="utf-8"), str(path)))
+    # Local composite actions referenced as ./.github/actions/<name> live
+    # beside the workflows directory; scan them with the same rules (they
+    # have no permissions block of their own).
+    actions = root.parent / "actions"
+    if actions.is_dir():
+        for path in sorted(actions.rglob("action.yml")) + sorted(actions.rglob("action.yaml")):
+            errors.extend(inspect(
+                path.read_text(encoding="utf-8"), str(path),
+                require_permissions=False,
+            ))
     return errors
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

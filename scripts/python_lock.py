@@ -124,5 +124,10 @@ def parse_lock_header(path: Path) -> dict[str, str]:
             break
         match = _HEADER_RE.match(stripped)
         if match:
-            header[match.group("key")] = match.group("value")
+            key = match.group("key")
+            if key in header:
+                # Duplicate metadata keys are ambiguous: which digest or
+                # schema a reader sees must not depend on parse order.
+                raise ValueError(f"{path}: duplicate lock header key {key!r}")
+            header[key] = match.group("value")
     return header

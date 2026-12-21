@@ -13,7 +13,7 @@
       "status": "scanned"
     },
     "crates.io": {
-      "packages": 446,
+      "packages": 498,
       "status": "scanned"
     },
     "npm": {
@@ -31,14 +31,14 @@
   "query": {
     "batch_size": 100,
     "batches": 7,
-    "queried_at": "2026-12-21T14:52:57Z",
+    "queried_at": "2026-12-21T17:23:45Z",
     "querybatch_url": "https://api.osv.dev/v1/querybatch",
     "service": "OSV",
     "vulnerability_url_template": "https://api.osv.dev/v1/vulns/{id}"
   },
   "schema": "osiris.dependency-advisory-report.v1",
   "source": {
-    "commit": "0f12958c62f0b7fbbc08becad5d383cb21804222",
+    "commit": "33f07a287a93b0847c9b95e8627676d784fc6319",
     "inputs": {
       "apps/web/package-lock.json": {
         "sha256": "b405ec290de7415fe28d84ca4e3e1f9403c129bd1dd60f6ec14b9ff36009dc07"
@@ -51,6 +51,9 @@
       },
       "services/p2p-node/Cargo.lock": {
         "sha256": "74e9c1ca1b8109da39b63394475de46ed0df591cbc494fbfbfd4f5355e693df6"
+      },
+      "services/p2p-node/fuzz/Cargo.lock": {
+        "sha256": "3e82b63ebd666c84c4809624303fa6a090abbb09241cd829cb51ab8aaf59184e"
       },
       "services/quant-api/pyproject.toml": {
         "sha256": "512fc54ed77e6e2ffcda0c5d40a3b342272cdae2792f90e51b5d159c63b98711"
@@ -65,7 +68,7 @@
     "advisory_groups": 0,
     "affected_packages": 0,
     "maintenance_only_groups": 0,
-    "queried_packages": 609,
+    "queried_packages": 661,
     "raw_advisory_matches": 0,
     "vulnerability_groups": 0
   }

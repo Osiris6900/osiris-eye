@@ -779,7 +779,13 @@ def r_exp_get(p: dict[str, Any] = Body(...)):
         _bad("experiment_id legacy prefix is ambiguous")
     if record is None:
         raise HTTPException(status_code=404, detail="experiment_not_found")
-    return {"experiment_id": p["experiment_id"], **record, **_FLAGS}
+    # Report the canonical full-hash ID, never echo a supplied legacy
+    # 16-char prefix as if it were the experiment's identity.
+    canonical_id = registry.experiment_id_for(record["config"]) \
+        if isinstance(record.get("config"), dict) else p["experiment_id"]
+    return {"experiment_id": canonical_id,
+            "legacy_experiment_id": canonical_id[:16],
+            **record, **_FLAGS}
 
 
 @router.post("/gated/risk/stress", dependencies=_GATED)

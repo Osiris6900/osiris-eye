@@ -1,15 +1,31 @@
 #!/usr/bin/env python3
 """Fail if a merged test file or Cargo manifest is not exercised by CI.
 
-Coverage is derived only from workflow ``run:`` commands (path triggers do
-not count, and ``py_compile`` syntax checks do not count as execution):
+Coverage is derived only from ``run:`` commands in jobs/steps that can
+actually gate a merge, and only where the command plausibly *executes* the
+test (path triggers do not count, and ``py_compile`` syntax checks do not
+count as execution):
 
-* an explicit ``test_*.py`` filename in a run command;
+* the workflow must trigger on ``push`` or ``pull_request`` -- a
+  ``workflow_dispatch``/``workflow_run``/schedule-only workflow never gates
+  a merge, so tests exercised only there are not covered;
+* a job or step disabled with a literal-false ``if:`` or masked with
+  ``continue-on-error: true`` does not count;
+* a mere mention does not count: the logical shell line must contain an
+  execution command (python/pytest/unittest/cargo/bash/sh/npm), must not
+  be a comment or an ``echo``/``printf``/``cat`` line, must not mask its
+  exit status (``|| true``, ``; true``, ``set +e``, ``if false`` blocks,
+  ``false && ...``), and a path-qualified mention covers only that path
+  (a bare basename covers only when it is unique in the tree);
 * a ``unittest discover -s <dir> -p '<pattern>'`` selection;
 * a ``pytest`` directory target (``services/quant-api/tests``);
-* the module-name tuples in ``new-platform-modules-tests.yml``, which build
-  ``scripts/test_<name>.py`` dynamically;
-* a ``cargo ... --manifest-path <path>`` invocation for Rust manifests.
+* ``npm test`` for the web test files under ``apps/web``;
+* the ``required``/``pending`` module-name tuples in
+  ``new-platform-modules-tests.yml``, which build ``scripts/test_<name>.py``
+  dynamically;
+* a ``cargo test|build|check|clippy|run|bench ... --manifest-path <path>``
+  invocation for Rust manifests (``cargo metadata``/``generate-lockfile``
+  do not build or test anything).
 
 Anything else must be named in an allowlist below with the reason it cannot
 run in CI. Allowlist entries are a ratchet: an entry for a file that no
@@ -35,6 +51,14 @@ TEST_ALLOWLIST = {
         "requires a second SSH-reachable host with the release binary; "
         "syntax-checked in ci.yml and superseded for automated runs by "
         "test_p2p_cross_host_e2ee_ssh.py in p2p-real-cross-host-e2ee.yml"
+    ),
+    "scripts/test_p2p_cross_host_e2ee_ssh.py": (
+        "requires two SSH-reachable hosts; exercised only by the manually "
+        "dispatched p2p-real-cross-host-e2ee.yml, which cannot gate a merge"
+    ),
+    "scripts/test_p2p_three_host_e2ee_ssh.py": (
+        "requires three SSH-reachable hosts; exercised only by the manually "
+        "dispatched p2p-three-host-e2ee.yml, which cannot gate a merge"
     ),
 }
 
@@ -67,6 +91,7 @@ PENDING_WORKFLOW_WIRING = {
     "scripts/test_check_p2p_self_heal_health.py": _PENDING_REASON,
     "scripts/test_check_paper_ledger.py": _PENDING_REASON,
     "scripts/test_check_python_lock.py": _PENDING_REASON,
+    "scripts/test_check_second_host_matrix_evidence.py": _PENDING_REASON,
     "scripts/test_check_staging_config.py": _PENDING_REASON,
     "scripts/test_independent_paper_risk.py": _PENDING_REASON,
     "scripts/test_model_risk_review_pack.py": _PENDING_REASON,
@@ -82,6 +107,7 @@ PENDING_WORKFLOW_WIRING = {
     "scripts/test_run_p2p_wire_fuzz_smoke.py": _PENDING_REASON,
     "scripts/test_scan_committed_secrets.py": _PENDING_REASON,
     "scripts/test_soak_measurement_class_regression.py": _PENDING_REASON,
+    "scripts/test_token_rotation.py": _PENDING_REASON,
     "scripts/test_summarize_p2p_soak_evidence.py": _PENDING_REASON,
     "scripts/test_validate_event_provenance.py": _PENDING_REASON,
     "scripts/test_validate_market_ticks.py": _PENDING_REASON,
@@ -112,70 +138,217 @@ MANIFEST_ALLOWLIST = {
     ),
 }
 
+# Every test file in the tree, not only the directories that happen to hold
+# tests today: a test merged anywhere else must not escape the ratchet.
 TEST_GLOBS = (
-    "scripts/test_*.py",
-    "tests/test_*.py",
-    "services/quant-api/tests/test_*.py",
-    "deploy/**/test_*.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "apps/web/src/**/*.test.ts",
+    "apps/web/src/**/*.test.tsx",
 )
+_EXCLUDED_PARTS = {"target", "node_modules", ".git"}
 
-TEST_NAME = re.compile(r"test_[A-Za-z0-9_]+\.py")
+TEST_PATH = re.compile(r"(?<![A-Za-z0-9_./-])((?:[A-Za-z0-9_.-]+/)*test_[A-Za-z0-9_]+\.py)")
 DISCOVER = re.compile(
     r"unittest\s+discover\s+-s\s+(\S+)\s+-p\s+['\"]([^'\"]+)['\"]"
 )
-MANIFEST_PATH = re.compile(r"--manifest-path\s+(\S+)")
+MANIFEST_PATH = re.compile(
+    r"\bcargo\s+(?:test|build|check|clippy|run|bench)\b[^\n]*--manifest-path[= ]\s*(\S+)"
+)
 QUOTED_NAME = re.compile(r"['\"]([a-z][a-z0-9_]*)['\"]")
+TUPLE_NAMES = re.compile(r"\b(?:required|pending)\s*=\s*\((.*?)\)", re.DOTALL)
+EXECUTION = re.compile(
+    r"(?:^|[\s;&|(])(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
+    r"(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?"
+    r"(?:\S*/)?(?:python3?|pytest|unittest|cargo|bash|sh|npm)\b"
+)
+MASKED = re.compile(r"\|\|\s*(?:true|:|echo\b|exit\s+0\b)|;\s*true\s*$")
+NON_EXECUTING = re.compile(r"^\s*(?:echo|printf|cat|grep|ls|test\s+-[fe]|\[)\b")
+DEAD_PREFIX = re.compile(r"^\s*(?:false\s*&&|true\s*\|\|)")
+GATING_TRIGGERS = {"push", "pull_request"}
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """Reject duplicate mapping keys instead of silently dropping a gate."""
+
+
+def _unique_mapping(loader, node, deep=False):
+    mapping = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise yaml.constructor.ConstructorError(
+                "workflow mapping", node.start_mark,
+                f"duplicate key: {key}", key_node.start_mark,
+            )
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _unique_mapping
+)
+
+
+def _is_literal_false(value) -> bool:
+    if value is False:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in ("false", "${{ false }}", "${{false}}")
+    return False
+
+
+def _is_truthy(value) -> bool:
+    if value is True:
+        return True
+    return isinstance(value, str) and value.strip().lower() in (
+        "true", "${{ true }}", "${{true}}",
+    )
+
+
+def _triggers(data: dict) -> set[str]:
+    # YAML 1.1 parses the bare key ``on`` as boolean True.
+    on = data.get("on", data.get(True))
+    if isinstance(on, str):
+        return {on}
+    if isinstance(on, list):
+        return {item for item in on if isinstance(item, str)}
+    if isinstance(on, dict):
+        return {key for key in on if isinstance(key, str)}
+    return set()
 
 
 def run_commands(root: Path) -> dict[str, list[str]]:
-    """Map workflow filename -> its run: command strings."""
+    """Map workflow filename -> gating run: command strings.
+
+    Only workflows triggered by push/pull_request, only real job steps, and
+    only jobs/steps that are not disabled or failure-masked contribute.
+    Raises ValueError on unparseable or structurally invalid workflows so a
+    broken workflow can never be read as covering (or not needing) tests.
+    """
     workflows = root / ".github" / "workflows"
     commands: dict[str, list[str]] = {}
     for path in sorted(workflows.glob("*.yml")) + sorted(workflows.glob("*.yaml")):
-        data = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        try:
+            data = yaml.load(path.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader)
+        except yaml.YAMLError as error:
+            raise ValueError(f"{path.name}: invalid workflow YAML: {error}") from error
+        if not isinstance(data, dict) or not isinstance(data.get("jobs"), dict):
+            raise ValueError(f"{path.name}: workflow must define a jobs mapping")
+        if not (_triggers(data) & GATING_TRIGGERS):
+            continue  # manual/scheduled runs never gate a merge
         found: list[str] = []
-
-        def walk(node):
-            if isinstance(node, dict):
-                for key, value in node.items():
-                    if key == "run" and isinstance(value, str):
-                        found.append(value)
-                    else:
-                        walk(value)
-            elif isinstance(node, list):
-                for item in node:
-                    walk(item)
-
-        walk(data)
+        for job_name, job in data["jobs"].items():
+            if not isinstance(job, dict):
+                raise ValueError(f"{path.name}: invalid job {job_name}")
+            if _is_literal_false(job.get("if")) or _is_truthy(job.get("continue-on-error")):
+                continue
+            steps = job.get("steps", [])
+            if not isinstance(steps, list):
+                raise ValueError(f"{path.name}: job {job_name} steps must be a list")
+            for step in steps:
+                if not isinstance(step, dict) or "run" not in step:
+                    continue
+                if _is_literal_false(step.get("if")) or _is_truthy(step.get("continue-on-error")):
+                    continue
+                if not isinstance(step["run"], str):
+                    raise ValueError(f"{path.name}: job {job_name} run must be text")
+                found.append(step["run"])
         commands[path.name] = found
     return commands
 
 
-def covered_tests(root: Path, commands: dict[str, list[str]]) -> set[str]:
-    covered: set[str] = set()
-    all_tests = {
+def _logical_lines(run: str) -> list[str]:
+    """Executable logical shell lines of a run block.
+
+    Joins backslash continuations, drops comments, and drops lines whose
+    failure cannot fail the step (masked exit status, ``set +e`` regions,
+    ``if false`` blocks) or that cannot execute anything (echo/cat/...).
+    """
+    joined: list[str] = []
+    pending = ""
+    for raw in run.splitlines():
+        line = raw.rstrip()
+        if line.endswith("\\") and not line.endswith("\\\\"):
+            pending += line[:-1] + " "
+            continue
+        joined.append(pending + line)
+        pending = ""
+    if pending:
+        joined.append(pending)
+
+    lines: list[str] = []
+    errexit_off = False
+    dead_depth = 0
+    for line in joined:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        # A trailing comment mentioning a test is not an execution of it.
+        line = re.sub(r"\s+#.*$", "", line)
+        stripped = line.strip()
+        if re.match(r"set\s+\+e\b", stripped):
+            errexit_off = True
+            continue
+        if re.match(r"set\s+-[a-z]*e", stripped):
+            errexit_off = False
+            continue
+        if dead_depth:
+            if re.match(r"if\b", stripped):
+                dead_depth += 1
+            elif re.match(r"fi\b", stripped):
+                dead_depth -= 1
+            continue
+        if re.match(r"if\s+(?:false|!\s*true)\b", stripped):
+            if not re.search(r"\bfi\b", stripped):
+                dead_depth = 1
+            continue
+        if errexit_off or MASKED.search(line) or DEAD_PREFIX.match(line):
+            continue
+        if NON_EXECUTING.match(line) or "py_compile" in line:
+            continue  # mention / syntax check only, not execution
+        lines.append(line)
+    return lines
+
+
+def _all_tests(root: Path) -> set[str]:
+    return {
         path.relative_to(root).as_posix()
         for pattern in TEST_GLOBS
         for path in root.glob(pattern)
+        if not (_EXCLUDED_PARTS & set(path.relative_to(root).parts))
+        and path.is_file()
     }
+
+
+def covered_tests(root: Path, commands: dict[str, list[str]]) -> set[str]:
+    covered: set[str] = set()
+    all_tests = _all_tests(root)
     by_name: dict[str, list[str]] = {}
     for rel in all_tests:
         by_name.setdefault(Path(rel).name, []).append(rel)
 
     for workflow, runs in commands.items():
         for run in runs:
-            for line in run.splitlines():
-                if "py_compile" in line:
-                    continue  # syntax check only, not execution
-                for name in TEST_NAME.findall(line):
-                    covered.update(by_name.get(name, []))
+            for line in _logical_lines(run):
+                if not EXECUTION.search(line):
+                    continue
+                for mention in TEST_PATH.findall(line):
+                    mention = mention.strip("'\"")
+                    if "/" in mention:
+                        # Path-qualified: covers exactly that file, never a
+                        # same-named test in another directory.
+                        if mention in all_tests:
+                            covered.add(mention)
+                    elif len(by_name.get(mention, [])) == 1:
+                        covered.add(by_name[mention][0])
                 for directory, pattern in DISCOVER.findall(line):
                     for rel in all_tests:
                         if Path(rel).parent.as_posix() == directory and fnmatch.fnmatchcase(
                             Path(rel).name, pattern
                         ):
                             covered.add(rel)
-                if "pytest" in line:
+                if re.search(r"\bpytest\b", line):
                     # Only an exact directory target counts; a pytest run of
                     # one file under scripts/ must not cover all of scripts/.
                     targets = {
@@ -185,13 +358,19 @@ def covered_tests(root: Path, commands: dict[str, list[str]]) -> set[str]:
                     for rel in all_tests:
                         if Path(rel).parent.as_posix() in targets:
                             covered.add(rel)
+                if re.search(r"\bnpm\s+(?:run\s+)?test\b", line):
+                    covered.update(
+                        rel for rel in all_tests if rel.startswith("apps/web/")
+                    )
             if workflow == "new-platform-modules-tests.yml":
                 # Required/pending tuples name modules; the workflow runs
                 # scripts/test_<name>.py for each and fails if it is absent.
-                for name in QUOTED_NAME.findall(run):
-                    rel = f"scripts/test_{name}.py"
-                    if rel in all_tests:
-                        covered.add(rel)
+                # Only names inside those tuples count, not any quoted word.
+                for tuple_body in TUPLE_NAMES.findall(run):
+                    for name in QUOTED_NAME.findall(tuple_body):
+                        rel = f"scripts/test_{name}.py"
+                        if rel in all_tests:
+                            covered.add(rel)
     return covered
 
 
@@ -199,7 +378,10 @@ def covered_manifests(commands: dict[str, list[str]]) -> set[str]:
     covered: set[str] = set()
     for runs in commands.values():
         for run in runs:
-            covered.update(MANIFEST_PATH.findall(run))
+            for line in _logical_lines(run):
+                covered.update(
+                    match.strip("'\"") for match in MANIFEST_PATH.findall(line)
+                )
     return covered
 
 
@@ -207,16 +389,15 @@ def check(root: Path) -> list[str]:
     root = Path(root)
     if not (root / ".github" / "workflows").is_dir():
         return ["no .github/workflows directory found"]
-    commands = run_commands(root)
+    try:
+        commands = run_commands(root)
+    except (OSError, ValueError) as error:
+        return [str(error)]
     if not commands:
-        return ["no workflow YAML files found"]
+        return ["no gating (push/pull_request) workflow YAML files found"]
     errors: list[str] = []
 
-    all_tests = {
-        path.relative_to(root).as_posix()
-        for pattern in TEST_GLOBS
-        for path in root.glob(pattern)
-    }
+    all_tests = _all_tests(root)
     covered = covered_tests(root, commands)
     for rel in sorted(
         all_tests - covered - set(TEST_ALLOWLIST) - set(PENDING_WORKFLOW_WIRING)
@@ -241,7 +422,7 @@ def check(root: Path) -> list[str]:
     manifests = {
         path.relative_to(root).as_posix()
         for path in root.rglob("Cargo.toml")
-        if "target" not in path.relative_to(root).parts
+        if not (_EXCLUDED_PARTS & set(path.relative_to(root).parts))
     }
     built = covered_manifests(commands)
     for rel in sorted(manifests - built - set(MANIFEST_ALLOWLIST)):

@@ -176,6 +176,35 @@ class CheckerTests(LockFixture):
         with self.assertRaisesRegex(ValueError, "exactly pinned|invalid PEP 440"):
             check.check_lock(self.lock, self.pyproject)
 
+    def test_direct_url_requirement_fails_closed(self):
+        self.pyproject.write_text(PYPROJECT.replace(
+            '"fastapi>=0.110,<1"', '"fastapi @ https://example.invalid/fastapi.whl"'
+        ))
+        self.digest = hashlib.sha256(self.pyproject.read_bytes()).hexdigest()
+        self.write_lock(VALID_BODY)
+        with self.assertRaisesRegex(ValueError, "direct URL"):
+            check.check_lock(self.lock, self.pyproject)
+
+    def test_excluding_marker_and_prerelease_pin_fail_closed(self):
+        body = VALID_BODY.replace(
+            "fastapi==0.115.0", 'fastapi==0.115.0 ; python_version < "3.0"'
+        )
+        self.write_lock(body)
+        with self.assertRaisesRegex(ValueError, "marker"):
+            check.check_lock(self.lock, self.pyproject)
+        self.write_lock(VALID_BODY.replace("fastapi==0.115.0", "fastapi==0.115.0rc1"))
+        with self.assertRaisesRegex(ValueError, "not a stable"):
+            check.check_lock(self.lock, self.pyproject)
+
+    def test_duplicate_header_key_fails_closed(self):
+        self.write_lock(VALID_BODY)
+        text = self.lock.read_text()
+        self.lock.write_text(text.replace(
+            "# python_version: 3.11", "# python_version: 3.11\n# python_version: 3.12"
+        ))
+        with self.assertRaisesRegex(ValueError, "duplicate lock header"):
+            check.check_lock(self.lock, self.pyproject)
+
     def test_repo_lock_is_consistent_with_repo_pyproject(self):
         root = Path(__file__).resolve().parents[1]
         lock = root / python_lock.LOCK_RELATIVE_PATH
