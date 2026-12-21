@@ -69,6 +69,12 @@ class Replicator:
             except Exception:
                 raise ValueError("replication_signature_invalid") from None
             verified.append((origin, eid, item, canonical(event).decode()))
+        # Deterministic cross-node ordering: the same signed event set must
+        # converge regardless of batch arrival order. Sorting by
+        # (origin, seq) before applying means an out-of-order batch that
+        # contains the missing predecessors applies cleanly, while a true
+        # gap or a conflicting event still fails the whole batch closed.
+        verified.sort(key=lambda entry: (entry[0], entry[2]["seq"], entry[1]))
         inserted = 0
         with self.db.transaction() as conn:
             for origin, eid, item, body in verified:
@@ -121,4 +127,19 @@ class Replicator:
                 "SELECT origin,seq,id,digest FROM cp_events ORDER BY origin,seq"
             ).fetchall()
         events = [dict(row) for row in rows]
-        return {"event_count": len(events), "state_sha256": digest(events), "events": events}
+        origins: dict[str, dict] = {}
+        for event in events:
+            head = origins.setdefault(
+                event["origin"], {"event_count": 0, "head_seq": 0, "head_digest": None})
+            head["event_count"] += 1
+            head["head_seq"] = event["seq"]
+            head["head_digest"] = event["digest"]
+        return {
+            "event_count": len(events),
+            "state_sha256": digest(events),
+            "origins": origins,
+            "events": events,
+            "account_consensus_verified": False,
+            "live_execution": False,
+            "live_trading_authorized": False,
+        }
