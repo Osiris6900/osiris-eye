@@ -35,18 +35,26 @@ fn run() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     }
     let maps = Arc::new(maps);
     let done = Arc::new(AtomicBool::new(false));
+    // Set by any worker that fails; the producer's push loop checks it so
+    // a dead worker (e.g. capture mutated under the mmap, invalidating a
+    // tick the producer already accepted) fails the run instead of
+    // spinning forever on a full queue nobody drains.
+    let failed = Arc::new(AtomicBool::new(false));
     let mut producers = Vec::new();
     let mut handles = Vec::new();
     for _ in 0..workers {
         let (tx, mut rx) = channel::<(usize, usize)>(1024)?;
         producers.push(tx);
-        let (maps, done) = (maps.clone(), done.clone());
+        let (maps, done, failed) = (maps.clone(), done.clone(), failed.clone());
         handles.push(std::thread::spawn(move || {
             let (mut count, mut notional) = (0u64, 0.0f64);
             loop {
                 let finished = done.load(Ordering::Acquire);
                 if let Some((file, offset)) = rx.pop() {
-                    let tick = TickView::parse(&maps[file][offset..offset + 28]).unwrap();
+                    let Ok(tick) = TickView::parse(&maps[file][offset..offset + 28]) else {
+                        failed.store(true, Ordering::Release);
+                        break;
+                    };
                     if prefetch { tick.prefetch(); }
                     count += 1;
                     notional += tick.price() * tick.size();
@@ -57,8 +65,12 @@ fn run() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         }));
     }
     let (mut accepted, mut rejected, mut duplicates) = (0u64, 0u64, 0u64);
-    let mut last = None;
     for (file, map) in maps.iter().enumerate() {
+        // Sequence numbers are per capture file (one symbol per
+        // invocation, but each file restarts its sequence); carrying
+        // `last` across files dropped every tick of later files whose
+        // sequence did not continue the previous file's.
+        let mut last = None;
         for offset in (0..map.len()).step_by(28) {
             let Ok(tick) = TickView::parse(&map[offset..offset + 28]) else { rejected += 1; continue; };
             let sequence = tick.sequence();
@@ -69,11 +81,19 @@ fn run() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
             last = Some(sequence);
             let mut item = (file, offset);
             let worker = (accepted as usize) % workers;
-            while let Err(value) = producers[worker].push(item) { item = value; std::thread::yield_now(); }
+            while let Err(value) = producers[worker].push(item) {
+                item = value;
+                if failed.load(Ordering::Acquire) {
+                    done.store(true, Ordering::Release);
+                    return Err("native worker failed".into());
+                }
+                std::thread::yield_now();
+            }
             accepted += 1;
         }
     }
     done.store(true, Ordering::Release);
+    if failed.load(Ordering::Acquire) { return Err("native worker failed".into()); }
     let mut processed = 0u64;
     let mut notional = 0.0;
     for handle in handles {
