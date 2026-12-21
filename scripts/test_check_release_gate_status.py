@@ -93,5 +93,51 @@ class ReleaseGateInventoryTests(unittest.TestCase):
         self.assertTrue(any("T02" in error for error in validate_document(self.manifest, "T02 missing")))
 
 
+
+    def _flip(self, gate_id):
+        manifest = copy.deepcopy(self.manifest)
+        item = next(i for i in manifest["items"] if i["id"] == gate_id)
+        item.update(status="Implemented with evidence", acceptance_satisfied=True,
+                    evidence=["https://github.com/Osiris6900/osiris-eye/actions/runs/123"],
+                    evidence_commits=["a" * 40])
+        item.pop("blocker", None)
+        return manifest, item
+
+    def test_external_gate_cannot_be_flipped_without_signoff(self):
+        for gate in ("T06", "T09", "T18", "T20"):
+            manifest, _ = self._flip(gate)
+            self.assertTrue(any("independent_signoff" in e for e in validate(manifest, self.facts)), gate)
+
+    def test_external_gate_signoff_must_bind_candidate_and_artifact(self):
+        manifest, item = self._flip("T20")
+        item["independent_signoff"] = {
+            "reviewer": "Jane Reviewer", "organization": "Independent Assurance Ltd",
+            "candidate_commit": "c" * 40, "artifact_sha256": "not-a-digest",
+            "decision": "approved_live", "date": "2999-01-01"}
+        errors = validate(manifest, self.facts)
+        for needle in ("candidate_commit", "artifact_sha256", "approved_paper_only", "date"):
+            self.assertTrue(any(needle in e for e in errors), needle)
+
+    def test_placeholder_signoff_rejected_and_real_shape_accepted(self):
+        manifest, item = self._flip("T06")
+        item["independent_signoff"] = {
+            "reviewer": "PENDING", "organization": "operator",
+            "candidate_commit": "a" * 40, "artifact_sha256": "b" * 64,
+            "decision": "approved_paper_only", "date": "2026-01-01"}
+        self.assertTrue(any("placeholder" in e for e in validate(manifest, self.facts)))
+        item["independent_signoff"].update(reviewer="Jane Reviewer",
+                                           organization="Independent Assurance Ltd")
+        self.assertEqual(validate(manifest, self.facts), [])
+
+    def test_malformed_or_duplicate_evidence_commits_rejected(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest["items"][1]["evidence_commits"] = ["a" * 40, "not-a-sha", "a" * 40]
+        self.assertTrue(any("evidence_commit" in e for e in validate(manifest, self.facts)))
+
+    def test_bool_open_pr_rejected(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest["items"][0]["open_prs"] = [True]
+        self.assertTrue(any("open_prs" in e for e in validate(manifest, self.facts)))
+
 if __name__ == "__main__":
     unittest.main()
