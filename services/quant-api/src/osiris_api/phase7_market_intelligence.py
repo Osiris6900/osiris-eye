@@ -62,18 +62,34 @@ def options_flow_intelligence(trades):
 
 
 def liquidity_forecast(spread_bps, volume, volatility, horizon=1):
+    # #396 fail-closed: _series coerces via float(), so reject string/bool
+    # observations here rather than laundering them into a stress score.
+    for label, values in (("spread_bps", spread_bps), ("volume", volume),
+                          ("volatility", volatility)):
+        if not isinstance(values, list) or any(
+                isinstance(v, bool) or not isinstance(v, (int, float))
+                for v in values):
+            raise ValueError(f"{label} values must be numeric")
     spread = _series(spread_bps, "spread_bps")
     vol = _series(volatility, "volatility")
     volume = _series(volume, "volume")
     if len({len(spread), len(vol), len(volume)}) != 1:
         raise ValueError("spread, volume and volatility arrays must align")
-    if any(x < 0 for x in spread + vol + volume) or not isinstance(horizon, int) or horizon < 1:
+    if any(x < 0 for x in spread + vol + volume) \
+            or isinstance(horizon, bool) or not isinstance(horizon, int) \
+            or not 1 <= horizon <= 10_000:
         raise ValueError("liquidity inputs and horizon must be non-negative/positive")
     recent = min(5, len(spread))
     spread_est = mean(spread[-recent:])
     vol_est = mean(vol[-recent:])
     volume_est = mean(volume[-recent:])
-    score = spread_est * (1 + vol_est) / max(math.sqrt(volume_est), 1e-9)
+    if volume_est <= 0:
+        # No traded volume is no-data, not a fabricated 1e9-scale score
+        # from dividing by an epsilon floor.
+        raise ValueError("recent volume must be positive (no-data fails closed)")
+    score = spread_est * (1 + vol_est) / math.sqrt(volume_est)
+    if not all(math.isfinite(x) for x in (spread_est, vol_est, volume_est, score)):
+        raise ValueError("liquidity forecast result is not finite")
     return {"horizon_observations": horizon, "recent_mean_spread_bps": spread_est,
             "recent_mean_volume": volume_est, "recent_mean_volatility": vol_est,
             "relative_liquidity_stress_score": score, "forecast_method": "recent_window_heuristic",
