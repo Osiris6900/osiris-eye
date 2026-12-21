@@ -18,8 +18,9 @@ from osiris_api.admin_centre import DANGEROUS, PERMISSIONS, authorize  # noqa: E
 
 
 def check_requests(requests):
-    if not isinstance(requests, list):
-        return {"passed": False, "errors": ["requests must be an array"]}
+    if not isinstance(requests, list) or not requests:
+        return {"passed": False,
+                "errors": ["requests must be a non-empty array"]}
     decisions = []
     for item in requests:
         if not isinstance(item, dict):
@@ -32,4 +33,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("requests", type=Path)
     a = p.parse_args()
-    print(json.dumps(check_requests(json.loads(a.requests.read_text()))))
+    result = check_requests(json.loads(a.requests.read_text()))
+    print(json.dumps(result))
+    # A checker that always exits 0 cannot gate anything in CI.
+    raise SystemExit(0 if result["passed"] else 1)

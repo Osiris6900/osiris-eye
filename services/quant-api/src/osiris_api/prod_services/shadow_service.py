@@ -28,7 +28,8 @@ def shadow_with_book(side: str, qty: float, book: dict,
         raise ValueError("side must be buy/sell")
     if isinstance(qty, bool) or not math.isfinite(float(qty)) or float(qty) <= 0:
         raise ValueError("qty must be finite and positive")
-    if not math.isfinite(slippage_bps) or slippage_bps < 0:
+    if isinstance(slippage_bps, bool) or not isinstance(slippage_bps, (int, float)) \
+            or not math.isfinite(slippage_bps) or slippage_bps < 0:
         raise ValueError("slippage_bps must be finite and non-negative")
     if not isinstance(book, dict):
         raise ValueError("book must be a dict with asks/bids")
@@ -41,6 +42,8 @@ def shadow_with_book(side: str, qty: float, book: dict,
     reference = best_ask if side == "buy" else best_bid
     slip = reference * slippage_bps / 1e4
     fill = reference + slip if side == "buy" else reference - slip
+    if not math.isfinite(fill) or fill <= 0:
+        raise ValueError("slippage produces a non-positive fill price")
     mid = (best_ask + best_bid) / 2
     return {"fill_price": fill, "reference_price": reference,
             "best_bid": best_bid, "best_ask": best_ask,

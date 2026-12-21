@@ -1,5 +1,5 @@
 import unittest
-from check_operator_permissions import authorize
+from check_operator_permissions import authorize, check_requests
 
 class OperatorPermissionTests(unittest.TestCase):
     def test_viewer_read(self): self.assertTrue(authorize("viewer","read_health",True))
@@ -15,4 +15,12 @@ class OperatorPermissionTests(unittest.TestCase):
             self.assertFalse(authorize(role, "activate_kill_switch", True))
     def test_unauthenticated_risk_officer_denied(self):
         self.assertFalse(authorize("risk_officer", "activate_kill_switch", False))
+    def test_empty_requests_do_not_pass(self):
+        self.assertFalse(check_requests([])["passed"])
+        self.assertFalse(check_requests({"x": 1})["passed"])
+    def test_unhashable_role_denied_not_crash(self):
+        self.assertFalse(authorize(["viewer"], "read_health", True))
+        out = check_requests([{"role": ["viewer"], "action": "read_health",
+                               "authenticated": True}])
+        self.assertEqual(out["allowed"], [False])
 if __name__=="__main__": unittest.main()

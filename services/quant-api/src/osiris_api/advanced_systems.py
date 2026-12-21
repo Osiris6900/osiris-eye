@@ -82,8 +82,15 @@ def news_audit(items):
 
 def security_audit(permissions):
     allowed={"read_market_data","read_research","write_research","approve_release"}; issues=[]
+    if not isinstance(permissions,(list,tuple)) or not permissions:
+        issues.append({"role":"","code":"no_permissions_audited"}); permissions=[]
     for p in permissions:
-        grants=set(p.get("permissions",[])); role=p.get("role","")
+        if not isinstance(p,dict):
+            issues.append({"role":"","code":"invalid_permission_entry"}); continue
+        raw=p.get("permissions",[]); role=p.get("role","")
+        if isinstance(raw,(str,bytes)) or not isinstance(raw,(list,tuple,set,frozenset)):
+            issues.append({"role":role,"code":"invalid_permissions"}); continue
+        grants=set(raw)
         if grants-allowed: issues.append({"role":role,"code":"unknown_permission"})
         if "approve_release" in grants and role not in {"human_reviewer","administrator"}: issues.append({"role":role,"code":"privileged_grant"})
     return {"issues":issues,"status":"review_required" if issues else "syntactically_valid","authorization_enforced":False}

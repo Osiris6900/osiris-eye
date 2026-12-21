@@ -23,13 +23,20 @@ def _finite_map(name, value):
 def brinson(wp: Dict[str, float], wb: Dict[str, float],
             rp: Dict[str, float], rb: Dict[str, float]) -> Dict:
     wp, wb = _finite_map("wp", wp), _finite_map("wb", wb)
-    rp = {k: float(v) for k, v in rp.items()} if isinstance(rp, dict) else rp
-    rb = {k: float(v) for k, v in rb.items()} if isinstance(rb, dict) else rb
     if not isinstance(rp, dict) or not isinstance(rb, dict):
         raise ValueError("rp and rb must be dicts")
+    # Validate before float(): float(True) == 1.0 would launder a bool.
     for name, values in (("rp", rp), ("rb", rb)):
-        if any(isinstance(v, bool) or not math.isfinite(v) for v in values.values()):
+        if any(isinstance(v, bool) or not isinstance(v, (int, float))
+               or not math.isfinite(v) for v in values.values()):
             raise ValueError(f"{name} values must be finite")
+    rp = {k: float(v) for k, v in rp.items()}
+    rb = {k: float(v) for k, v in rb.items()}
+    # A missing return for a weighted segment is missing data, not 0.0.
+    # (Zero-weight segments may omit returns: benchmark-only allocation.)
+    if any(w != 0 and seg not in rp for seg, w in wp.items()) \
+            or any(w != 0 and seg not in rb for seg, w in wb.items()):
+        raise ValueError("returns required for every weighted segment")
     for name, weights in (("wp", wp), ("wb", wb)):
         if abs(sum(weights.values()) - 1.0) > 1e-6:
             raise ValueError(f"{name} weights must sum to 1")

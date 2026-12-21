@@ -15,7 +15,7 @@ def signed_payload(**overrides):
                    current_position_notional=0.0, daily_pnl=0.0)
     payload.update(overrides)
     wire = PaperSignalRequest(**payload, signature="0" * 64)
-    payload["signature"] = hmac.new(b"test-secret", observation_message(wire), hashlib.sha256).hexdigest()
+    payload["signature"] = hmac.new(b"test-secret-0123456789", observation_message(wire), hashlib.sha256).hexdigest()
     return payload
 
 
@@ -31,7 +31,7 @@ def test_fail_closed_without_trust(monkeypatch):
 
 def test_signed_paper_flow_and_rejections(monkeypatch):
     monkeypatch.delenv("OSIRIS_API_TOKEN", raising=False)
-    monkeypatch.setenv("OSIRIS_OBSERVATION_HMAC_KEY", "test-secret")
+    monkeypatch.setenv("OSIRIS_OBSERVATION_HMAC_KEY", "test-secret-0123456789")
     monkeypatch.setenv("OSIRIS_TRUSTED_PEERS", "peer-a")
     client = TestClient(app)
     ok = client.post("/integration/paper-signal", json=signed_payload())

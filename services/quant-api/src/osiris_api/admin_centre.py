@@ -64,6 +64,8 @@ def authorize(role: Any, action: Any, authenticated: bool = False) -> bool:
     """Fail closed: unauthenticated, unknown roles and DANGEROUS actions deny."""
     return bool(
         authenticated is True
+        and isinstance(role, str)
+        and isinstance(action, str)
         and role in PERMISSIONS
         and action not in DANGEROUS
         and action in PERMISSIONS[role]

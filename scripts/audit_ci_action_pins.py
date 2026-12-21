@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-USES = re.compile(r"^\s*(?:-\s*)?uses\s*:\s*['\"]?([^\s'\"#]+)", re.MULTILINE)
+USES = re.compile(r"(?:^|[\s{\[,])['\"]?uses['\"]?\s*:\s*['\"]?([^\s#'\",}\]]+)", re.MULTILINE)
 SHA = re.compile(r"^[0-9a-fA-F]{40}$")
 DIGEST = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
 
@@ -26,7 +26,7 @@ def audit(root: Path) -> dict:
     for path in sorted(root.glob("*.y*ml")):
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             # Intentionally only static uses values; expressions are rejected.
-            match = USES.match(line)
+            match = USES.search(line)
             if match:
                 ref = match.group(1)
                 records.append({"file": path.name, "line": number, "reference": ref, "status": classify(ref)})

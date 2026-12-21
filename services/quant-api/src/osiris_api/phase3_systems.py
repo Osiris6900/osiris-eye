@@ -146,8 +146,26 @@ def sre_health(services: list[dict[str, Any]]) -> dict[str, Any]:
 def rbac_audit(grants: list[dict[str, Any]]) -> dict[str, Any]:
     privileged = {"trade_live", "approve_release", "manage_secrets", "disable_risk"}
     findings = []
+    if not isinstance(grants, (list, tuple)) or not grants:
+        findings.append({"principal": "unknown",
+                         "privileged_permissions": [],
+                         "code": "no_grants_audited"})
+        grants = []
     for grant in grants:
-        perms = set(grant.get("permissions", []))
+        if not isinstance(grant, dict):
+            findings.append({"principal": "unknown",
+                             "privileged_permissions": [],
+                             "code": "invalid_grant"})
+            continue
+        raw = grant.get("permissions", [])
+        if isinstance(raw, (str, bytes)) or not isinstance(
+                raw, (list, tuple, set, frozenset)):
+            # set("trade_live") is a set of characters and matched nothing.
+            findings.append({"principal": grant.get("principal", "unknown"),
+                             "privileged_permissions": [],
+                             "code": "invalid_permissions"})
+            continue
+        perms = set(raw)
         risky = sorted(perms & privileged)
         if risky:
             findings.append({"principal": grant.get("principal", "unknown"),
@@ -157,13 +175,15 @@ def rbac_audit(grants: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def workflow_gate(state: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(state, dict):
+        state = {}
     checks = {
-        "data_quality_passed": bool(state.get("data_quality_passed")),
-        "walk_forward_passed": bool(state.get("walk_forward_passed")),
-        "untouched_oos_passed": bool(state.get("untouched_oos_passed")),
-        "paper_trading_passed": bool(state.get("paper_trading_passed")),
-        "risk_approval": bool(state.get("risk_approval")),
-        "human_approval": bool(state.get("human_approval")),
+        "data_quality_passed": state.get("data_quality_passed") is True,
+        "walk_forward_passed": state.get("walk_forward_passed") is True,
+        "untouched_oos_passed": state.get("untouched_oos_passed") is True,
+        "paper_trading_passed": state.get("paper_trading_passed") is True,
+        "risk_approval": state.get("risk_approval") is True,
+        "human_approval": state.get("human_approval") is True,
     }
     ready = all(checks.values())
     return {"checks": checks, "research_workflow_ready_for_review": ready,

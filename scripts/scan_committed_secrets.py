@@ -14,9 +14,22 @@ from pathlib import Path
 
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN (?:RSA |OPENSSH |EC |ENCRYPTED )?PRIVATE KEY-----"
-    r"\s*[A-Za-z0-9+/=]{32,}\s*"
-    r"-----END (?:RSA |OPENSSH |EC |ENCRYPTED )?PRIVATE KEY-----"
+    r"(?P<body>.*?)"
+    r"-----END (?:RSA |OPENSSH |EC |ENCRYPTED )?PRIVATE KEY-----",
+    re.DOTALL,
 )
+
+
+def _has_private_key(text: str) -> bool:
+    # A real PEM body wraps at 64 columns; requiring one line missed every
+    # genuine key. Require a plausible base64 body between BEGIN and END so
+    # a bare header mention in docs/fixtures still does not flag.
+    for match in _PRIVATE_KEY.finditer(text):
+        body = re.sub(r"^[A-Za-z-]+:[^\n]*$", "", match.group("body"),
+                      flags=re.MULTILINE)
+        if len(re.sub(r"[^A-Za-z0-9+/=]", "", body)) >= 32:
+            return True
+    return False
 _TOKEN = re.compile(
     r"ghp_[A-Za-z0-9]{20,}"
     r"|github_pat_[A-Za-z0-9_]{20,}"
@@ -52,8 +65,11 @@ def scan_paths(paths) -> list[dict]:
         try:
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
+            # A tracked file that cannot be read was not scanned; skipping
+            # it would report a clean scan that never happened.
+            findings.append({"path": str(path), "kind": "unreadable_file"})
             continue
-        if _PRIVATE_KEY.search(text):
+        if _has_private_key(text):
             findings.append({"path": str(path), "kind": "private_key"})
         if _TOKEN.search(text):
             findings.append({"path": str(path), "kind": "api_token"})

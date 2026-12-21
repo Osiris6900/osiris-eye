@@ -8,8 +8,31 @@ store; this primitive must not contradict its immutability contract).
 import copy
 import hashlib
 import json
+import math
 import time
 from typing import Dict, Optional
+
+
+def _canonical(value, _depth=0):
+    """Strict JSON canonical form: string keys only, finite numbers.
+
+    Plain json.dumps coerces int keys to strings ({1:..} == {"1":..}) and
+    emits NaN/Infinity, so distinct configs collided and invalid JSON was
+    persisted. Reject anything that is not exact JSON data.
+    """
+    if _depth > 32:
+        raise ValueError("config/metrics nesting too deep")
+    if isinstance(value, dict):
+        if any(not isinstance(k, str) for k in value):
+            raise ValueError("config/metrics keys must be strings")
+        return {k: _canonical(v, _depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_canonical(v, _depth + 1) for v in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("config/metrics numbers must be finite")
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    raise ValueError("config/metrics must be JSON data")
 
 
 class ExperimentRegistry:
@@ -26,10 +49,13 @@ class ExperimentRegistry:
             raise ValueError("config must be a non-empty dict")
         if not isinstance(metrics, dict):
             raise ValueError("metrics must be a dict")
+        cfg, metrics = _canonical(cfg), _canonical(metrics)
         eid = self._id(cfg)
         existing = self.store.get(eid)
         if existing is not None:
-            if existing["metrics"] != metrics:
+            # Canonical comparison: {"m": True} is not {"m": 1}.
+            if json.dumps(existing["metrics"], sort_keys=True) != \
+                    json.dumps(metrics, sort_keys=True):
                 raise ValueError(
                     "experiment already recorded with different metrics (immutable)")
             return {"experiment_id": eid, "reproducible": True,

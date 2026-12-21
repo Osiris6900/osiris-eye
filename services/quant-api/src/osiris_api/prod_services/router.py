@@ -1,31 +1,109 @@
-from fastapi import APIRouter, Body
+"""Prod-services HTTP surface.
+
+Required inputs (including operator / strategy attribution) must be
+supplied explicitly: defaults used to fabricate operator="test" and
+converged empty-state reconciliations. Missing/invalid input is a 422.
+"""
+from datetime import date
+
+from fastapi import APIRouter, Body, HTTPException
 from typing import Any
 from . import (experiment_service, command_service, reconcile_service,
                liquidity_service, attribution_service, shadow_service,
                drift_service, lineage_service, signal_service, tca_service,
                stress_service, calendar_service)
+
 router = APIRouter(prefix="/prod-services", tags=["prod-services"])
+
+
+def _require(p: dict, *fields: str) -> None:
+    missing = [f for f in fields if f not in p]
+    if missing:
+        raise HTTPException(status_code=422,
+                            detail="missing_fields:" + ",".join(missing))
+
+
+def _guarded(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post("/experiments/record")
-def r_exp(p: dict = Body(...)): return experiment_service.ProductionExperimentRegistry().record(p.get("config",{}), p.get("metrics",{}), p.get("operator","test"))
+def r_exp(p: dict[str, Any] = Body(...)):
+    _require(p, "config", "metrics", "operator")
+    return _guarded(
+        experiment_service.ProductionExperimentRegistry().record,
+        p["config"], p["metrics"], p["operator"])
+
+
 @router.get("/command/health")
-def r_cmd(): return command_service.aggregate_health([{"status":"ok"},{"status":"ok"}])
+def r_cmd():
+    return command_service.aggregate_health(
+        [{"status": "ok"}, {"status": "ok"}])
+
+
 @router.post("/reconcile/run")
-def r_rec(p: dict = Body(...)): return reconcile_service.reconcile(p.get("a",{}), p.get("b",{}), p.get("operator","test"))
+def r_rec(p: dict[str, Any] = Body(...)):
+    _require(p, "a", "b", "operator")
+    return _guarded(reconcile_service.reconcile, p["a"], p["b"], p["operator"])
+
+
 @router.post("/liquidity/amihud")
-def r_liq(p: dict = Body(...)): return liquidity_service.amihud_with_cache(p.get("returns",[]), p.get("volumes",[]))
+def r_liq(p: dict[str, Any] = Body(...)):
+    _require(p, "returns", "volumes")
+    return _guarded(liquidity_service.amihud_with_cache,
+                    p["returns"], p["volumes"])
+
+
 @router.post("/portfolio/attribution/multi")
-def r_attr(p: dict = Body(...)): return attribution_service.brinson_multi_period(p.get("periods",[]))
+def r_attr(p: dict[str, Any] = Body(...)):
+    _require(p, "periods")
+    return _guarded(attribution_service.brinson_multi_period, p["periods"])
+
+
 @router.post("/shadow/fill/book")
-def r_shadow(p: dict = Body(...)): return shadow_service.shadow_with_book(p.get("side","buy"), p.get("qty",0), p.get("book",{}))
+def r_shadow(p: dict[str, Any] = Body(...)):
+    _require(p, "side", "qty", "book")
+    return _guarded(shadow_service.shadow_with_book,
+                    p["side"], p["qty"], p["book"])
+
+
 @router.post("/drift/alert")
-def r_drift(p: dict = Body(...)): return drift_service.psi_alert(p.get("base",[]), p.get("cur",[]), p.get("threshold",0.2))
+def r_drift(p: dict[str, Any] = Body(...)):
+    _require(p, "base", "cur")
+    return _guarded(drift_service.psi_alert, p["base"], p["cur"],
+                    p.get("threshold", 0.2))
+
+
 @router.post("/lineage/hash")
-def r_lin(p: dict = Body(...)): return lineage_service.feature_lineage(p.get("name",""), p.get("inputs",{}), p.get("transform",""), p.get("version",1))
+def r_lin(p: dict[str, Any] = Body(...)):
+    _require(p, "name", "inputs", "transform")
+    return _guarded(lineage_service.feature_lineage, p["name"], p["inputs"],
+                    p["transform"], p.get("version", 1))
+
+
 @router.post("/signals/route")
-def r_sig(p: dict = Body(...)): return signal_service.route_signals(p.get("signals",[]), p.get("strategy_id","test"))
+def r_sig(p: dict[str, Any] = Body(...)):
+    _require(p, "signals", "strategy_id")
+    return _guarded(signal_service.route_signals, p["signals"],
+                    p["strategy_id"])
+
+
 @router.post("/execution/tca/calibrated")
-def r_tca(p: dict = Body(...)): return tca_service.tca_calibrated(p.get("qty",0), p.get("adv",0), p.get("sigma",0))
+def r_tca(p: dict[str, Any] = Body(...)):
+    _require(p, "qty", "adv", "sigma")
+    return _guarded(tca_service.tca_calibrated, p["qty"], p["adv"], p["sigma"])
+
+
 @router.post("/stress/scenarios")
-def r_stress(p: dict = Body(...)): return stress_service.stress_scenarios(p.get("portfolio",{}), p.get("scenarios",{}), p.get("loss_limit"))
+def r_stress(p: dict[str, Any] = Body(...)):
+    _require(p, "portfolio", "scenarios")
+    return _guarded(stress_service.stress_scenarios, p["portfolio"],
+                    p["scenarios"], p.get("loss_limit"))
+
+
 @router.get("/calendar/next-open")
-def r_cal(): return calendar_service.next_open_day(__import__("datetime").date.today(), set(), "XNYS")
+def r_cal():
+    return calendar_service.next_open_day(date.today(), set(), "XNYS")

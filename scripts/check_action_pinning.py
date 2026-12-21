@@ -7,7 +7,7 @@ import argparse
 import re
 from pathlib import Path
 
-USE = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?([^\s#'\"]+)", re.MULTILINE)
+USE = re.compile(r"(?:^|[\s{\[,])['\"]?uses['\"]?\s*:\s*['\"]?([^\s#'\",}\]]+)", re.MULTILINE)
 SHA = re.compile(r"^[0-9a-fA-F]{40}$")
 
 def inspect(text, filename):
