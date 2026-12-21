@@ -995,14 +995,14 @@ fn load_or_create_transport_key() -> Result<TransportKeyPair, Box<dyn Error>> {
                 return Err("transport key file permissions must be 0600 or stricter".into());
             }
         }
-        let bytes = fs::read(&path)?;
-        let key: [u8; 32] = bytes.try_into()
+        let bytes = zeroize::Zeroizing::new(fs::read(&path)?);
+        let key: [u8; 32] = bytes.as_slice().try_into()
             .map_err(|_| "transport key file must contain exactly 32 bytes")?;
-        return Ok(TransportKeyPair::from_private_bytes(key));
+        return Ok(TransportKeyPair::from_private_bytes(zeroize::Zeroizing::new(key)));
     }
     let key = TransportKeyPair::generate();
     let mut file = OpenOptions::new().write(true).create_new(true).open(&path)?;
-    file.write_all(&key.private_bytes())?;
+    file.write_all(&*key.private_bytes())?;
     file.sync_all()?;
     #[cfg(unix)]
     {
