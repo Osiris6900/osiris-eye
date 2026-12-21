@@ -100,6 +100,15 @@ evidence for any row above.
       latency, loss, outage recovery, `live_trading_authorized: false`)
 - [ ] Independent reviewer of the bundle (not the operator): name/date __________
 
+Validate any `second_host_evidence.sh` bundle pair before filing it:
+`python3 scripts/check_second_host_evidence.py host-a/evidence.json host-b/evidence.json`.
+It re-derives the topology class from the bootstrap multiaddr (only
+100.64.0.0/10 is overlay; RFC1918/link-local are never cross-host),
+rejects classification overclaims and mismatched commit/host/peer-id
+pairs, and always reports `matrix_rows_satisfied: []` — consistency is
+not acceptance. An overlay (Tailscale/CGNAT) pass, including cross-host
+workflow run #415, is overlay reachability only, not a matrix row.
+
 Acceptance stays open until rows 3–7 pass on genuinely independent hosts at
 one frozen SHA and the bundle is independently reviewed. T04/T19 are not
 moved by this worksheet.
