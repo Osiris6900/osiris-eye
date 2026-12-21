@@ -98,7 +98,7 @@ export function LiveTradingSetup() {
     <div className="panel-head"><h2>Future live trading setup</h2><span className="mini-tag">CONFIGURE LATER</span></div>
     <p>Optional future broker and risk preferences. This draft does not change the paper connection options above.</p>
     <p className="muted" id="live-setup-description">This draft stays on this browser. It does not connect an account or place orders.
-      {' '}API keys and passwords must be configured securely when broker integration is available.</p>
+      {' '}Never enter API keys, passwords or tokens in this draft; they must be configured securely when broker integration is available.</p>
     <form onSubmit={save} noValidate aria-describedby="live-setup-description">
       <div className="live-setup-grid">
         <label htmlFor="live-broker">Broker / exchange

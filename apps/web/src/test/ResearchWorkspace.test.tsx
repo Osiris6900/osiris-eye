@@ -155,3 +155,35 @@ it('handles failed enrollment without exposing a setup key', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('401');
   expect(screen.queryByLabelText('Authenticator setup key')).not.toBeInTheDocument();
 });
+
+it('clears a backtest result when inputs are edited', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ periods: 3, total_return: -0.02 })));
+  render(<Workspace/>);
+  fireEvent.click(screen.getByRole('button', { name: 'Run backtest' }));
+  await screen.findByLabelText('Research result');
+  fireEvent.change(screen.getByLabelText('Target exposures (JSON array)'), { target: { value: '[0, 0, 0, 0]' } });
+  expect(screen.queryByLabelText('Research result')).not.toBeInTheDocument();
+});
+
+it('expires the MFA setup key and session instead of presenting them indefinitely', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(response({ secret: 'A'.repeat(32), expires_seconds: 60 }))
+    .mockResolvedValueOnce(response({ session_token: 's'.repeat(43), expires_seconds: 120 }));
+  vi.stubGlobal('fetch', fetch);
+  render(<Security/>);
+  fireEvent.click(screen.getByRole('button', { name: 'Enroll authenticator' }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(screen.getByLabelText('Authenticator setup key')).toBeInTheDocument();
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_001); });
+  expect(screen.queryByLabelText('Authenticator setup key')).not.toBeInTheDocument();
+  expect(screen.getByText(/setup key expired/)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Authenticator code'), { target: { value: '123456' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Start MFA session' }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(screen.getByText(/MFA session active for 2 minutes/)).toBeInTheDocument();
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_001); });
+  expect(screen.getByText(/MFA session expired/)).toBeInTheDocument();
+  expect(screen.getByLabelText('Configured admin authorization')).toHaveValue('');
+  vi.useRealTimers();
+});

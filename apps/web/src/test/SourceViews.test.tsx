@@ -52,3 +52,13 @@ it('rejects records with future availability', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('Invalid source snapshot');
   expect(screen.queryByText('Fixture headline')).not.toBeInTheDocument();
 });
+
+it('only links parseable https source URLs without embedded credentials', async () => {
+  const { safeSourceUrl } = await import('../SourceViews');
+  expect(safeSourceUrl('https://example.invalid/news')).toBe('https://example.invalid/news');
+  for (const bad of [
+    'javascript:alert(1)', 'http://example.invalid/news',
+    'https://user:pass@example.invalid/news', 'https://exa mple.invalid/',
+    'https://', '', null, 42,
+  ]) expect(safeSourceUrl(bad)).toBeNull();
+});

@@ -312,7 +312,7 @@ test('paper view identifies the execution account and displays stored open order
   stubFetch(allOk({
     '/admin/paper/status': reply(200, {
       ...PAPER, source_ledger: 'canonical_execution', reconciliation: { passed: true },
-      cash: '798', pnl: { realized: '0', unrealized: '18', equity: '1018' },
+      cash: '798', marks_available: true, pnl: { realized: '0', unrealized: '18', equity: '1018' },
       open_orders: [{ client_order_id: 'partial-1', state: 'partially_filled' }],
       recent_fills: [{ side: 'BUY', symbol: 'BTC-USD', quantity: '1', price: '100' }],
     }),
@@ -915,4 +915,75 @@ test('paper trading book surfaces loading and errors without rendering secrets',
   expect(screen.queryByText(/vtk-should-never-render-99/)).not.toBeInTheDocument();
   expect(screen.queryByText('110')).not.toBeInTheDocument();
   expect(screen.queryByText('BTC-USD: 1 units · average cost 100')).not.toBeInTheDocument();
+});
+
+test('scrubForDisplay catches separator/casing variants and proto keys', () => {
+  const cleaned = scrubForDisplay(JSON.parse(
+    '{"keep":1,"privateKey":"a","x-api-key":"b","seed_phrase":"c",'
+    + '"totp_code":"d","__proto__":{"polluted":true},"nested":{"signingKey":"e"}}',
+  )) as Record<string, unknown>;
+  expect(cleaned.keep).toBe(1);
+  expect(JSON.stringify(cleaned)).not.toContain('"a"');
+  expect(JSON.stringify(cleaned)).not.toContain('seed_phrase');
+  expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  expect(Object.getPrototypeOf(cleaned)).toBe(Object.prototype);
+});
+
+test('denied or unknown paper status never surfaces carried amounts', async () => {
+  stubFetch(allOk({
+    '/admin/paper': reply(200, {
+      ...TRADING, status: 'permission_denied',
+      marked_exposure: { status: 'mark_to_market', market_value: '777001', cost_basis_gross: '777002' },
+    }),
+    '/admin/operations': reply(200, {
+      ...OPERATIONS,
+      paper_trading: {
+        ...OPERATIONS.paper_trading, status: 'mystery',
+        daily_loss_gate: {
+          state: 'clear', realized_pnl: '777003', unrealized_pnl: '777004',
+          adverse_daily_pnl: '777005', limit: '777006', live_execution: false,
+        },
+      },
+    }),
+  }));
+  render(<AdminCentre />);
+  connect();
+  await screen.findByText('operator');
+  fireEvent.click(screen.getByRole('button', { name: 'trading' }));
+  expect(await screen.findByText('Access denied for this role.')).toBeInTheDocument();
+  for (const value of ['777001', '777002', '5000']) {
+    expect(screen.queryByText(value)).not.toBeInTheDocument();
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'operations' }));
+  await screen.findByText(/Paper trading status unavailable/);
+  for (const value of ['777003', '777004', '777005', '777006']) {
+    expect(screen.queryByText(value)).not.toBeInTheDocument();
+  }
+});
+
+test('malformed paper fields render unavailable, never raw or undefined', async () => {
+  stubFetch(allOk({
+    '/admin/paper/status': reply(200, {
+      ...PAPER, initialized: 'true', cash: 'not-money', fill_count: 'many',
+      pnl: { realized: { nested: 1 }, unrealized: '18', equity: '1018' },
+      positions: [null], live_trading_authorized: 'false',
+    }),
+  }));
+  render(<AdminCentre />);
+  connect();
+  await screen.findByText('operator');
+  fireEvent.click(screen.getByRole('button', { name: 'paper' }));
+  expect(await screen.findByText(/Paper ledger not initialized/)).toBeInTheDocument();
+  expect(screen.queryByText('not-money')).not.toBeInTheDocument();
+  expect(screen.queryByText('1018')).not.toBeInTheDocument();
+  expect(screen.queryByText('undefined')).not.toBeInTheDocument();
+});
+
+test('admin requests bypass HTTP caches and snapshot age is labelled', async () => {
+  const calls = stubFetch(allOk());
+  render(<AdminCentre />);
+  connect();
+  await screen.findByText('operator');
+  expect(calls.every(call => call.init?.cache === 'no-store')).toBe(true);
+  expect(screen.getByText(/Snapshot loaded at/)).toBeInTheDocument();
 });

@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 /**
  * Authenticated read-only admin control centre (issue #180).
@@ -27,26 +27,37 @@ export const SECTION_PATHS = {
 } as const;
 export type SectionKey = keyof typeof SECTION_PATHS;
 
+// Matched against the key with separators removed, so privateKey,
+// private_key, api-key and x-api-key are all caught.
 const SECRET_MARKERS = [
-  'token', 'secret', 'password', 'private_key', 'public_key', 'authorization',
-  'credential', 'api_key', 'apikey', 'session',
+  'token', 'secret', 'password', 'passwd', 'privatekey', 'publickey',
+  'authorization', 'credential', 'apikey', 'session', 'bearer', 'cookie',
+  'seed', 'mnemonic', 'hmac', 'signing', 'totp',
 ];
 
 /** Recursively drop credential-shaped keys and the in-memory bearer token. */
-export function scrubForDisplay(value: unknown, secret?: string): unknown {
+export function scrubForDisplay(value: unknown, secret?: string, depth = 0): unknown {
   if (typeof value === 'string') {
     if (secret && secret.length >= 8 && value.includes(secret)) {
       return value.split(secret).join('[redacted]');
     }
     return value;
   }
-  if (Array.isArray(value)) return value.map(item => scrubForDisplay(item, secret));
+  // Bound recursion: a deeply nested payload must not overflow the
+  // stack and blank the console; over-deep subtrees are dropped.
+  if (depth > 32) return null;
+  if (Array.isArray(value)) return value.map(item => scrubForDisplay(item, secret, depth + 1));
   if (value && typeof value === 'object') {
     const out: JsonObject = {};
     for (const [key, item] of Object.entries(value as JsonObject)) {
-      const lowered = key.toLowerCase();
-      if (SECRET_MARKERS.some(marker => lowered.includes(marker))) continue;
-      out[key] = scrubForDisplay(item, secret);
+      const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (SECRET_MARKERS.some(marker => normalized.includes(marker))) continue;
+      // defineProperty so a "__proto__" key cannot mutate the
+      // prototype of the object the renderers read from.
+      Object.defineProperty(out, key, {
+        value: scrubForDisplay(item, secret, depth + 1),
+        enumerable: true, writable: true, configurable: true,
+      });
     }
     return out;
   }
@@ -63,8 +74,20 @@ function errorDetail(status: number, body: unknown): string {
   return `http_${status}`;
 }
 
+function textOrUnavailable(value: unknown, max = 200): string {
+  return typeof value === 'string' && value.trim() && value.length <= max ? value : 'Unavailable';
+}
+
+function objectRows(value: unknown): JsonObject[] | null {
+  // Any malformed row makes the whole list unavailable; silently
+  // dropping it could fabricate an empty ("no flags/alerts") state.
+  if (!Array.isArray(value)) return null;
+  if (!value.every(item => item && typeof item === 'object' && !Array.isArray(item))) return null;
+  return value as JsonObject[];
+}
+
 function countText(value: unknown): string {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? String(value) : 'Unavailable';
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? String(value) : 'Unavailable';
 }
 
 function boolText(value: unknown): string {
@@ -80,7 +103,7 @@ function moneyText(value: unknown): string {
 function countOrUnavailable(outbox: JsonObject | undefined, key: string): string {
   if (!outbox || outbox.configured !== true || outbox.available !== true) return 'Unavailable';
   const value = outbox[key];
-  return typeof value === 'number' ? String(value) : 'Unavailable';
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? String(value) : 'Unavailable';
 }
 
 function rejectionReasons(outbox: JsonObject | undefined): Array<{ reason: string; count: number }> {
@@ -88,7 +111,8 @@ function rejectionReasons(outbox: JsonObject | undefined): Array<{ reason: strin
   return outbox.rejection_reasons.flatMap(item => {
     if (!item || typeof item !== 'object') return [];
     const row = item as JsonObject;
-    if (typeof row.reason !== 'string' || typeof row.count !== 'number') return [];
+    if (typeof row.reason !== 'string' || typeof row.count !== 'number'
+      || !Number.isSafeInteger(row.count) || row.count < 0) return [];
     if (!/^[a-z0-9_:-]{1,80}$/.test(row.reason)) return [];
     return [{ reason: row.reason, count: row.count }];
   });
@@ -265,16 +289,26 @@ function fillRows(paper: JsonObject | undefined): Array<{ side: string; symbol: 
   return paper.recent_fills.flatMap(item => {
     if (!item || typeof item !== 'object') return [];
     const row = item as JsonObject;
-    if (typeof row.side !== 'string' || typeof row.symbol !== 'string') return [];
-    if (typeof row.quantity !== 'string' || typeof row.price !== 'string') return [];
+    if (row.side !== 'BUY' && row.side !== 'SELL') return [];
+    if (typeof row.symbol !== 'string' || !SYMBOL_TEXT.test(row.symbol)) return [];
+    if (!moneyOk(row.quantity) || !moneyOk(row.price)) return [];
     return [{ side: row.side, symbol: row.symbol, quantity: row.quantity, price: row.price }];
   });
 }
 
-async function fetchSection(apiBase: string, path: string, token: string): Promise<Section> {
+async function fetchSection(
+  apiBase: string, path: string, token: string, signal?: AbortSignal,
+): Promise<Section> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15_000);
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
     const response = await fetch(`${apiBase}${path}`, {
       headers: { Authorization: `Bearer ${token}` },
+      // Authenticated balances/alerts must never land in an HTTP cache.
+      cache: 'no-store',
+      signal: controller.signal,
     });
     if (response.status === 403) return { status: 'denied' };
     if (!response.ok) {
@@ -282,9 +316,16 @@ async function fetchSection(apiBase: string, path: string, token: string): Promi
       try { body = await response.json(); } catch { body = null; }
       return { status: 'error', data: { detail: errorDetail(response.status, body) } };
     }
-    return { status: 'ok', data: scrubForDisplay(await response.json(), token) as JsonObject };
+    const body: unknown = await response.json();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return { status: 'error', data: { detail: 'invalid_admin_response' } };
+    }
+    return { status: 'ok', data: scrubForDisplay(body, token) as JsonObject };
   } catch {
     return { status: 'error', data: { detail: 'backend_unavailable' } };
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -560,10 +601,13 @@ function PaperTradingOperations({ paper }: { paper: JsonObject | null }) {
       {status !== 'permission_denied' && <>
         <div className="setting"><span>Paper execution halt</span><span>{halt ?? 'Unavailable'}</span></div>
         <div className="setting"><span>Daily loss gate</span><span>{gateState ?? 'Unavailable'}</span></div>
-        <div className="setting"><span>Realized P&amp;L</span><span>{gate.realized_pnl == null ? 'Unavailable' : moneyText(gate.realized_pnl)}</span></div>
-        <div className="setting"><span>Unrealized P&amp;L used for loss gate</span><span>{gate.unrealized_pnl == null ? 'Unavailable without fresh marks' : moneyText(gate.unrealized_pnl)}</span></div>
-        <div className="setting"><span>P&amp;L used for loss gate</span><span>{gate.adverse_daily_pnl == null ? 'Unavailable' : moneyText(gate.adverse_daily_pnl)}</span></div>
-        <div className="setting"><span>Daily loss limit</span><span>{gate.limit == null ? 'Unavailable' : moneyText(gate.limit)}</span></div>
+        {/* Balances only for an available account: a denied, unknown or
+            unreconciled status must not surface gate amounts that a
+            malformed payload happens to carry. */}
+        <div className="setting"><span>Realized P&amp;L</span><span>{status === 'available' && gate.realized_pnl != null ? moneyText(gate.realized_pnl) : 'Unavailable'}</span></div>
+        <div className="setting"><span>Unrealized P&amp;L used for loss gate</span><span>{status !== 'available' ? 'Unavailable' : gate.unrealized_pnl == null ? 'Unavailable without fresh marks' : moneyText(gate.unrealized_pnl)}</span></div>
+        <div className="setting"><span>P&amp;L used for loss gate</span><span>{status === 'available' && gate.adverse_daily_pnl != null ? moneyText(gate.adverse_daily_pnl) : 'Unavailable'}</span></div>
+        <div className="setting"><span>Daily loss limit</span><span>{status === 'available' && gate.limit != null ? moneyText(gate.limit) : 'Unavailable'}</span></div>
       </>}
       <div className="setting"><span>Live trading authorized</span><span>{paper.live_trading_authorized === false ? 'false' : 'Unavailable'}</span></div>
     </div>
@@ -617,11 +661,13 @@ function PaperTradingBook({ book }: { book: JsonObject | undefined }) {
   const ingestion = kill.ingestion_enabled === true ? 'Enabled' : kill.ingestion_enabled === false ? 'Disabled' : 'Unavailable';
   const positions = status === 'available' ? bookPositions(book.positions) : null;
   const flags = bookFlags(book.risk_flags);
-  const exposureLabel = exposure.status === 'mark_to_market'
-    ? moneyText(exposure.market_value)
-    : exposure.status === 'unavailable_without_marks'
-      ? 'Unavailable without marks'
-      : 'Unavailable';
+  const exposureLabel = status !== 'available'
+    ? 'Unavailable'
+    : exposure.status === 'mark_to_market'
+      ? moneyText(exposure.market_value)
+      : exposure.status === 'unavailable_without_marks'
+        ? 'Unavailable without marks'
+        : 'Unavailable';
   return <>
     <p className="muted">Paper only. This view does not place orders or change risk limits or the kill switch.</p>
     <div className="settings">
@@ -629,16 +675,17 @@ function PaperTradingBook({ book }: { book: JsonObject | undefined }) {
       <div className="setting"><span>Paper execution halt</span><span>{halt ?? 'Unavailable'}</span></div>
       <div className="setting"><span>Risk gate</span><span>{book.risk_gate === 'enforced' ? 'enforced' : 'Unavailable'}</span></div>
       <div className="setting"><span>Marked exposure</span><span>{exposureLabel}</span></div>
-      <div className="setting"><span>Cost basis</span><span>{exposure.cost_basis_gross == null ? 'Unavailable' : moneyText(exposure.cost_basis_gross)}</span></div>
+      <div className="setting"><span>Cost basis</span><span>{status !== 'available' || exposure.cost_basis_gross == null ? 'Unavailable' : moneyText(exposure.cost_basis_gross)}</span></div>
       <div className="setting"><span>Live trading authorized</span><span>{book.live_trading_authorized === false ? 'false' : 'Unavailable'}</span></div>
     </div>
-    {limitState === 'available' && limitValues ? LIMIT_FIELDS.map(([key, label]) => (
+    {status === 'available' && limitState === 'available' && limitValues ? LIMIT_FIELDS.map(([key, label]) => (
       <div className="setting" key={key}><span>{label}</span><span>{moneyText(limitValues[key])}</span></div>
     )) : <p className="muted">{LIMIT_REASONS[limitState] ?? 'Risk limits are unavailable.'}</p>}
     {flags.map(flag => <p key={flag.kind} className="notice">{flag.message}</p>)}
     {status === 'not_initialized' && <p className="muted">Paper ledger not initialized. Positions and orders are unavailable.</p>}
     {status === 'reconciliation_unavailable' && <p role="note">Paper account reconciliation unavailable or failed. Positions, orders, marks and risk limits are unavailable.</p>}
-    {status !== 'available' && status !== 'not_initialized' && status !== 'reconciliation_unavailable' &&
+    {status === 'permission_denied' && <Denied />}
+    {status !== 'available' && status !== 'not_initialized' && status !== 'reconciliation_unavailable' && status !== 'permission_denied' &&
       <p className="muted">Paper trading view unavailable. Positions are not shown.</p>}
     {status === 'available' && <>
       <h3>Open paper positions</h3>
@@ -665,10 +712,22 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
   }));
   const [view, setView] = useState<SectionKey>('overview');
   const [gateNotice, setGateNotice] = useState('');
+  const [loadedAt, setLoadedAt] = useState<number | null>(null);
+  const [now, setNow] = useState(Date.now());
   const requestId = useRef(0);
+  const pending = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const clock = setInterval(() => setNow(Date.now()), 1000);
+    return () => { clearInterval(clock); pending.current?.abort(); };
+  }, []);
 
   const load = useCallback(async (bearer: string) => {
     const id = ++requestId.current;
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    setLoadedAt(null);
     setSections(prev => {
       const next = { ...prev };
       (Object.keys(next) as SectionKey[]).forEach(key => { next[key] = { status: 'loading' }; });
@@ -676,11 +735,13 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
     });
     const entries = await Promise.all(
       (Object.entries(SECTION_PATHS) as [SectionKey, string][]).map(
-        async ([key, path]) => [key, await fetchSection(apiBase, path, bearer)] as const,
+        async ([key, path]) => [key, await fetchSection(apiBase, path, bearer, controller.signal)] as const,
       ),
     );
     if (id !== requestId.current) return;
     setSections(Object.fromEntries(entries) as Record<SectionKey, Section>);
+    setLoadedAt(Date.now());
+    setNow(Date.now());
   }, [apiBase]);
 
   const connect = (event: React.FormEvent) => {
@@ -697,6 +758,8 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
   };
   const disconnect = () => {
     requestId.current += 1;
+    pending.current?.abort();
+    setLoadedAt(null);
     setToken(null);
     setSections({
       overview: { status: 'idle' }, monitoring: { status: 'idle' }, operations: { status: 'idle' }, network: { status: 'idle' },
@@ -713,11 +776,11 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
   const trading = sections.trading.data;
   const risk = sections.risk.data;
   const alerts = sections.alerts.data;
-  const adapters = Array.isArray(feeds?.adapters) ? feeds.adapters as JsonObject[] : null;
-  const flags = Array.isArray(risk?.flags) ? risk.flags as JsonObject[] : null;
-  const activeAlerts = Array.isArray(alerts?.active) ? alerts.active as JsonObject[] : null;
-  const acknowledgedAlerts = Array.isArray(alerts?.acknowledged) ? alerts.acknowledged as JsonObject[] : null;
-  const positions = Array.isArray(paper?.positions) ? paper.positions as JsonObject[] : null;
+  const adapters = objectRows(feeds?.adapters);
+  const flags = objectRows(risk?.flags);
+  const activeAlerts = objectRows(alerts?.active);
+  const acknowledgedAlerts = objectRows(alerts?.acknowledged);
+  const positions = objectRows(paper?.positions);
   const outbox = (network?.outbox as JsonObject | undefined);
   const peerHealth = network?.peer_health as JsonObject | undefined;
   const localLiveNode = network?.local_live_node as JsonObject | undefined;
@@ -781,21 +844,25 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
         <div className="eyebrow">Authenticated / read-only / paper</div>
         <h1>{view}</h1>
       </div><div className="pill">◉ No live trading</div></div>
+      {loadedAt !== null && (now - loadedAt > 60_000
+        ? <p role="alert" className="notice">Snapshot loaded at {new Date(loadedAt).toISOString()} is stale.
+            Balances, health and alerts below may have changed; Refresh before acting on them.</p>
+        : <p className="muted">Snapshot loaded at {new Date(loadedAt).toISOString()}. Refresh for current state.</p>)}
 
       {view === 'overview' && <section className="panel" aria-label="Overview">
         {renderSection('overview', <div className="settings">
-          <div className="setting"><span>Ingestion kill switch</span><span>{String(overview?.ingestion_enabled)}</span></div>
+          <div className="setting"><span>Ingestion kill switch</span><span>{boolText(overview?.ingestion_enabled)}</span></div>
           <div className="setting"><span>Feed adapters (suspended)</span><span>
-            {String((overview?.feeds as JsonObject | undefined)?.adapter_count ?? '—')} ({String((overview?.feeds as JsonObject | undefined)?.suspended_count ?? '—')})
+            {countText((overview?.feeds as JsonObject | undefined)?.adapter_count)} ({countText((overview?.feeds as JsonObject | undefined)?.suspended_count)})
           </span></div>
-          <div className="setting"><span>Stale quality reviews</span><span>{String((overview?.feeds as JsonObject | undefined)?.stale_review_count ?? '—')}</span></div>
-          <div className="setting"><span>Paper ledger initialized</span><span>{String(overview?.paper_initialized)}</span></div>
-          <div className="setting"><span>Active alerts</span><span>{String(overview?.active_alert_count ?? '—')}</span></div>
-          <div className="setting"><span>Risk flags</span><span>{String(overview?.risk_flag_count ?? '—')}</span></div>
-          <div className="setting"><span>Live trading authorized</span><span>{String(overview?.live_trading_authorized)}</span></div>
+          <div className="setting"><span>Stale quality reviews</span><span>{countText((overview?.feeds as JsonObject | undefined)?.stale_review_count)}</span></div>
+          <div className="setting"><span>Paper ledger initialized</span><span>{boolText(overview?.paper_initialized)}</span></div>
+          <div className="setting"><span>Active alerts</span><span>{countText(overview?.active_alert_count)}</span></div>
+          <div className="setting"><span>Risk flags</span><span>{countText(overview?.risk_flag_count)}</span></div>
+          <div className="setting"><span>Live trading authorized</span><span>{overview?.live_trading_authorized === false ? 'false' : 'Unavailable'}</span></div>
           <div className="setting"><span>Peer health</span><span>{overview?.peer_health === 'enrolled_registry' ? 'Enrolled registry' : 'unavailable'}</span></div>
-          <div className="setting"><span>Enrolled peers</span><span>{overview?.peer_health === 'enrolled_registry' && typeof overview?.enrolled_peer_count === 'number' ? String(overview.enrolled_peer_count) : 'Unavailable'}</span></div>
-          <div className="setting"><span>Outbox pending</span><span>{overview?.outbox_pending == null ? 'Unavailable' : String(overview.outbox_pending)}</span></div>
+          <div className="setting"><span>Enrolled peers</span><span>{overview?.peer_health === 'enrolled_registry' ? countText(overview?.enrolled_peer_count) : 'Unavailable'}</span></div>
+          <div className="setting"><span>Outbox pending</span><span>{countText(overview?.outbox_pending)}</span></div>
         </div>)}
       </section>}
 
@@ -846,7 +913,7 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
           {localLiveNode?.status === 'observed' ? <>
             <p className="muted">Fresh loopback /health response from one configured node. Not a network-wide peer count or an authenticated health attestation.</p>
             <div className="settings">
-              <div className="setting"><span>Ready</span><span>{String(localLiveNode.ready)}</span></div>
+              <div className="setting"><span>Ready</span><span>{boolText(localLiveNode.ready)}</span></div>
               <div className="setting"><span>Connected peers (local node)</span><span>{countText(localLiveNode.connected_peers)}</span></div>
               <div className="setting"><span>Bootstrap peers connected</span><span>{countText(localLiveNode.bootstrap_peers_connected)}</span></div>
               <div className="setting"><span>Relay reservations</span><span>{countText(localLiveNode.relay_reservations)}</span></div>
@@ -875,8 +942,8 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
             ? 'Per-peer metrics failed local validation. No delivery or latency counts are shown.'
             : peerMetricsUnavailableCopy(localPeerMetrics)}</p>}
           <div className="settings">
-            <div className="setting"><span>Ingestion enabled</span><span>{String(network?.ingestion_enabled)}</span></div>
-            <div className="setting"><span>Outbox configured</span><span>{String(outbox?.configured ?? false)}</span></div>
+            <div className="setting"><span>Ingestion enabled</span><span>{boolText(network?.ingestion_enabled)}</span></div>
+            <div className="setting"><span>Outbox configured</span><span>{boolText(outbox?.configured)}</span></div>
             <div className="setting"><span>Outbox pending</span><span>{countOrUnavailable(outbox, 'pending')}</span></div>
             <div className="setting"><span>Outbox rejected</span><span>{countOrUnavailable(outbox, 'rejected')}</span></div>
             <div className="setting"><span>Outbox delivered</span><span>{countOrUnavailable(outbox, 'delivered')}</span></div>
@@ -892,11 +959,16 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
       {view === 'feeds' && <section className="panel" aria-label="Feeds">
         {renderSection('feeds', <>
           {adapters === null && <p className="muted">Adapters unavailable.</p>}
-          {adapters?.map(adapter => {
-            const review = adapter.quality_review as JsonObject | undefined;
-            const name = String(adapter.adapter);
-            return <div className="setting" key={name}>
-              <span>{name} · {((adapter.instruments as string[]) || []).join(', ')} · review {String(review?.status)} ({review?.fresh ? 'fresh' : 'stale'}){adapter.suspended ? ' · SUSPENDED' : ''}</span>
+          {adapters?.map((adapter, index) => {
+            const review = adapter.quality_review && typeof adapter.quality_review === 'object'
+              ? adapter.quality_review as JsonObject : undefined;
+            const name = textOrUnavailable(adapter.adapter, 128);
+            const instruments = Array.isArray(adapter.instruments)
+              ? adapter.instruments.filter(item => typeof item === 'string').join(', ')
+              : 'Unavailable';
+            const freshness = review?.fresh === true ? 'fresh' : review?.fresh === false ? 'stale' : 'unavailable';
+            return <div className="setting" key={`${name}-${index}`}>
+              <span>{name} · {instruments} · review {textOrUnavailable(review?.status, 64)} ({freshness}){adapter.suspended === true ? ' · SUSPENDED' : adapter.suspended === false ? '' : ' · suspension state unavailable'}</span>
             </div>;
           })}
           {adapters?.length === 0 && <p className="muted">No adapters registered.</p>}
@@ -907,24 +979,25 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
         {renderSection('paper', paper?.source_ledger === 'canonical_execution' &&
           (paper?.reconciliation as JsonObject | undefined)?.passed !== true
           ? <p role="note">Paper account reconciliation unavailable or failed. Balances, positions and P&amp;L are unavailable.</p>
-          : paper?.initialized ? <>
+          : paper?.initialized === true ? <>
           <p className="muted">{paper?.source_ledger === 'canonical_execution'
             ? 'Paper execution account · reconciled orders, fills and balances.'
             : 'Legacy synthetic account · open orders are not stored.'}</p>
           <div className="settings">
-            <div className="setting"><span>Mode</span><span>{String(paper?.mode)}</span></div>
-            <div className="setting"><span>Cash</span><span>{String(paper?.cash)}</span></div>
-            <div className="setting"><span>Paper fills</span><span>{String(paper?.fill_count)}</span></div>
+            <div className="setting"><span>Mode</span><span>{PAPER_MODES[String(paper?.mode)] ?? 'Unavailable'}</span></div>
+            <div className="setting"><span>Cash</span><span>{moneyText(paper?.cash)}</span></div>
+            <div className="setting"><span>Paper fills</span><span>{countText(paper?.fill_count)}</span></div>
             <div className="setting"><span>Open orders</span><span>{Array.isArray(paper?.open_orders) ? paper.open_orders.length : 'Unavailable'}</span></div>
-            <div className="setting"><span>Cost basis</span><span>{paper?.cost_basis_gross == null ? 'Unavailable' : String(paper.cost_basis_gross)}</span></div>
-            <div className="setting"><span>Market value</span><span>{paper?.market_value == null ? 'Unavailable without marks' : String(paper.market_value)}</span></div>
-            <div className="setting"><span>Realized P&amp;L</span><span>{String((paper?.pnl as JsonObject | undefined)?.realized)}</span></div>
-            <div className="setting"><span>Unrealized P&amp;L</span><span>{String((paper?.pnl as JsonObject | undefined)?.unrealized ?? 'Unavailable without marks')}</span></div>
-            <div className="setting"><span>Equity</span><span>{String((paper?.pnl as JsonObject | undefined)?.equity ?? 'Unavailable without marks')}</span></div>
+            <div className="setting"><span>Cost basis</span><span>{paper?.cost_basis_gross == null ? 'Unavailable' : moneyText(paper.cost_basis_gross)}</span></div>
+            <div className="setting"><span>Market value</span><span>{paper?.marks_available !== true || paper?.market_value == null ? 'Unavailable without marks' : moneyText(paper.market_value)}</span></div>
+            <div className="setting"><span>Realized P&amp;L</span><span>{moneyText((paper?.pnl as JsonObject | undefined)?.realized)}</span></div>
+            <div className="setting"><span>Unrealized P&amp;L</span><span>{paper?.marks_available !== true || (paper?.pnl as JsonObject | undefined)?.unrealized == null ? 'Unavailable without marks' : moneyText((paper?.pnl as JsonObject).unrealized)}</span></div>
+            <div className="setting"><span>Equity</span><span>{paper?.marks_available !== true || (paper?.pnl as JsonObject | undefined)?.equity == null ? 'Unavailable without marks' : moneyText((paper?.pnl as JsonObject).equity)}</span></div>
+            <div className="setting"><span>Live trading authorized</span><span>{paper?.live_trading_authorized === false ? 'false' : 'Unavailable'}</span></div>
           </div>
           {positions === null && <p className="muted">Positions unavailable.</p>}
-          {positions?.map(position => <p key={String(position.symbol)} className="muted">
-            {String(position.symbol)}: {String(position.quantity)} units · average cost {String(position.average_cost)}
+          {positions?.map((position, index) => <p key={index} className="muted">
+            {textOrUnavailable(position.symbol, 64)}: {moneyText(position.quantity)} units · average cost {moneyText(position.average_cost)}
           </p>)}
           {positions?.length === 0 && <p className="muted">No open paper positions.</p>}
           <h3>Recent paper fills</h3>
@@ -942,13 +1015,13 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
       {view === 'risk' && <section className="panel" aria-label="Risk">
         {renderSection('risk', <>
           <div className="settings">
-            <div className="setting"><span>Risk gate</span><span>{String(risk?.risk_gate)}</span></div>
-            <div className="setting"><span>Exposure</span><span>{risk?.exposure === 'unavailable_without_marks' ? 'Unavailable without marks' : String(risk?.exposure ?? 'Unavailable')}</span></div>
-            <div className="setting"><span>Cost basis</span><span>{risk?.cost_basis_gross == null ? 'Unavailable' : String(risk.cost_basis_gross)}</span></div>
+            <div className="setting"><span>Risk gate</span><span>{risk?.risk_gate === 'enforced' ? 'enforced' : 'Unavailable'}</span></div>
+            <div className="setting"><span>Exposure</span><span>{risk?.exposure === 'unavailable_without_marks' ? 'Unavailable without marks' : moneyText(risk?.exposure)}</span></div>
+            <div className="setting"><span>Cost basis</span><span>{risk?.cost_basis_gross == null ? 'Unavailable' : moneyText(risk.cost_basis_gross)}</span></div>
           </div>
           {flags === null && <p className="muted">Risk flags unavailable.</p>}
-          {flags?.map(flag => <p key={`${flag.kind}:${flag.key}`} className="notice">
-            [{String(flag.severity)}] {String(flag.message)}
+          {flags?.map((flag, index) => <p key={index} className="notice">
+            [{textOrUnavailable(flag.severity, 32)}] {textOrUnavailable(flag.message, 500)}
           </p>)}
           {flags?.length === 0 && <p className="status">No active risk flags.</p>}
         </>)}
@@ -969,13 +1042,13 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
               : 'Alert durability unavailable.'}</p>
           <p className="muted">Active count: {countText(alerts?.active_count)} · Acknowledged count: {countText(alerts?.acknowledged_count)}</p>
           {activeAlerts === null && <p className="muted">Active alerts unavailable.</p>}
-          {activeAlerts?.map(alert => <div className="setting" key={String(alert.alert_id)}>
-            <span>[{String(alert.severity)}] {String(alert.message)} · {String(alert.raised_at ?? 'time unavailable')}</span>
+          {activeAlerts?.map((alert, index) => <div className="setting" key={index}>
+            <span>[{textOrUnavailable(alert.severity, 32)}] {textOrUnavailable(alert.message, 500)} · {timeText(alert.raised_at)}</span>
           </div>)}
           {activeAlerts?.length === 0 && <p className="status">No active alerts.</p>}
           {acknowledgedAlerts === null && <p className="muted">Acknowledged alerts unavailable.</p>}
-          {acknowledgedAlerts?.map(alert => <p key={`ack-${String(alert.alert_id)}`} className="muted">
-            Acknowledged: {String(alert.alert_id)} by {String(alert.acknowledged_by)}
+          {acknowledgedAlerts?.map((alert, index) => <p key={index} className="muted">
+            Acknowledged: {textOrUnavailable(alert.alert_id, 128)} by {textOrUnavailable(alert.acknowledged_by, 64)}
           </p>)}
           {acknowledgedAlerts?.length === 0 && <p className="muted">No acknowledged alerts.</p>}
         </>)}

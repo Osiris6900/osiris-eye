@@ -2,6 +2,9 @@ import React, { useEffect, useState } from 'react';
 
 export type PaperPipelineStatus = {
   mode: 'offline-paper';
+  live_execution: false;
+  live_trading_authorized: false;
+  broker_order_submitted: false;
   feed: 'valid' | 'stale' | 'missing';
   proposal: 'approved' | 'rejected' | 'none';
   risk: 'pass' | 'blocked' | 'halted';
@@ -20,6 +23,84 @@ export type PaperPipelineStatus = {
   valuation_warnings?: string[];
 };
 
+const MONEY = /^-?\d+(\.\d+)?$/;
+const money = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= 40 && MONEY.test(value);
+const record = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : null;
+const shortText = (value: unknown, max = 200): value is string =>
+  typeof value === 'string' && value.length <= max;
+
+/**
+ * Fail-closed shape check. Gate words must be exact enum values (a
+ * truthy string such as reconciliation.passed="false" must never
+ * unlock balances), every live flag must be exactly false, and money
+ * must be canonical decimal text before any of it is rendered.
+ */
+export function parsePaperPipelineStatus(value: unknown): PaperPipelineStatus {
+  const data = record(value);
+  if (!data || data.mode !== 'offline-paper'
+      || data.live_execution !== false || data.live_trading_authorized !== false
+      || data.broker_order_submitted !== false
+      || !['valid', 'stale', 'missing'].includes(String(data.feed))
+      || !['approved', 'rejected', 'none'].includes(String(data.proposal))
+      || !['pass', 'blocked', 'halted'].includes(String(data.risk))
+      || !['filled', 'pending', 'none'].includes(String(data.order))
+      || !shortText(data.instrument, 64) || !shortText(data.timestamp, 64)
+      || (data.source !== undefined && !shortText(data.source))
+      || (data.detail !== undefined && !shortText(data.detail, 500))) {
+    throw new Error('invalid status');
+  }
+  if (data.intent != null) {
+    const intent = record(data.intent);
+    if (!intent
+        || (intent.side !== undefined && !shortText(intent.side, 16))
+        || (intent.status !== undefined && !shortText(intent.status, 64))
+        || (intent.quantity !== undefined
+          && !(typeof intent.quantity === 'number' && Number.isFinite(intent.quantity)))
+        || (intent.reference_price !== undefined
+          && !(typeof intent.reference_price === 'number' && Number.isFinite(intent.reference_price)))) {
+      throw new Error('invalid status');
+    }
+  }
+  if (data.reconciliation != null) {
+    const reconciliation = record(data.reconciliation);
+    if (!reconciliation || typeof reconciliation.passed !== 'boolean'
+        || (reconciliation.breaks !== undefined
+          && !(Array.isArray(reconciliation.breaks)
+            && reconciliation.breaks.every(item => shortText(item, 128))))) {
+      throw new Error('invalid status');
+    }
+  }
+  if (data.cash != null && !money(data.cash)) throw new Error('invalid status');
+  if (data.pnl != null) {
+    const pnl = record(data.pnl);
+    if (!pnl || !money(pnl.realized)
+        || (pnl.unrealized != null && !money(pnl.unrealized))
+        || (pnl.equity != null && !money(pnl.equity))) throw new Error('invalid status');
+  }
+  if (data.fill_count !== undefined
+      && !(typeof data.fill_count === 'number' && Number.isSafeInteger(data.fill_count)
+        && data.fill_count >= 0)) throw new Error('invalid status');
+  if (data.positions != null) {
+    if (!Array.isArray(data.positions) || !data.positions.every(item => {
+      const position = record(item);
+      return position && shortText(position.symbol, 64) && position.symbol.length > 0
+        && money(position.quantity) && money(position.average_cost);
+    })) throw new Error('invalid status');
+  }
+  if (data.valuation_as_of != null && !shortText(data.valuation_as_of, 64)) {
+    throw new Error('invalid status');
+  }
+  if (data.valuation_warnings !== undefined
+      && !(Array.isArray(data.valuation_warnings)
+        && data.valuation_warnings.every(item => shortText(item, 200)))) {
+    throw new Error('invalid status');
+  }
+  return data as PaperPipelineStatus;
+}
+
 /** Read-only backend state, not a live broker or exchange connection. */
 export function PaperPipelinePanel() {
   const [status, setStatus] = useState<PaperPipelineStatus | null>(null);
@@ -32,13 +113,11 @@ export function PaperPipelinePanel() {
       if (pending) return;
       pending = true;
       try {
-        const response = await fetch('/api/paper/pipeline/status', { signal: controller.signal });
+        const response = await fetch('/api/paper/pipeline/status', {
+          signal: controller.signal, cache: 'no-store',
+        });
         if (!response.ok) throw new Error('backend unavailable');
-        const data = await response.json() as PaperPipelineStatus;
-        if (data.mode !== 'offline-paper' || typeof data.feed !== 'string'
-            || typeof data.proposal !== 'string' || typeof data.risk !== 'string'
-            || typeof data.order !== 'string'
-            || (data.positions != null && !Array.isArray(data.positions))) throw new Error('invalid status');
+        const data = parsePaperPipelineStatus(await response.json());
         if (active) { setStatus(data); setError(''); }
       } catch {
         if (active && !controller.signal.aborted) { setStatus(null); setError('Backend unavailable or authorization required'); }
@@ -73,8 +152,8 @@ export function PaperPipelinePanel() {
       {!status.reconciliation.passed && status.reconciliation.breaks?.length
         ? ` · ${status.reconciliation.breaks.join(', ')}` : ''}
     </p>}
-    {status?.cash != null && status.positions && status.reconciliation?.passed ? <div role="group" aria-label="Paper execution ledger">
-      <p>Paper cash: {status.cash} · Paper fills: {status.fill_count ?? 0} · Realized P&amp;L: {status.pnl?.realized ?? '—'}</p>
+    {status?.cash != null && status.positions && status.reconciliation?.passed === true ? <div role="group" aria-label="Paper execution ledger">
+      <p>Paper cash: {status.cash} · Paper fills: {status.fill_count ?? 'Unavailable'} · Realized P&amp;L: {status.pnl?.realized ?? '—'}</p>
       <p>Unrealized P&amp;L: {status.pnl?.unrealized ?? 'Unavailable without fresh marks'} · Equity: {status.pnl?.equity ?? 'Unavailable without fresh marks'}</p>
       {status.valuation_as_of && <p>Valuation as of: {status.valuation_as_of}</p>}
       {!!status.valuation_warnings?.length && <p>Valuation: {status.valuation_warnings.join(', ')}</p>}

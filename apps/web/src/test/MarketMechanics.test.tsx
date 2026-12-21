@@ -36,6 +36,10 @@ test('recovers from auth errors and sends the memory-only token to both requests
   expect(fetcher.mock.calls[2][1].headers.Authorization).toBe('Bearer test-token');
   expect(localStorage.length).toBe(0);
   expect(sessionStorage.length).toBe(0);
+  // Applied credential does not linger in the input, and authenticated
+  // requests bypass HTTP caches.
+  expect(screen.getByLabelText('Token for a protected research API')).toHaveValue('');
+  expect(fetcher.mock.calls.every(call => call[1].cache === 'no-store')).toBe(true);
 });
 
 test('invalid input stays local and failed calculations show the API error', async () => {

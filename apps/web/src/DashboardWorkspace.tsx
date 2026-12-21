@@ -25,7 +25,7 @@ function PaperAccount({ data }: { data: Dashboard }) {
         ['Equity', paper.marks_available === true ? amount(pnl?.equity) : 'Unavailable'],
         ['Market value', paper.marks_available === true ? amount(paper.market_value) : 'Unavailable'], ['Paper fills', count(paper.fill_count)],
       ]}/>
-      <p>Ledger reconciliation: PASS · {paper.kill_switch_active === true ? 'Paper execution halted' : 'Paper account only'}</p>
+      <p>Ledger reconciliation: PASS · {paper.kill_switch_active === true ? 'Paper execution halted' : paper.kill_switch_active === false ? 'Paper account only' : 'Paper halt state unavailable'}</p>
       {paper.marks_available !== true && <p>Fresh marks unavailable. Unrealized P&amp;L and equity are withheld.</p>}
       {typeof paper.valuation_as_of === 'string' && <p>Valuation as of: {paper.valuation_as_of}</p>}
       <div className="dashboard-table"><table><caption>Canonical positions</caption><thead><tr><th>Symbol</th><th>Quantity</th><th>Average cost</th></tr></thead>
@@ -81,7 +81,7 @@ function Feeds({ data }: { data: Dashboard }) {
       ['Registered feed entitlements', count(data.feeds.adapter_count)],
       ['Suspended feeds', count(data.feeds.suspended_count)], ['Stale quality reviews', count(data.feeds.stale_review_count)],
     ]}/>
-    {rows(data.feeds.adapters).map((feed, i) => <p key={i}>{textValue(feed.adapter)} · {feed.suspended === true ? 'Suspended' : 'Registered'} · quality review {object(feed.quality_review)?.fresh === true ? 'fresh' : 'stale or unavailable'}</p>)}
+    {rows(data.feeds.adapters).map((feed, i) => <p key={i}>{textValue(feed.adapter)} · {feed.suspended === true ? 'Suspended' : feed.suspended === false ? 'Registered' : 'Suspension state unavailable'} · quality review {object(feed.quality_review)?.fresh === true ? 'fresh' : 'stale or unavailable'}</p>)}
     <div className="dashboard-table"><table><caption>Configured market adapters</caption><thead><tr><th>Provider</th><th>Source mode</th><th>Asset classes</th><th>Request capability</th></tr></thead>
       <tbody>{data.providers.map(p => <tr key={p.provider}><td>{p.provider}</td><td>{p.mode}</td><td>{p.supported_asset_classes.join(', ')}</td><td>{p.available ? 'Configured' : 'Unavailable'}</td></tr>)}</tbody></table></div>
     <p className="muted">Adapter configuration does not verify upstream connectivity, real-time coverage or redistribution rights.</p>
