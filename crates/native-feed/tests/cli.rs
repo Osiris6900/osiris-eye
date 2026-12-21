@@ -33,15 +33,25 @@ fn run(files: &[PathBuf]) -> serde_json::Value {
 }
 
 #[test]
-fn sequence_restart_in_second_file_is_not_a_duplicate() {
-    // Each capture file restarts its sequence numbers. Carrying the
-    // last-seen sequence across files dropped the second file's ticks.
+fn same_sequence_via_second_path_is_a_duplicate() {
+    // Multipath deduplication (PLATFORM20 W20; scripts/test_native_feed_process.py):
+    // one symbol per invocation, so identical sequences arriving via a
+    // second capture path are duplicates, not a per-file restart.
     let a = capture("a.bin", &[10, 11, 12]);
     let b = capture("b.bin", &[10, 11, 12]);
     let out = run(&[a, b]);
-    assert_eq!(out["processed"], 6);
-    assert_eq!(out["duplicates_or_out_of_order"], 0);
+    assert_eq!(out["processed"], 3);
+    assert_eq!(out["duplicates_or_out_of_order"], 3);
     assert_eq!(out["live_execution"], false);
+}
+
+#[test]
+fn continuing_sequence_in_second_file_is_accepted() {
+    let a = capture("c.bin", &[10, 11, 12]);
+    let b = capture("d.bin", &[13, 14]);
+    let out = run(&[a, b]);
+    assert_eq!(out["processed"], 5);
+    assert_eq!(out["duplicates_or_out_of_order"], 0);
 }
 
 #[test]

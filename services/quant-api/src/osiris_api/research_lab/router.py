@@ -765,10 +765,16 @@ def r_replay_admit(p: dict[str, Any] = Body(...)):
 @router.post("/gated/experiments/get", dependencies=_GATED)
 def r_exp_get(p: dict[str, Any] = Body(...)):
     _fields(p, ("experiment_id",))
+    # Canonical IDs are the full 64-hex SHA-256 (registry v2, #566); the
+    # 16-hex legacy prefix is accepted for lookup only when unambiguous
+    # (registry._resolve_key). Requiring 16 here rejected every ID that
+    # /experiments/record actually returns.
     if not isinstance(p["experiment_id"], str) \
-            or not re.fullmatch(r"[0-9a-f]{16}", p["experiment_id"]):
-        _bad("experiment_id must be a 16-char hex id")
-    record = _reg.get(p["experiment_id"])
+            or not re.fullmatch(r"[0-9a-f]{16}|[0-9a-f]{64}",
+                                p["experiment_id"]):
+        _bad("experiment_id must be a 64-char hex id "
+             "(or unambiguous 16-char legacy prefix)")
+    record = _guarded(_reg.get, p["experiment_id"])
     if record is None:
         raise HTTPException(status_code=404, detail="experiment_not_found")
     return {"experiment_id": p["experiment_id"], **record, **_FLAGS}

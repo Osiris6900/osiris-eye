@@ -65,12 +65,12 @@ fn run() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         }));
     }
     let (mut accepted, mut rejected, mut duplicates) = (0u64, 0u64, 0u64);
+    // Multipath sequence deduplication (PLATFORM20 W20): one symbol per
+    // invocation, and multiple files are redundant paths of the same feed,
+    // so `last` deliberately spans files — a sequence already accepted via
+    // an earlier path is a duplicate, not a restart.
+    let mut last = None;
     for (file, map) in maps.iter().enumerate() {
-        // Sequence numbers are per capture file (one symbol per
-        // invocation, but each file restarts its sequence); carrying
-        // `last` across files dropped every tick of later files whose
-        // sequence did not continue the previous file's.
-        let mut last = None;
         for offset in (0..map.len()).step_by(28) {
             let Ok(tick) = TickView::parse(&map[offset..offset + 28]) else { rejected += 1; continue; };
             let sequence = tick.sequence();
