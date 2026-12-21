@@ -1,0 +1,136 @@
+"""#414 Derivatives slice — Black-Scholes pricing, Greeks, implied vol.
+
+Pure deterministic mathematics on caller-supplied (synthetic/research)
+inputs: European options with continuous dividend yield.  No market data
+is fetched, no contract is traded, and invalid inputs raise rather than
+returning a plausible-looking number (fail-closed).  Expiry (T=0) settles
+to intrinsic value; implied volatility refuses prices outside the
+no-arbitrage bounds instead of extrapolating.
+"""
+import math
+from typing import Dict
+
+_SQRT2 = math.sqrt(2.0)
+
+
+def _norm_cdf(x: float) -> float:
+    return 0.5 * (1.0 + math.erf(x / _SQRT2))
+
+
+def _norm_pdf(x: float) -> float:
+    return math.exp(-0.5 * x * x) / math.sqrt(2.0 * math.pi)
+
+
+def _validate(spot, strike, years, rate, vol, dividend_yield, kind):
+    for name, value in (("spot", spot), ("strike", strike),
+                        ("years", years), ("rate", rate), ("vol", vol),
+                        ("dividend_yield", dividend_yield)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value):
+            raise ValueError(f"{name} must be a finite number")
+    if spot <= 0 or strike <= 0:
+        raise ValueError("spot and strike must be > 0")
+    if years < 0:
+        raise ValueError("years to expiry must be >= 0")
+    if vol < 0:
+        raise ValueError("vol must be >= 0")
+    if kind not in ("call", "put"):
+        raise ValueError("kind must be 'call' or 'put'")
+
+
+def expiration_payoff(spot, strike, kind) -> float:
+    """Intrinsic value at expiry (per unit of underlying)."""
+    _validate(spot, strike, 0.0, 0.0, 0.0, 0.0, kind)
+    return max(spot - strike, 0.0) if kind == "call" \
+        else max(strike - spot, 0.0)
+
+
+def price_and_greeks(spot, strike, years, rate, vol,
+                     dividend_yield=0.0, kind="call") -> Dict:
+    """Black-Scholes price and Greeks (vega/rho per 1.00, theta per year)."""
+    _validate(spot, strike, years, rate, vol, dividend_yield, kind)
+    spot, strike, years, rate, vol, q = (float(spot), float(strike),
+                                         float(years), float(rate),
+                                         float(vol), float(dividend_yield))
+    sign = 1.0 if kind == "call" else -1.0
+    if years == 0.0:
+        intrinsic = expiration_payoff(spot, strike, kind)
+        delta = sign * (1.0 if intrinsic > 0 else 0.0)
+        return {"price": intrinsic, "delta": delta, "gamma": 0.0,
+                "vega": 0.0, "theta": 0.0, "rho": 0.0, "kind": kind,
+                "expired": True, "live_execution": False,
+                "live_trading_authorized": False}
+    if vol == 0.0:
+        # Deterministic forward: discounted intrinsic of the forward price.
+        forward = spot * math.exp((rate - q) * years)
+        price = math.exp(-rate * years) * expiration_payoff(
+            forward, strike, kind)
+        in_money = (forward > strike) if kind == "call" \
+            else (forward < strike)
+        delta = sign * math.exp(-q * years) if in_money else 0.0
+        return {"price": price, "delta": delta, "gamma": 0.0, "vega": 0.0,
+                "theta": 0.0, "rho": 0.0, "kind": kind, "expired": False,
+                "live_execution": False, "live_trading_authorized": False}
+
+    sqrt_t = math.sqrt(years)
+    d1 = (math.log(spot / strike)
+          + (rate - q + 0.5 * vol * vol) * years) / (vol * sqrt_t)
+    d2 = d1 - vol * sqrt_t
+    disc_q, disc_r = math.exp(-q * years), math.exp(-rate * years)
+    price = sign * (spot * disc_q * _norm_cdf(sign * d1)
+                    - strike * disc_r * _norm_cdf(sign * d2))
+    delta = sign * disc_q * _norm_cdf(sign * d1)
+    gamma = disc_q * _norm_pdf(d1) / (spot * vol * sqrt_t)
+    vega = spot * disc_q * _norm_pdf(d1) * sqrt_t
+    theta = (-(spot * disc_q * _norm_pdf(d1) * vol) / (2.0 * sqrt_t)
+             - sign * rate * strike * disc_r * _norm_cdf(sign * d2)
+             + sign * q * spot * disc_q * _norm_cdf(sign * d1))
+    rho = sign * strike * years * disc_r * _norm_cdf(sign * d2)
+    return {"price": price, "delta": delta, "gamma": gamma, "vega": vega,
+            "theta": theta, "rho": rho, "kind": kind, "expired": False,
+            "live_execution": False, "live_trading_authorized": False}
+
+
+def put_call_parity_residual(spot, strike, years, rate,
+                             dividend_yield=0.0, vol=0.2) -> float:
+    """C - P - (S e^{-qT} - K e^{-rT}); zero (to float error) if consistent."""
+    call = price_and_greeks(spot, strike, years, rate, vol,
+                            dividend_yield, "call")["price"]
+    put = price_and_greeks(spot, strike, years, rate, vol,
+                           dividend_yield, "put")["price"]
+    return call - put - (spot * math.exp(-dividend_yield * years)
+                         - strike * math.exp(-rate * years))
+
+
+def implied_vol(market_price, spot, strike, years, rate,
+                dividend_yield=0.0, kind="call") -> Dict:
+    """Bisection implied vol; refuses prices outside no-arbitrage bounds."""
+    _validate(spot, strike, years, rate, 0.0, dividend_yield, kind)
+    if isinstance(market_price, bool) \
+            or not isinstance(market_price, (int, float)) \
+            or not math.isfinite(market_price) or market_price < 0:
+        raise ValueError("market_price must be finite and >= 0")
+    if years == 0.0:
+        raise ValueError("implied vol is undefined at expiry")
+    lower = price_and_greeks(spot, strike, years, rate, 0.0,
+                             dividend_yield, kind)["price"]
+    upper = (spot * math.exp(-dividend_yield * years) if kind == "call"
+             else strike * math.exp(-rate * years))
+    if market_price < lower - 1e-12 or market_price > upper + 1e-12:
+        return {"pass": False, "reason": "price_outside_no_arbitrage_bounds",
+                "lower_bound": lower, "upper_bound": upper,
+                "live_execution": False, "live_trading_authorized": False}
+    lo, hi = 0.0, 5.0
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        price = price_and_greeks(spot, strike, years, rate, mid,
+                                 dividend_yield, kind)["price"]
+        if price < market_price:
+            lo = mid
+        else:
+            hi = mid
+        if hi - lo < 1e-12:
+            break
+    return {"pass": True, "implied_vol": 0.5 * (lo + hi),
+            "lower_bound": lower, "upper_bound": upper,
+            "live_execution": False, "live_trading_authorized": False}
