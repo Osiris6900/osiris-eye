@@ -163,6 +163,13 @@ def run_leakage_adjusted_walk_forward(
                     "target": row["target"],
                     "position": 1 if prediction > 0 else 0,
                 })
+            # Baselines face the identical cost schedule and fold boundaries:
+            # always-long pays entry plus terminal liquidation, always-flat
+            # earns and pays nothing. Without them a positive net return
+            # cannot be distinguished from simply holding the asset.
+            always_long = [
+                {**decision, "prediction": 1.0, "position": 1} for decision in decisions
+            ]
             folds.append({
                 "test_start_index": start,
                 "test_end_index": start + test_size,
@@ -174,20 +181,38 @@ def run_leakage_adjusted_walk_forward(
                 "artifact_sha256": artifact["artifact_sha256"],
                 "decisions": decisions,
                 "costs": {str(cost): _fold_costs(decisions, cost) for cost in costs},
+                "baselines": {
+                    "always_long": {
+                        str(cost): _fold_costs(always_long, cost) for cost in costs
+                    },
+                    "always_flat_net_return": 0.0,
+                },
             })
     if not folds:
         raise ValueError("insufficient_walk_forward_folds")
     covered = folds[-1]["test_end_index"]
     aggregate = {}
+    baseline_aggregate = {}
     for cost in costs:
         key = str(cost)
         equity = 1.0
+        baseline_equity = 1.0
         for fold in folds:
             equity *= 1.0 + fold["costs"][key]["net_return"]
+            baseline_equity *= 1.0 + fold["baselines"]["always_long"][key]["net_return"]
         aggregate[key] = {
             "net_return": equity - 1.0,
             "unit_turnover": sum(fold["costs"][key]["unit_turnover"] for fold in folds),
             "fixed_cost_sum": sum(fold["costs"][key]["fixed_cost_sum"] for fold in folds),
+            "venue_calibrated": False,
+        }
+        baseline_aggregate[key] = {
+            "always_long_net_return": baseline_equity - 1.0,
+            "always_long_unit_turnover": sum(
+                fold["baselines"]["always_long"][key]["unit_turnover"] for fold in folds
+            ),
+            "always_flat_net_return": 0.0,
+            "strategy_minus_always_long": (equity - 1.0) - (baseline_equity - 1.0),
             "venue_calibrated": False,
         }
     report = {
@@ -226,6 +251,8 @@ def run_leakage_adjusted_walk_forward(
         "borrow_modeled": False,
         "in_sample_metrics": "not_reported",
         "aggregate": aggregate,
+        "baselines": baseline_aggregate,
+        "baseline_rule": "always_long_and_always_flat_same_costs_and_fold_boundaries",
         "independent_leakage_review": False,
         "independent_model_approval": False,
         "t12_accepted": False,

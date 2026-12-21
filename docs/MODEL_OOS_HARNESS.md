@@ -24,6 +24,15 @@ The single frozen artifact's own holdout is not this report. The field
 `frozen_holdout_is_not_this_report` stays true. In-sample metrics are not
 reported.
 
+## Baselines
+
+Every fold and the aggregate also report cost-matched baselines under the
+identical bps schedule and fold boundaries: `always_long` (pays entry plus
+terminal liquidation each fold) and `always_flat` (net return 0), plus
+`strategy_minus_always_long` per cost level. A positive strategy return that
+does not beat always-long is visible as such; baselines are diagnostics, not
+acceptance criteria, and no pass/fail threshold is encoded.
+
 ## Unscored rows
 
 The reserved tail is excluded from every fold. A remainder that does not fill
