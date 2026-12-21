@@ -52,6 +52,7 @@ const KEY_BINDING_TOPIC_NAME: &str = "osiris/e2ee/key-bindings/1";
 const ENCRYPTED_TOPIC_NAME: &str = "osiris/e2ee/messages/1";
 const REVOCATION_SYNC_PAGE_SIZE: usize = 128;
 const MAX_PENDING_REVOCATION_REQUESTS: usize = 256;
+const MAX_REVOCATION_RESPONDERS_PER_REQUEST: usize = 1024;
 const REVOCATION_REQUEST_TTL: Duration = Duration::from_secs(120);
 
 const MAX_REPLAY_CACHE_BYTES: u64 = 64 * 1024 * 1024;
@@ -806,9 +807,35 @@ mod tests {
     #[test] fn pending_revocation_requests_are_bounded() {
         let mut pending = std::collections::HashMap::new();
         for index in 0..(super::MAX_PENDING_REVOCATION_REQUESTS + 10) {
-            super::remember_revocation_request(&mut pending, format!("{index:064x}"));
+            super::remember_revocation_request(&mut pending, format!("{index:064x}"), None);
         }
         assert_eq!(pending.len(), super::MAX_PENDING_REVOCATION_REQUESTS);
+    }
+    #[test] fn broadcast_revocation_request_admits_each_responder_once() {
+        // Live-swarm regression: every mesh peer answers a broadcast
+        // sync request. The empty page from a peer with no records must
+        // not consume the request before the authority's page arrives.
+        let mut pending = std::collections::HashMap::new();
+        let empty_peer = PeerId::random();
+        let authority_peer = PeerId::random();
+        super::remember_revocation_request(&mut pending, "a".repeat(64), None);
+        assert!(super::admit_revocation_response(&mut pending, &"a".repeat(64), empty_peer));
+        assert!(super::admit_revocation_response(&mut pending, &"a".repeat(64), authority_peer));
+        // Replays from either responder are still rejected.
+        assert!(!super::admit_revocation_response(&mut pending, &"a".repeat(64), empty_peer));
+        assert!(!super::admit_revocation_response(&mut pending, &"a".repeat(64), authority_peer));
+        // Unknown request ids never admit.
+        assert!(!super::admit_revocation_response(&mut pending, &"b".repeat(64), authority_peer));
+    }
+    #[test] fn bound_revocation_request_rejects_other_peer_without_consuming() {
+        let mut pending = std::collections::HashMap::new();
+        let expected = PeerId::random();
+        let other = PeerId::random();
+        super::remember_revocation_request(&mut pending, "c".repeat(64), Some(expected));
+        assert!(!super::admit_revocation_response(&mut pending, &"c".repeat(64), other));
+        // The wrong-peer page did not consume the request.
+        assert!(super::admit_revocation_response(&mut pending, &"c".repeat(64), expected));
+        assert!(!super::admit_revocation_response(&mut pending, &"c".repeat(64), expected));
     }
     #[test] fn reconnect_interval_uses_default_when_unset_and_fails_closed_when_invalid() {
         assert_eq!(super::parse_interval_secs(None, "X", 15, 5, 300).unwrap(), 15);
@@ -1472,15 +1499,63 @@ fn revocation_request_id(peer_id: &PeerId, cursor: Option<&str>) -> String {
     format!("{:x}", Sha256::digest(material.as_bytes()))
 }
 
-fn remember_revocation_request(pending: &mut HashMap<String, Instant>, request_id: String) {
+/// One outstanding revocation-sync request.
+///
+/// A request published to the gossip mesh is answered by *every*
+/// subscribed peer with a registry, not just the peer that prompted it:
+/// in a three-node swarm the empty page from a peer with no records
+/// races the authority's page carrying the revocation. Consuming the
+/// request on the first response therefore rejected the legitimate
+/// page as unmatched and the revocation never applied. Instead the
+/// request stays pending for its TTL and each distinct responder is
+/// admitted once (a replayed page from the same responder is still
+/// rejected). When the request was prompted by a specific peer
+/// subscribing (or by a page cursor from a specific responder), only
+/// that peer's response is admitted, and a response from anyone else
+/// neither applies nor consumes the request.
+struct PendingRevocationRequest {
+    created: Instant,
+    expected_responder: Option<PeerId>,
+    responders: HashSet<PeerId>,
+}
+
+fn remember_revocation_request(
+    pending: &mut HashMap<String, PendingRevocationRequest>,
+    request_id: String,
+    expected_responder: Option<PeerId>,
+) {
     let now = Instant::now();
-    pending.retain(|_, created| now.duration_since(*created) <= REVOCATION_REQUEST_TTL);
+    pending.retain(|_, request| now.duration_since(request.created) <= REVOCATION_REQUEST_TTL);
     if pending.len() >= MAX_PENDING_REVOCATION_REQUESTS {
-        if let Some(oldest) = pending.iter().min_by_key(|(_, created)| **created).map(|(id, _)| id.clone()) {
+        if let Some(oldest) = pending.iter().min_by_key(|(_, request)| request.created).map(|(id, _)| id.clone()) {
             pending.remove(&oldest);
         }
     }
-    pending.insert(request_id, now);
+    pending.insert(request_id, PendingRevocationRequest {
+        created: now, expected_responder, responders: HashSet::new(),
+    });
+}
+
+/// Admit one response page for a pending request. Returns false for an
+/// unknown/expired request, a responder other than the expected peer,
+/// a replay from a responder already admitted, or a responder set at
+/// capacity. Admission is recorded only on success, so a rejected
+/// page never consumes the request for the legitimate responder.
+fn admit_revocation_response(
+    pending: &mut HashMap<String, PendingRevocationRequest>,
+    request_id: &str,
+    responder: PeerId,
+) -> bool {
+    let Some(request) = pending.get_mut(request_id) else { return false };
+    if let Some(expected) = request.expected_responder {
+        if expected != responder {
+            return false;
+        }
+    }
+    if request.responders.len() >= MAX_REVOCATION_RESPONDERS_PER_REQUEST {
+        return false;
+    }
+    request.responders.insert(responder)
 }
 
 /// Operator intervals fail closed like the 0/1 flags: a typo must not
@@ -2408,7 +2483,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         read_peer_setting("OSIRIS_REVOCATION_SYNC_INTERVAL_SECS")?.as_deref(),
         "OSIRIS_REVOCATION_SYNC_INTERVAL_SECS", 60, 30, 3600,
     )?;
-    let mut pending_revocation_requests: HashMap<String, Instant> = HashMap::new();
+    let mut pending_revocation_requests: HashMap<String, PendingRevocationRequest> = HashMap::new();
     let mut revocation_responder = RevocationSyncResponder::new(Instant::now());
     // Peers whose binding acceptance has been logged this process, so a
     // refresh-skip after restart still produces one evidence line
@@ -2598,7 +2673,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
             _ = revocation_sync_tick.tick(), if revocation_registry.is_some() => {
                 let request_id = revocation_request_id(&peer_id, None);
-                remember_revocation_request(&mut pending_revocation_requests, request_id.clone());
+                remember_revocation_request(&mut pending_revocation_requests, request_id.clone(), None);
                 let request = serde_json::to_vec(&RevocationSyncMessage::SyncRequestPageV2 { request_id: request_id.clone(), requester_peer_id: peer_id.to_string(), after_peer_id: None })?;
                 match swarm.behaviour_mut().gossipsub.publish(revocation_topic.clone(), request) {
                     Ok(message_id) => emit!("revocation_anti_entropy_request_sent request_id={request_id} message_id={message_id}"),
@@ -2932,7 +3007,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     }
                     if topic.as_str() == REVOCATION_TOPIC_NAME && revocation_registry.is_some() {
                         let request_id = revocation_request_id(&peer_id, None);
-                        remember_revocation_request(&mut pending_revocation_requests, request_id.clone());
+                        remember_revocation_request(&mut pending_revocation_requests, request_id.clone(), Some(subscribed_peer_id));
                         let request = serde_json::to_vec(&RevocationSyncMessage::SyncRequestPageV2 { request_id, requester_peer_id: peer_id.to_string(), after_peer_id: None })?;
                         let _ = swarm.behaviour_mut().gossipsub.publish(revocation_topic.clone(), request);
                     }
@@ -3283,7 +3358,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                             emit_diagnostic_lines(rejection_log_throttle.rejected(REVOCATION_TOPIC_NAME, &authenticated_source.to_string(), "revocation_sync_disabled", Instant::now()));
                             continue;
                         };
-                        pending_revocation_requests.retain(|_, created| created.elapsed() <= REVOCATION_REQUEST_TTL);
+                        pending_revocation_requests.retain(|_, request| request.created.elapsed() <= REVOCATION_REQUEST_TTL);
                         match decode_sync_message_bytes(&message.data) {
                             Ok(RevocationSyncMessage::SyncRequest) => {
                                 if !revocation_responder.allow(&authenticated_source, 16, Instant::now()) {
@@ -3383,13 +3458,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
                             Ok(RevocationSyncMessage::SnapshotPageV2 { request_id, requester_peer_id, responder_peer_id, records, next_cursor }) => {
                                 if requester_peer_id != peer_id.to_string()
                                     || responder_peer_id != authenticated_source.to_string()
-                                    || !pending_revocation_requests.contains_key(&request_id) {
+                                    || !admit_revocation_response(&mut pending_revocation_requests, &request_id, authenticated_source) {
                                     emit!("revocation_sync_response_rejected source={propagation_source} reason=unmatched_or_wrong_peer_binding");
                                     continue;
                                 }
-                                // Consume the pending request so a replayed
-                                // page cannot retrigger apply/publish work.
-                                pending_revocation_requests.remove(&request_id);
+                                // The request stays pending for other
+                                // responders until its TTL; this responder
+                                // is recorded so its replayed page cannot
+                                // retrigger apply/publish work.
                                 match apply_synced_revocations(registry, records, true) {
                                     Ok(outcome) => {
                                         let applied = outcome.applied.len();
@@ -3407,7 +3483,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                                 }
                                 if let Some(cursor) = next_cursor {
                                     let next_id = revocation_request_id(&peer_id, Some(&cursor));
-                                    remember_revocation_request(&mut pending_revocation_requests, next_id.clone());
+                                    remember_revocation_request(&mut pending_revocation_requests, next_id.clone(), Some(authenticated_source));
                                     let request = RevocationSyncMessage::SyncRequestPageV2 {
                                         request_id: next_id, requester_peer_id: peer_id.to_string(), after_peer_id: Some(cursor),
                                     };

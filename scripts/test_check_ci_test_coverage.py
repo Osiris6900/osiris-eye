@@ -46,7 +46,7 @@ class CoverageTests(unittest.TestCase):
             root = make_root(temp, workflow, files)
             with mock.patch.object(coverage, "TEST_ALLOWLIST", {}), mock.patch.object(
                 coverage, "MANIFEST_ALLOWLIST", {}
-            ):
+            ), mock.patch.object(coverage, "PENDING_WORKFLOW_WIRING", {}):
                 return coverage.check(root)
 
     def test_explicit_discover_and_pytest_dir_coverage(self):
@@ -99,9 +99,48 @@ class CoverageTests(unittest.TestCase):
                                               "crates/kernel/Cargo.toml": ""})
             with mock.patch.object(
                 coverage, "TEST_ALLOWLIST", {"scripts/test_alpha.py": "x"}
-            ), mock.patch.object(coverage, "MANIFEST_ALLOWLIST", {}):
+            ), mock.patch.object(coverage, "MANIFEST_ALLOWLIST", {}), \
+                    mock.patch.object(coverage, "PENDING_WORKFLOW_WIRING", {}):
                 errors = coverage.check(root)
         self.assertTrue(any("stale TEST_ALLOWLIST" in e for e in errors), errors)
+
+    def test_pending_wiring_entry_suppresses_only_that_suite(self):
+        files = {
+            "scripts/test_alpha.py": "",
+            "scripts/test_pending.py": "",
+            "scripts/test_orphan.py": "",
+            "crates/kernel/Cargo.toml": "",
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            root = make_root(temp, WORKFLOW, files)
+            with mock.patch.object(coverage, "TEST_ALLOWLIST", {}), \
+                    mock.patch.object(coverage, "MANIFEST_ALLOWLIST", {}), \
+                    mock.patch.object(
+                        coverage, "PENDING_WORKFLOW_WIRING",
+                        {"scripts/test_pending.py": "pending"}):
+                errors = coverage.check(root)
+        self.assertTrue(any("test_orphan.py" in e for e in errors), errors)
+        self.assertFalse(any("test_pending.py" in e for e in errors), errors)
+
+    def test_stale_pending_wiring_entry_fails_when_covered(self):
+        # Once workflow wiring lands, the pending entry must be removed;
+        # leaving it would silently re-exempt the suite if wiring broke.
+        with tempfile.TemporaryDirectory() as temp:
+            root = make_root(temp, WORKFLOW, {"scripts/test_alpha.py": "",
+                                              "crates/kernel/Cargo.toml": ""})
+            with mock.patch.object(coverage, "TEST_ALLOWLIST", {}), \
+                    mock.patch.object(coverage, "MANIFEST_ALLOWLIST", {}), \
+                    mock.patch.object(
+                        coverage, "PENDING_WORKFLOW_WIRING",
+                        {"scripts/test_alpha.py": "pending",
+                         "scripts/test_gone.py": "pending"}):
+                errors = coverage.check(root)
+        self.assertTrue(
+            any("stale PENDING_WORKFLOW_WIRING" in e and "test_alpha" in e
+                for e in errors), errors)
+        self.assertTrue(
+            any("stale PENDING_WORKFLOW_WIRING" in e and "test_gone" in e
+                for e in errors), errors)
 
     def test_real_repository_is_fully_covered(self):
         self.assertEqual(coverage.check(coverage.ROOT), [])

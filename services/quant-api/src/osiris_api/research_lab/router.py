@@ -765,10 +765,18 @@ def r_replay_admit(p: dict[str, Any] = Body(...)):
 @router.post("/gated/experiments/get", dependencies=_GATED)
 def r_exp_get(p: dict[str, Any] = Body(...)):
     _fields(p, ("experiment_id",))
+    # Registry IDs are full SHA-256 hex (v2); the legacy 16-char prefix
+    # is still accepted for lookup only when unambiguous (registry.get
+    # raises on ambiguity, mapped to 422 by _guarded-style handling).
     if not isinstance(p["experiment_id"], str) \
-            or not re.fullmatch(r"[0-9a-f]{16}", p["experiment_id"]):
-        _bad("experiment_id must be a 16-char hex id")
-    record = _reg.get(p["experiment_id"])
+            or not re.fullmatch(r"[0-9a-f]{64}|[0-9a-f]{16}",
+                                p["experiment_id"]):
+        _bad("experiment_id must be a 64-char hex id "
+             "(or unambiguous legacy 16-char prefix)")
+    try:
+        record = _reg.get(p["experiment_id"])
+    except ValueError:
+        _bad("experiment_id legacy prefix is ambiguous")
     if record is None:
         raise HTTPException(status_code=404, detail="experiment_not_found")
     return {"experiment_id": p["experiment_id"], **record, **_FLAGS}
