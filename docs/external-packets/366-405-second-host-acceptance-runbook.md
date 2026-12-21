@@ -1,6 +1,8 @@
 # Second-host P2P acceptance runbook — #366 / #405
 
-> **BLANK / NOT RUN.** No independent-host evidence is claimed here.
+> **PARTIAL — OVERLAY ONLY.** One overlay cross-host run is recorded in §2
+> row 1 (workflow run #415). No independent-host evidence is claimed here,
+> rows 3–8 remain open, and #366/#405 acceptance is **not** complete.
 > Existing material first: `docs/P2P_TWO_MACHINE_TEST_RUNBOOK.md` (basic
 > two-machine + SSH cross-host test), `docs/P2P_OUTAGE_LOAD_ACCEPTANCE.md`
 > (soak semantics and limits), `docs/P2P_CROSS_HOST_E2EE_ACCEPTANCE.md`,
@@ -41,7 +43,7 @@ is a different topology row.
 
 | # | Topology | How to force it | Pass evidence required | Result (blank) |
 | --- | --- | --- | --- | --- |
-| 1 | Direct, reachable listener | A listens on reachable TCP; B dials `/ip4/<A>/tcp/4001/p2p/<PeerId>` via `OSIRIS_BOOTSTRAP_PEERS` (two-machine runbook §2–4) | Both logs show connection; B's unique envelope received by A with matching SHA-256 | |
+| 1 | Direct, reachable listener | A listens on reachable TCP; B dials `/ip4/<A>/tcp/4001/p2p/<PeerId>` via `OSIRIS_BOOTSTRAP_PEERS` (two-machine runbook §2–4) | Both logs show connection; B's unique envelope received by A with matching SHA-256 | **PARTIAL (overlay only):** cross-host workflow run [#415](https://github.com/Osiris6900/osiris-eye/actions/runs/50856082059) on main `33f07a2` — Host A + Host B GitHub runners joined over a Tailscale overlay, P2P payload exchange passed. Scope limitation: this proves overlay reachability between two CI runners only. It does **not** prove public-internet NAT traversal, relay, or DCUtR, and GitHub runners on one overlay are not independent hosts for #366. Public direct-listener evidence is still outstanding. |
 | 2 | SSH-driven cross-host exchange | `python3 scripts/test_p2p_cross_host_ssh.py --ssh-target user@HOST_B --public-ip <A_REACHABLE_IP> --port 4001 --remote-binary <path-on-B>` | Exit 0; unique instrument ID + digest match in A's log | |
 | 3 | NAT + relay | B behind NAT with no inbound; relay host runs `OSIRIS_RELAY_SERVER_ENABLED=true` relay binary (`services/p2p-node/src/bin/relay.rs` refuses to start without it); A/B use `OSIRIS_RELAY_ADDRESSES` / auto-relay | Circuit-relay connection in logs; envelope delivered; relay cannot read payload (E2EE on: `OSIRIS_E2EE_ENABLED=1`) | |
 | 4 | Hole-punch (DCUtR) | Both behind NAT, relay reservation first, `OSIRIS_HOLE_PUNCH_ENABLED=1` | Log shows direct connection upgrade, or honest failure recorded | |
@@ -51,7 +53,19 @@ is a different topology row.
 | 8 | Revocation / key rotation across hosts | Follow `docs/P2P_KEY_ROTATION_REVOCATION_RUNBOOK.md` between hosts | Revoked peer rejected on the *other* host; rotated key admitted; old key rejected | |
 
 Rows 3–5 are the #366/#405 substance; rows 1–2 alone are the already-known
-partial state and must not be reported as acceptance.
+partial state and must not be reported as acceptance. Rows 3–5 remain open
+pending public-NAT / independent-host evidence; the row-1 overlay run above
+must not be borrowed for them.
+
+Validate any evidence bundle against this matrix before recording a row
+result — the checker fails closed and refuses overlay/loopback/LAN or
+single-node evidence for rows 3–8:
+
+```bash
+python3 scripts/check_second_host_matrix_evidence.py \
+  ./evidence-second-host-<ts>/evidence.json --require-rows 1
+# exit 0 only if every required row is credited by the bundle's own fields
+```
 
 ## 3. Sustained soak command (flags verified against `--help` and `p2p-capacity.yml`)
 
