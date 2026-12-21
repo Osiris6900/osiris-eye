@@ -1,12 +1,36 @@
-"""Signed research-service canary deployment, health checks and executable rollback."""
+"""Signed research-service canary deployment, health checks and executable rollback.
+
+Fail-closed deployment control centre (#384): a rollout proceeds only with
+a signed, environment-bound, unexpired, monotonically sequenced release,
+distinct canary/production targets and credentials, an armed kill switch
+(rechecked before promotion), canary health, and production health after
+promotion. Any failure after the first apply triggers automatic rollback
+of both targets and reports success only after both recover. This never
+authorizes live trading.
+"""
 
 from __future__ import annotations
 
 import re
+import time
 from urllib.parse import quote, urlsplit
 
 from .custody import verify_bundle
 from .database import Database, identifier
+
+# Immutable, digest-pinned image with a lowercase repository path. Rejects
+# bare names, ".."/leading-dash components, uppercase repositories and
+# tag-only references that could move under the operator.
+IMAGE_RE = re.compile(
+    r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]+)?"
+    r"(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+"
+    r"(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}"
+)
+MAX_RELEASE_TTL_SECONDS = 7 * 24 * 3600
+
+
+def _is_int(value) -> bool:
+    return type(value) is int
 
 
 class KubernetesTarget:
@@ -19,6 +43,14 @@ class KubernetesTarget:
         container: str,
         token: str,
     ):
+        if not callable(getattr(transport, "request", None)):
+            raise ValueError("transport_required")  # noqa: TRY004 - uniform fail-closed error type
+        if (
+            not isinstance(api_origin, str)
+            or api_origin != api_origin.strip()
+            or any(ord(c) < 33 or ord(c) == 127 for c in api_origin)
+        ):
+            raise ValueError("https_kubernetes_origin_required")
         parsed = urlsplit(api_origin)
         if (
             parsed.scheme != "https"
@@ -30,43 +62,81 @@ class KubernetesTarget:
             or parsed.fragment
         ):
             raise ValueError("https_kubernetes_origin_required")
-        if not deployment.startswith("osiris-research-") or container != "research":
+        if (
+            not isinstance(deployment, str)
+            or not deployment.startswith("osiris-research-")
+            or container != "research"
+        ):
             raise ValueError("research_deployment_target_required")
+        if (
+            not isinstance(token, str)
+            or not token.strip()
+            or any(ord(c) < 33 or ord(c) == 127 for c in token)
+        ):
+            raise ValueError("kubernetes_token_required")
         self.transport, self.token, self.container = transport, token, identifier(container)
+        self.namespace = identifier(namespace)
+        self.deployment = identifier(deployment)
         self.url = (
             api_origin.rstrip("/")
             + "/apis/apps/v1/namespaces/"
-            + quote(identifier(namespace), safe="")
+            + quote(self.namespace, safe="")
             + "/deployments/"
-            + quote(identifier(deployment), safe="")
+            + quote(self.deployment, safe="")
         )
+
+    @property
+    def identity(self):
+        return (self.namespace, self.deployment)
 
     def state(self):
         data = self.transport.request(
             "GET", self.url, headers={"Authorization": "Bearer " + self.token}
         )
-        containers = data["spec"]["template"]["spec"]["containers"]
-        image = next((c["image"] for c in containers if c["name"] == self.container), None)
-        if not image:
+        try:
+            containers = data["spec"]["template"]["spec"]["containers"]
+            desired = data["spec"].get("replicas", 1)
+            status = data.get("status", {})
+            generation = data["metadata"]["generation"]
+            observed = status.get("observedGeneration", -1)
+            counts = {
+                field: status.get(field, 0)
+                for field in ("replicas", "updatedReplicas", "readyReplicas", "availableReplicas")
+            }
+        except (KeyError, TypeError, AttributeError):
+            raise ValueError("invalid_deployment_state") from None
+        if (
+            not isinstance(containers, list)
+            or not _is_int(desired)
+            or not 0 <= desired <= 100
+            or not _is_int(generation)
+            or generation < 0
+            or not _is_int(observed)
+            or any(not _is_int(v) or v < 0 for v in counts.values())
+        ):
+            raise ValueError("invalid_deployment_state")
+        matches = [
+            c for c in containers
+            if isinstance(c, dict) and c.get("name") == self.container
+        ]
+        if len(matches) != 1 or not isinstance(matches[0].get("image"), str):
             raise ValueError("deployment_container_missing")
-        desired = data["spec"].get("replicas", 1)
-        status = data.get("status", {})
         return {
-            "image": image,
+            "image": matches[0]["image"],
             "replicas": desired,
             # Old ready pods may survive while a new ReplicaSet is still pending.
-            "ready": all(status.get(field, 0) == desired for field in (
-                "replicas", "updatedReplicas", "readyReplicas", "availableReplicas",
-            ))
-            and status.get("observedGeneration", -1)
-            >= data["metadata"]["generation"],
+            # A zero-replica workload is never "ready": vacuous counts must not
+            # promote or certify a rollback of a scaled-to-zero production.
+            "ready": desired > 0
+            and all(v == desired for v in counts.values())
+            and observed >= generation,
         }
 
     def apply(self, image: str, replicas: int):
         if (
             not isinstance(image, str)
-            or not re.fullmatch(r"[A-Za-z0-9./:_-]+@sha256:[0-9a-f]{64}", image)
-            or type(replicas) is not int
+            or not IMAGE_RE.fullmatch(image)
+            or not _is_int(replicas)
             or not 0 <= replicas <= 100
         ):
             raise ValueError("immutable_image_and_bounded_replicas_required")
@@ -89,68 +159,184 @@ class KubernetesTarget:
 
 
 class RolloutController:
-    def __init__(self, db: Database, public_key: bytes, production, canary, health_check, *, sleep):
+    def __init__(
+        self, db: Database, public_key: bytes, production, canary, health_check,
+        *, sleep, kill_switch_armed=None, production_health_check=None, clock=None,
+    ):
         if production is canary or (
             getattr(production, "url", None)
             and getattr(production, "url", None) == getattr(canary, "url", None)
         ):
             raise ValueError("distinct_canary_and_production_targets_required")
-        self.db, self.key, self.production, self.canary = db, public_key, production, canary
+        prod_id, canary_id = getattr(production, "identity", None), getattr(canary, "identity", None)
+        if prod_id is not None and prod_id == canary_id:
+            raise ValueError("distinct_canary_and_production_targets_required")
+        prod_token, canary_token = getattr(production, "token", None), getattr(canary, "token", None)
+        if isinstance(prod_token, str) and prod_token and prod_token == canary_token:
+            # One credential for both targets defeats environment separation:
+            # whoever can deploy the canary could deploy production directly.
+            raise ValueError("distinct_canary_and_production_credentials_required")
+        if not isinstance(public_key, (bytes, bytearray)) or len(public_key) != 32:
+            raise ValueError("release_public_key_required")
+        if not callable(health_check) or not callable(sleep):
+            raise ValueError("health_check_and_sleep_required")  # noqa: TRY004 - uniform fail-closed error type
+        self.db, self.key, self.production, self.canary = db, bytes(public_key), production, canary
         self.health, self.sleep = health_check, sleep
+        self.kill_switch_armed = kill_switch_armed
+        self.production_health = production_health_check
+        self.clock = clock or time.time
+
+    def _kill_switch_ok(self) -> bool:
+        armed = self.kill_switch_armed
+        try:
+            return (armed() if callable(armed) else armed) is True
+        except Exception:  # noqa: BLE001 - an unreadable switch is a tripped switch
+            return False
 
     def _wait_ready(self, target, expected):
         for _ in range(30):
             self.sleep(1)
             current = target.state()
-            if (current["ready"] and current["image"] == expected["image"]
-                    and current["replicas"] == expected["replicas"]):
+            if not isinstance(current, dict):
+                raise ValueError("invalid_deployment_state")  # noqa: TRY004
+            if expected["replicas"] == 0:
+                # Parked target: restored means scaled to zero on the old image.
+                if current.get("image") == expected["image"] and current.get("replicas") == 0:
+                    return True
+            elif (
+                current.get("ready") is True
+                and current.get("image") == expected["image"]
+                and current.get("replicas") == expected["replicas"]
+            ):
                 return True
         return False
 
+    def _health_ok(self, check, target, image, replicas) -> bool:
+        for _ in range(3):
+            self.sleep(1)
+            if not self._kill_switch_ok():
+                return False
+            current = target.state()
+            if (
+                not isinstance(current, dict)
+                or current.get("ready") is not True
+                or current.get("image") != image
+                or current.get("replicas") != replicas
+                or check() is not True
+            ):
+                return False
+        return True
+
     def deploy(self, signed_release: dict) -> dict:
+        # Preconditions are checked before any claim or external effect, so a
+        # misconfigured/tripped deployment centre does not burn the release.
+        if not self._kill_switch_ok():
+            raise ValueError("kill_switch_not_armed")
+        if not callable(self.production_health):
+            raise ValueError("production_health_check_required")  # noqa: TRY004
         release = verify_bundle(signed_release, self.key)
         if (
             not isinstance(release, dict)
-            or set(release) != {"release_id", "image", "scope"}
+            or set(release) != {
+                "release_id", "image", "scope", "environment", "expires_at", "sequence",
+            }
             or release["scope"] != "research-only"
+            or release["environment"] != "production"
+            or not isinstance(release["image"], str)
+            or not IMAGE_RE.fullmatch(release["image"])
+            or not _is_int(release["sequence"])
+            or release["sequence"] < 1
+            or not _is_int(release["expires_at"])
         ):
             raise ValueError("signed_research_release_required")
+        now = self.clock()
+        if not isinstance(now, (int, float)) or isinstance(now, bool):
+            raise ValueError("untrusted_clock")  # noqa: TRY004 - uniform fail-closed error type
+        if release["expires_at"] <= now:
+            raise ValueError("signed_release_expired")
+        if release["expires_at"] > now + MAX_RELEASE_TTL_SECONDS:
+            raise ValueError("signed_release_ttl_too_long")
         release_id = identifier(release["release_id"])
-        # Persist claim before external effects. An uncertain deployment must be reconciled,
-        # never repeated automatically under the same release ID.
-        self.db.put("rollouts", release_id, {"status": "started", "release": release})
+
+        # Read-only state validation before claiming: blocked rollouts stay
+        # retryable and never leave a stuck "started" record behind.
         original, old_canary = self.production.state(), self.canary.state()
-        if any(
-            not re.fullmatch(r"[A-Za-z0-9./:_-]+@sha256:[0-9a-f]{64}", target["image"])
-            for target in (original, old_canary)
-        ):
+        for target in (original, old_canary):
+            if (
+                not isinstance(target, dict)
+                or not isinstance(target.get("image"), str)
+                or not IMAGE_RE.fullmatch(target["image"])
+                or not _is_int(target.get("replicas"))
+                or not 0 <= target["replicas"] <= 100
+            ):
+                raise ValueError("immutable_previous_images_required_for_rollback")
+        if original["replicas"] < 1:
+            raise ValueError("production_replicas_required")
+        if release["image"] == original["image"]:
+            raise ValueError("release_image_already_deployed")
+
+        state_doc = self.db.get("rollout-state", "production")
+        state_version = 0 if state_doc is None else state_doc["version"]
+        state_value = {} if state_doc is None else state_doc["value"]
+        highest_claimed = state_value.get("highest_claimed_sequence", 0) \
+            if isinstance(state_value, dict) else None
+        if not _is_int(highest_claimed) or release["sequence"] <= highest_claimed:
+            # Anti-downgrade: an old signed release (e.g. for a since-patched
+            # image) can never be replayed after a newer one was claimed.
+            raise ValueError("release_sequence_not_monotonic")
+
+        # Persist claim before external effects. An uncertain deployment must
+        # be reconciled, never repeated automatically under the same release ID.
+        self.db.put("rollouts", release_id, {"status": "started", "release": release})
+        try:
             self.db.put(
-                "rollouts",
-                release_id,
-                {"status": "blocked_nonimmutable_previous_image"},
+                "rollout-state", "production",
+                {
+                    "highest_claimed_sequence": release["sequence"],
+                    "highest_promoted_sequence": state_value.get(
+                        "highest_promoted_sequence", 0) if isinstance(state_value, dict) else 0,
+                },
+                expected_version=state_version,
+            )
+        except Exception:  # noqa: BLE001 - any sequence-claim failure blocks rollout
+            self.db.put(
+                "rollouts", release_id,
+                {"status": "blocked_sequence_conflict", "live_execution": False,
+                 "live_trading_authorized": False},
                 expected_version=1,
             )
-            raise ValueError("immutable_previous_images_required_for_rollback")
+            raise ValueError("release_sequence_conflict") from None
+
+        base = {
+            "release_id": release_id,
+            "sequence": release["sequence"],
+            "environment": "production",
+            "live_execution": False,
+            "live_trading_authorized": False,
+        }
         try:
+            if not self._kill_switch_ok():
+                raise ValueError("kill_switch_not_armed")
             self.canary.apply(release["image"], 1)
             if not self._wait_ready(self.canary, {"image": release["image"], "replicas": 1}):
                 raise ValueError("canary_readiness_timeout")
-            for _ in range(3):
-                self.sleep(1)
-                current = self.canary.state()
-                if (
-                    not current["ready"]
-                    or current["image"] != release["image"]
-                    or current["replicas"] != 1
-                    or self.health() is not True
-                ):
-                    raise ValueError("canary_health_failed")
+            if not self._health_ok(self.health, self.canary, release["image"], 1):
+                raise ValueError("canary_health_failed")
+            if not self._kill_switch_ok():
+                raise ValueError("kill_switch_not_armed")
             self.production.apply(release["image"], original["replicas"])
             if not self._wait_ready(self.production, {
                 "image": release["image"], "replicas": original["replicas"],
             }):
                 raise ValueError("production_readiness_timeout")
-            outcome = {"status": "promoted", "image": release["image"], "live_execution": False}
+            # Readiness is not health: an unhealthy production promotion is
+            # automatically rolled back, not left running.
+            if not self._health_ok(
+                self.production_health, self.production,
+                release["image"], original["replicas"],
+            ):
+                raise ValueError("production_health_failed")
+            outcome = {**base, "status": "promoted", "image": release["image"]}
         except Exception:  # noqa: BLE001 - any target failure requires best-effort rollback
             restored = True
             # Try both targets even if one rollback request fails. An accepted
@@ -162,8 +348,10 @@ class RolloutController:
                         restored = False
                 except Exception:  # noqa: BLE001 - still attempt recovery of the other target
                     restored = False
-            outcome = {"status": "rolled_back" if restored else "rollback_failed_operator_required",
-                       "live_execution": False}
+            outcome = {
+                **base,
+                "status": "rolled_back" if restored else "rollback_failed_operator_required",
+            }
             if restored:
                 outcome["image"] = original["image"]
         else:
@@ -173,5 +361,16 @@ class RolloutController:
                     outcome["status"] = "promoted_canary_cleanup_required"
             except Exception:  # noqa: BLE001 - persist uncertain cleanup for operator recovery
                 outcome["status"] = "promoted_canary_cleanup_required"
+            if outcome["status"] == "promoted":
+                current = self.db.get("rollout-state", "production")
+                if current is not None:
+                    self.db.put(
+                        "rollout-state", "production",
+                        {
+                            "highest_claimed_sequence": release["sequence"],
+                            "highest_promoted_sequence": release["sequence"],
+                        },
+                        expected_version=current["version"],
+                    )
         self.db.put("rollouts", release_id, outcome, expected_version=1)
         return outcome
