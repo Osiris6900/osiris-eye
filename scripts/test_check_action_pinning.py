@@ -27,6 +27,20 @@ class PinningTests(unittest.TestCase):
             Path(temp, "two.yaml").write_text("permissions:\n  contents: read\n- uses: actions/setup-python@v5\n")
             self.assertTrue(check(temp))
 
+    def test_job_level_write_all_and_write_permissions_rejected(self):
+        base = "permissions:\n  contents: read\njobs:\n  x:\n    runs-on: ubuntu-latest\n"
+        self.assertTrue(inspect(base + "    permissions: write-all\n    steps: []\n", "ci.yml"))
+        self.assertTrue(inspect(base + "    permissions:\n      contents: write\n    steps: []\n", "ci.yml"))
+        self.assertTrue(inspect("permissions: write-all\njobs: {}\n", "ci.yml"))
+        self.assertEqual(inspect(base + "    permissions:\n      contents: read\n    steps: []\n", "ci.yml"), [])
+
+    def test_escaped_key_and_container_image_rejected(self):
+        data = ('permissions:\n  contents: read\njobs:\n  x:\n'
+                '    container: evil/image:latest\n    steps:\n'
+                '      - "us\\u0065s": evil/action@v1\n')
+        errors = inspect(data, "ci.yml")
+        self.assertGreaterEqual(len(errors), 2, errors)
+
     def test_yaml_syntax_variants_cannot_hide_mutable_ref(self):
         # Flow mappings, quoted keys and space-before-colon are valid YAML
         # and previously bypassed the line-anchored regex entirely.

@@ -42,9 +42,25 @@ UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, 
 
 def load_workflow(path: Path) -> dict:
     workflow = yaml.load(path.read_text(), Loader=UniqueKeyLoader)
-    if not isinstance(workflow, dict) or not isinstance(workflow.get("jobs"), dict):
+    if not isinstance(workflow, dict) or not (
+        isinstance(workflow.get("jobs"), dict) or isinstance(workflow.get("runs"), dict)
+    ):
         raise ValueError(f"{path}: workflow must define a jobs mapping")
     return workflow
+
+
+def image_pin_error(image) -> str | None:
+    """Container/service images must be digest-pinned, like actions."""
+    if not isinstance(image, str) or not image.strip():
+        return "container image must be non-empty text"
+    value = image.strip()
+    if value.startswith("./") or value == "Dockerfile" or value.endswith("/Dockerfile"):
+        if ".." in Path(value).parts:
+            return "container image escapes the repository"
+        return None
+    if PINNED_DOCKER_ACTION.fullmatch(f"docker://{value}"):
+        return None
+    return "container image must use an immutable @sha256:<64 hex> digest"
 
 
 def action_pin_error(uses: str) -> str | None:
@@ -53,7 +69,13 @@ def action_pin_error(uses: str) -> str | None:
     if not value:
         return "uses reference must not be empty"
     if value.startswith("./"):
+        if "@" in value:
+            return "local action must not carry a ref"
+        if ".." in Path(value).parts:
+            return "local action escapes the repository"
         return None
+    if value.startswith("../") or value.startswith("/"):
+        return "action reference escapes the repository"
     if value.startswith("docker://"):
         if PINNED_DOCKER_ACTION.fullmatch(value):
             return None
@@ -67,10 +89,32 @@ def action_pin_error(uses: str) -> str | None:
 
 
 def unpinned_action_references(path: Path) -> list[str]:
-    """Collect mutable remote actions and job-level reusable workflows."""
+    """Collect mutable remote actions, reusable workflows and images."""
     workflow = load_workflow(path)
     references = []
-    for job_name, job in workflow["jobs"].items():
+
+    def check_steps(steps):
+        if not isinstance(steps, list):
+            raise ValueError(f"{path}: steps must be a list")
+        for step_index, step in enumerate(steps, 1):
+            if not isinstance(step, dict) or "uses" not in step:
+                continue
+            uses = step["uses"]
+            if not isinstance(uses, str):
+                raise ValueError(f"{path}: step {step_index} uses must be text")
+            if action_pin_error(uses):
+                references.append(uses)
+
+    # Composite action definition: its steps/images are executed by every
+    # workflow that references the local action.
+    runs = workflow.get("runs")
+    if isinstance(runs, dict):
+        if "image" in runs and image_pin_error(runs["image"]):
+            references.append(str(runs["image"]))
+        if "steps" in runs:
+            check_steps(runs["steps"])
+
+    for job_name, job in workflow.get("jobs", {}).items():
         if not isinstance(job, dict):
             raise ValueError(f"{path}: invalid job {job_name}")
         if "uses" in job:
@@ -79,17 +123,20 @@ def unpinned_action_references(path: Path) -> list[str]:
                 raise ValueError(f"{path}: job {job_name} uses must be text")
             if action_pin_error(uses):
                 references.append(uses)
-        steps = job.get("steps", [])
-        if not isinstance(steps, list):
-            raise ValueError(f"{path}: job {job_name} steps must be a list")
-        for step_index, step in enumerate(steps, 1):
-            if not isinstance(step, dict) or "uses" not in step:
-                continue
-            uses = step["uses"]
-            if not isinstance(uses, str):
-                raise ValueError(f"{path}: job {job_name} step {step_index} uses must be text")
-            if action_pin_error(uses):
-                references.append(uses)
+        container = job.get("container")
+        if isinstance(container, str):
+            if image_pin_error(container):
+                references.append(container)
+        elif isinstance(container, dict) and "image" in container:
+            if image_pin_error(container["image"]):
+                references.append(str(container["image"]))
+        services = job.get("services")
+        if isinstance(services, dict):
+            for service in services.values():
+                image = service.get("image") if isinstance(service, dict) else service
+                if image is not None and image_pin_error(image):
+                    references.append(str(image))
+        check_steps(job.get("steps", []))
     return references
 
 
@@ -124,6 +171,14 @@ def audit_action_pins(paths: list[Path], baseline_path: Path) -> Counter[str]:
             failures.append(
                 f"unpinned reference {reference} occurs {count} times; baseline allows {maximum}"
             )
+    for reference, maximum in sorted(allowed.items()):
+        if actual.get(reference, 0) < maximum:
+            # Headroom is a pre-authorized mutable reference: when debt
+            # shrinks, the baseline must shrink in the same change.
+            failures.append(
+                f"stale baseline entry {reference}: allows {maximum} but "
+                f"{actual.get(reference, 0)} occur; shrink the baseline"
+            )
     if failures:
         details = "\n".join(f"- {failure}" for failure in failures)
         raise ValueError(
@@ -136,12 +191,20 @@ def audit_action_pins(paths: list[Path], baseline_path: Path) -> Counter[str]:
 def validate_workflow(path: Path) -> int:
     workflow = load_workflow(path)
     checked = 0
-    for job_name, job in workflow["jobs"].items():
+    jobs = dict(workflow.get("jobs", {}))
+    runs = workflow.get("runs")
+    if isinstance(runs, dict) and "steps" in runs:
+        jobs["<composite>"] = {"steps": runs["steps"]}
+    for job_name, job in jobs.items():
         if not isinstance(job, dict):
             raise ValueError(f"{path}: invalid job {job_name}")
-        default_shell = job.get("defaults", {}).get("run", {}).get(
-            "shell", workflow.get("defaults", {}).get("run", {}).get("shell", "bash")
-        )
+        def _default_shell(node):
+            defaults = node.get("defaults") if isinstance(node, dict) else None
+            run = defaults.get("run") if isinstance(defaults, dict) else None
+            shell = run.get("shell") if isinstance(run, dict) else None
+            return shell if isinstance(shell, str) and shell else None
+
+        default_shell = _default_shell(job) or _default_shell(workflow) or "bash"
         for step_index, step in enumerate(job.get("steps", []), 1):
             if not isinstance(step, dict) or "run" not in step:
                 continue
@@ -149,7 +212,7 @@ def validate_workflow(path: Path) -> int:
             if not isinstance(script, str):
                 raise ValueError(f"{path}: job {job_name} step {step_index} run must be text")
             shell = step.get("shell", default_shell)
-            if not isinstance(shell, str) or shell.split()[0] not in ("bash", "sh"):
+            if not isinstance(shell, str) or not shell.split() or shell.split()[0] not in ("bash", "sh"):
                 continue
             # Actions evaluates expressions before the selected shell parses
             # them. Substitute inert text; never execute a workflow expression.
@@ -174,7 +237,9 @@ def main() -> None:
         "--baseline", type=Path, default=root / "config/ci_action_pin_baseline.json"
     )
     args = parser.parse_args()
-    paths = args.paths or sorted((root / ".github/workflows").glob("*.y*ml"))
+    paths = args.paths or sorted((root / ".github/workflows").glob("*.y*ml")) + sorted(
+        (root / ".github/actions").rglob("action.y*ml")
+    )
     if not paths:
         raise SystemExit("No workflow files found")
     try:

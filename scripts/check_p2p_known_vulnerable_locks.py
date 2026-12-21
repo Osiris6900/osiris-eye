@@ -27,6 +27,17 @@ FLOORS = (
     ("curve25519-dalek", "5.1.0", "RUSTSEC-2026-0620"),
     ("serde_json", "1.0.157", "RUSTSEC-2026-0649 / RUSTSEC-2026-0650 / RUSTSEC-2026-0659"),
 )
+CARGO_REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+# Every Cargo.lock in the tree: invoking the ratchet on one repo lock
+# checks all of them, so a vulnerable version cannot hide in a lock the
+# workflow does not name explicitly.
+KNOWN_LOCKS = (
+    "services/p2p-node/Cargo.lock",
+    "services/p2p-node/fuzz/Cargo.lock",
+    "crates/native-feed/Cargo.lock",
+    "crates/risk-kernel/Cargo.lock",
+)
+
 # RUSTSEC-2024-0436 covers every paste release and names no fixed version.
 # paste was eliminated from the lock (vendored netlink-packet-core uses
 # pastey), so any locked paste version is now blocked, not just reviewed.
@@ -65,16 +76,40 @@ def inspect(lock):
         version = package.get("version")
         if not isinstance(name, str) or not isinstance(version, str):
             raise ValueError("Cargo lock package is missing a name or version")
-        found.append((name, version))
+        # A version claim is only bound to the reviewed crates.io release
+        # when the lock records the registry source and its checksum. A
+        # git/path/vendored copy named e.g. hickory-proto 0.26.1 could
+        # contain the vulnerable code under a fixed version number.
+        source = package.get("source")
+        checksum = package.get("checksum")
+        registry_bound = (
+            source == CARGO_REGISTRY
+            and isinstance(checksum, str)
+            and len(checksum) == 64
+            and all(c in "0123456789abcdef" for c in checksum)
+        )
+        found.append((name, version, registry_bound))
     blocked = [
         (name, version, floor, advisory)
-        for name, version in found
+        for name, version, _bound in found
         for crate, floor, advisory in FLOORS
         if name == crate and below_fix_line(version, floor)
     ]
     blocked += [
+        (
+            name,
+            version,
+            None,
+            f"{advisory} (non-registry or unchecksummed source; the locked "
+            "version is not bound to the reviewed crates.io release)",
+        )
+        for name, version, bound in found
+        for crate, _floor, advisory in FLOORS
+        if name == crate and not bound and not below_fix_line(version, _floor)
+    ]
+    blocked += [
         (name, version, None, advisory)
-        for name, version in found
+        for name, version, _bound in found
         if (advisory := BLOCKED_ANY_VERSION.get(name))
     ]
     # No maintenance-only crates are currently tolerated in this lock; the
@@ -82,26 +117,42 @@ def inspect(lock):
     return blocked, []
 
 
+def _expand_known_locks(lockfiles):
+    """Add sibling repo locks when invoked on a lock inside this repo."""
+    expanded = list(lockfiles)
+    for lockfile in lockfiles:
+        for ancestor in Path(lockfile).resolve().parents:
+            if (ancestor / ".github" / "workflows").is_dir():
+                for relative in KNOWN_LOCKS:
+                    candidate = ancestor / relative
+                    if candidate.is_file() and candidate not in expanded:
+                        expanded.append(candidate)
+                break
+    return expanded
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("lockfile", type=Path)
+    parser.add_argument("lockfile", type=Path, nargs="+")
     args = parser.parse_args()
-    try:
-        blocked, maintenance = inspect(tomllib.loads(args.lockfile.read_text()))
-    except (OSError, ValueError) as exc:
-        print("BLOCK: cannot inspect lock:", exc)
-        return 2
-    for name, version, floor, advisory in blocked:
+    blocked_all = []
+    for lockfile in _expand_known_locks(args.lockfile):
+        try:
+            blocked, maintenance = inspect(tomllib.loads(lockfile.read_text()))
+        except (OSError, ValueError) as exc:
+            print("BLOCK: cannot inspect lock:", lockfile, exc)
+            return 2
+        blocked_all.extend(blocked)
+        for name, version, advisory in maintenance:
+            print(f"REVIEW: {name} {version}: {advisory}")
+    for name, version, floor, advisory in blocked_all:
         if floor is None:
-            print(f"BLOCK: {name} {version}: {advisory} (must not be locked)")
+            print(f"BLOCK: {name} {version}: {advisory}")
         elif stable_key(version) is None:
-            reason = f"not a stable release; fix line is {floor}"
+            print(f"BLOCK: {name} {version}: {advisory} (not a stable release; fix line is {floor})")
         else:
-            reason = f"fixed in {floor}"
-        print(f"BLOCK: {name} {version}: {advisory} ({reason})")
-    for name, version, advisory in maintenance:
-        print(f"REVIEW: {name} {version}: {advisory}")
-    if blocked:
+            print(f"BLOCK: {name} {version}: {advisory} (fixed in {floor})")
+    if blocked_all:
         return 1
     print("Known-version ratchet passed; full security scan and review still required")
     return 0

@@ -22,10 +22,32 @@ ADVISORY = ROOT / "docs" / "P2P_DEPENDENCY_ADVISORIES.json"
 GATE = ROOT / "docs" / "release-gate-status.json"
 LOCKS = (
     ROOT / "services" / "p2p-node" / "Cargo.lock",
+    ROOT / "services" / "p2p-node" / "fuzz" / "Cargo.lock",
     ROOT / "crates" / "native-feed" / "Cargo.lock",
     ROOT / "crates" / "risk-kernel" / "Cargo.lock",
 )
 PASTE_ADVISORY = "RUSTSEC-2024-0436"
+
+
+def _strict_json(path: Path) -> dict:
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"{path}: duplicate JSON key: {key}")
+            result[key] = value
+        return result
+
+    def invalid_constant(value):
+        raise ValueError(f"{path}: non-finite JSON constant: {value}")
+
+    document = json.loads(
+        path.read_text(), object_pairs_hook=unique_object,
+        parse_constant=invalid_constant,
+    )
+    if not isinstance(document, dict):
+        raise ValueError(f"{path}: JSON evidence must be an object")
+    return document
 
 
 def paste_in_lock(text: str) -> set[str]:
@@ -110,8 +132,8 @@ def main() -> int:
         locked: set[str] = set()
         for path in LOCKS:
             locked.update(paste_in_lock(path.read_text()))
-        report = json.loads(args.advisory.read_text())
-        gate = json.loads(args.gate.read_text())
+        report = _strict_json(args.advisory)
+        gate = _strict_json(args.gate)
         result = evaluate(locked, paste_in_report(report), gate)
     except (OSError, ValueError, json.JSONDecodeError, tomllib.TOMLDecodeError) as exc:
         print(f"BLOCK: {exc}")
