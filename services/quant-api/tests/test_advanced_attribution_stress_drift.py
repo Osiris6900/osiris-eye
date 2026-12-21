@@ -80,7 +80,9 @@ def test_drift_alert_quarantine_recommendation():
 def test_stress_breach_report():
     out = stress_service.stress_scenarios(
         {"A": 1000.0, "B": 500.0},
-        {"crash": {"A": -0.4, "B": -0.2}, "mild": {"A": -0.05}},
+        # Full coverage required (#388): an omitted held symbol is not a
+        # 0% move, so "mild" must shock B explicitly too.
+        {"crash": {"A": -0.4, "B": -0.2}, "mild": {"A": -0.05, "B": 0.0}},
         loss_limit=300.0)
     assert out["scenarios"]["crash"]["pnl"] == pytest.approx(-500.0)
     assert out["scenarios"]["crash"]["breach"] is True

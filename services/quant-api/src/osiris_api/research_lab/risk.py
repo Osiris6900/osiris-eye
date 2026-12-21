@@ -27,25 +27,52 @@ def historical_es(returns: List[float], confidence: float = 0.95) -> float:
     return -sum(r[:k]) / k
 
 
+def _symbol_map(name, values):
+    if not isinstance(values, dict) or not values:
+        raise ValueError(f"{name} required")
+    out = {}
+    for key, value in values.items():
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError(f"{name} keys must be non-empty strings")
+        symbol = key.strip().upper()
+        if symbol in out:
+            raise ValueError(f"{name} has duplicate symbol {symbol!r}")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value):
+            raise ValueError(f"{name} values must be finite")
+        out[symbol] = float(value)
+    return dict(sorted(out.items()))
+
+
 def stress(positions: Dict[str, float], shocks: Dict[str, float],
            loss_limit: float = None) -> Dict:
-    if not isinstance(positions, dict) or not positions:
-        raise ValueError("positions required")
-    if not isinstance(shocks, dict) or not shocks:
-        raise ValueError("shocks required")
-    for name, values in (("positions", positions), ("shocks", shocks)):
-        if any(isinstance(v, bool) or not isinstance(v, (int, float))
-               or not math.isfinite(v) for v in values.values()):
-            raise ValueError(f"{name} values must be finite")
-    if any(float(sh) < -1.0 for sh in shocks.values()):
+    # Fail closed: every held symbol must be shocked exactly once and no
+    # unheld symbol may be shocked, so an omitted position can never be
+    # silently treated as a 0% move in a breach report (#388).
+    positions = _symbol_map("positions", positions)
+    shocks = _symbol_map("shocks", shocks)
+    if any(sh < -1.0 for sh in shocks.values()):
         raise ValueError("shocks must be >= -1.0 (-100%)")
+    missing = sorted(set(positions) - set(shocks))
+    unheld = sorted(set(shocks) - set(positions))
+    if missing:
+        raise ValueError(f"shocks missing held symbols {missing}")
+    if unheld:
+        raise ValueError(f"shocks for unheld symbols {unheld}")
     if loss_limit is not None and (isinstance(loss_limit, bool)
                                    or not isinstance(loss_limit, (int, float))
                                    or not math.isfinite(loss_limit)
                                    or loss_limit < 0):
         raise ValueError("loss_limit must be finite and non-negative")
-    pnl = sum(float(positions.get(s, 0.0)) * float(sh) for s, sh in shocks.items())
-    return {"scenario_pnl": pnl,
+    contributions = {s: positions[s] * shocks[s] for s in sorted(shocks)}
+    pnl = sum(contributions.values())
+    gross = sum(abs(v) for v in positions.values())
+    if not math.isfinite(pnl) or not math.isfinite(gross) or not all(
+            math.isfinite(c) for c in contributions.values()):
+        raise ValueError("scenario P&L is not finite")
+    return {"scenario_pnl": pnl, "loss": max(0.0, -pnl),
+            "contributions": contributions, "complete": True,
+            "gross_exposure": gross,
             "breach": bool(loss_limit is not None and pnl < -loss_limit),
             "loss_limit": loss_limit,
             "live_execution": False, "research_primitive": True,
