@@ -1,12 +1,13 @@
 """#389 square-root impact TCA (complements analyze_execution_quality)."""
-import math
 from typing import Dict
+import math
 
 
 def _finite(name, value):
     if isinstance(value, bool) or not math.isfinite(float(value)):
         raise ValueError(f"{name} must be finite")
     return float(value)
+
 
 
 def square_root_impact(qty: float, adv: float, sigma: float, k: float = 0.5) -> float:
