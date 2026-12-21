@@ -1,15 +1,32 @@
-"""#395 Production Brinson attribution with multi-period support."""
+"""#395 Brinson-Fachler attribution, multi-period (arithmetic linking).
+
+Each period uses the union of portfolio/benchmark segments so
+allocation+selection+interaction reconciles to Rp-Rb per period, including
+benchmark-only segments. Arithmetic period sums are reported as such; they
+are not geometrically linked compounded returns.
+"""
+from ..research_lab.attribution import brinson
+
+
 def brinson_multi_period(periods: list) -> dict:
-    totals = {"allocation": 0, "selection": 0, "interaction": 0}
-    for p in periods:
-        wp, wb, rp, rb = p["wp"], p["wb"], p["rp"], p["rb"]
-        total_b = sum(wb[s]*rb.get(s,0) for s in wb)
-        for s in wp:
-            wpi, wbi = wp[s], wb.get(s,0)
-            rpi, rbi = rp.get(s,0), rb.get(s,0)
-            totals["allocation"] += (wpi-wbi)*(rbi-total_b)
-            totals["selection"] += wbi*(rpi-rbi)
-            totals["interaction"] += (wpi-wbi)*(rpi-rbi)
+    if not isinstance(periods, (list, tuple)) or not periods:
+        raise ValueError("periods required")
+    totals = {"allocation": 0.0, "selection": 0.0, "interaction": 0.0}
+    detail = []
+    for period in periods:
+        if not isinstance(period, dict):
+            raise ValueError("each period must be a dict with wp/wb/rp/rb")
+        try:
+            result = brinson(period["wp"], period["wb"], period["rp"], period["rb"])
+        except KeyError as exc:
+            raise ValueError(f"period missing {exc.args[0]}") from exc
+        for key in totals:
+            totals[key] += result[key]
+        detail.append(result)
     totals["total_active"] = sum(totals.values())
     totals["periods"] = len(periods)
+    totals["linking"] = "arithmetic"
+    totals["reconciliation_residual"] = max(
+        abs(d["reconciliation_residual"]) for d in detail)
+    totals["live_trading_authorized"] = False
     return totals

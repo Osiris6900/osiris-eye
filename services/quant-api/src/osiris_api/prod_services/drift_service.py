@@ -1,13 +1,20 @@
-"""#393 Production drift monitoring with alerts."""
+"""#393 Drift monitoring: PSI with alert + quarantine recommendation.
+
+Recommendation only; actual model quarantine is owned by the control-plane
+drift monitor. Paper-only, fail-closed on empty/non-finite samples.
+"""
 import math
+
+from ..research_lab.drift import psi as _psi, verdict as _verdict
+
+
 def psi_alert(base, cur, threshold: float = 0.2) -> dict:
-    lo, hi = min(base+cur), max(base+cur)
-    if hi <= lo: return {"psi": 0, "alert": False}
-    width = (hi-lo)/10
-    def hist(a):
-        h = [0]*10
-        for v in a: h[min(9, int((v-lo)/width))] += 1
-        return [c/len(a) for c in h]
-    pb, pc = hist(base), hist(cur)
-    psi = sum((max(c,1e-6)-max(b,1e-6))*math.log(max(c,1e-6)/max(b,1e-6)) for b,c in zip(pb,pc))
-    return {"psi": psi, "alert": psi > threshold, "threshold": threshold}
+    if isinstance(threshold, bool) or not math.isfinite(float(threshold)) \
+            or threshold < 0:
+        raise ValueError("threshold must be finite and non-negative")
+    value = _psi(base, cur)
+    alert = value > threshold
+    return {"psi": value, "alert": alert, "threshold": threshold,
+            "verdict": _verdict(value),
+            "quarantine_recommended": alert,
+            "live_trading_authorized": False}
