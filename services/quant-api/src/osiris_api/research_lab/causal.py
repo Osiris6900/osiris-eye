@@ -1,0 +1,162 @@
+"""#415 Causal inference slice — explicit hypotheses and falsification.
+
+Deterministic research primitives, deliberately conservative:
+
+* ``validate_spec`` requires a stated hypothesis (treatment, outcome,
+  expected direction), confounders measured *before* treatment (a
+  post-treatment "confounder" is a bad control / collider and fails),
+  a point-in-time dataset reference, and a falsification plan.  Anything
+  missing fails closed — an unspecified causal claim is not evaluated.
+* ``estimate_effect`` is a difference in means with a seeded permutation
+  p-value (exact enumeration when the combination count is small), plus
+  a placebo check on a pre-treatment outcome: a "significant" placebo
+  effect falsifies the design and the verdict says so.
+
+No causal claim is certified here; this is the bookkeeping that stops
+leaky or unfalsifiable claims from being presented as evidence.
+"""
+import itertools
+import math
+import random
+from datetime import datetime, timezone
+from typing import Dict, Optional
+
+
+def _parse(value) -> Optional[datetime]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
+
+
+def validate_spec(spec) -> Dict:
+    """Validate a causal hypothesis spec; itemise every problem."""
+    problems = []
+    if not isinstance(spec, dict):
+        return {"pass": False, "problems": ["spec must be a dict"],
+                "live_execution": False, "live_trading_authorized": False}
+    for field in ("treatment", "outcome", "dataset_ref",
+                  "falsification_plan"):
+        if not isinstance(spec.get(field), str) \
+                or not spec[field].strip():
+            problems.append(f"{field} required")
+    if spec.get("expected_direction") not in ("positive", "negative",
+                                              "two_sided"):
+        problems.append("expected_direction must be positive/negative/"
+                        "two_sided")
+    treatment_at = _parse(spec.get("treatment_at"))
+    if treatment_at is None:
+        problems.append("treatment_at must be timezone-aware ISO-8601")
+    confounders = spec.get("confounders")
+    if not isinstance(confounders, (list, tuple)):
+        problems.append("confounders must be a list (possibly empty only "
+                        "with justification)")
+        confounders = []
+    elif not confounders and not (
+            isinstance(spec.get("no_confounders_justification"), str)
+            and spec["no_confounders_justification"].strip()):
+        problems.append("empty confounders need "
+                        "no_confounders_justification")
+    seen = set()
+    for confounder in confounders:
+        if not isinstance(confounder, dict) \
+                or not isinstance(confounder.get("name"), str) \
+                or not confounder["name"].strip():
+            problems.append("each confounder needs a name")
+            continue
+        name = confounder["name"]
+        if name in seen:
+            problems.append(f"duplicate confounder {name}")
+        seen.add(name)
+        if name in (spec.get("treatment"), spec.get("outcome")):
+            problems.append(f"confounder {name} is treatment/outcome")
+        measured = _parse(confounder.get("measured_at"))
+        if measured is None:
+            problems.append(f"confounder {name} needs timezone-aware "
+                            "measured_at")
+        elif treatment_at is not None and measured >= treatment_at:
+            problems.append(
+                f"confounder {name} measured at/after treatment "
+                "(bad control)")
+    return {"pass": not problems, "problems": problems,
+            "confounders": sorted(seen), "live_execution": False,
+            "live_trading_authorized": False}
+
+
+def _sample(name, values):
+    if not isinstance(values, (list, tuple)) or len(values) < 2:
+        raise ValueError(f"{name} needs at least 2 observations")
+    out = []
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value):
+            raise ValueError(f"{name} values must be finite numbers")
+        out.append(float(value))
+    return out
+
+
+def _permutation_pvalue(treated, control, observed, seed, permutations):
+    pooled = treated + control
+    n_treated, total = len(treated), len(pooled)
+    combos = math.comb(total, n_treated)
+    if combos <= 2000:  # exact enumeration, fully deterministic
+        extreme = 0
+        for idx in itertools.combinations(range(total), n_treated):
+            chosen = set(idx)
+            t = [pooled[i] for i in idx]
+            c = [pooled[i] for i in range(total) if i not in chosen]
+            if abs(sum(t) / len(t) - sum(c) / len(c)) >= abs(observed) \
+                    - 1e-12:
+                extreme += 1
+        return extreme / combos, "exact"
+    rng = random.Random(seed)
+    extreme = 0
+    for _ in range(permutations):
+        shuffled = pooled[:]
+        rng.shuffle(shuffled)
+        t, c = shuffled[:n_treated], shuffled[n_treated:]
+        if abs(sum(t) / len(t) - sum(c) / len(c)) >= abs(observed):
+            extreme += 1
+    return (extreme + 1) / (permutations + 1), "permutation"
+
+
+def estimate_effect(treated, control, *, placebo_treated=None,
+                    placebo_control=None, seed=7, permutations=999,
+                    alpha=0.05) -> Dict:
+    """Difference in means + permutation p-value + placebo falsification."""
+    treated, control = _sample("treated", treated), _sample("control",
+                                                             control)
+    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) \
+            or not 0.0 < alpha < 1.0:
+        raise ValueError("alpha must be in (0, 1)")
+    if isinstance(permutations, bool) \
+            or not isinstance(permutations, int) or permutations < 99:
+        raise ValueError("permutations must be an integer >= 99")
+    effect = sum(treated) / len(treated) - sum(control) / len(control)
+    pvalue, method = _permutation_pvalue(treated, control, effect, seed,
+                                         permutations)
+    out = {"effect": effect, "p_value": pvalue, "method": method,
+           "n_treated": len(treated), "n_control": len(control),
+           "significant": pvalue < alpha, "placebo": None,
+           "falsified": False, "live_execution": False,
+           "live_trading_authorized": False}
+    if (placebo_treated is None) != (placebo_control is None):
+        raise ValueError("placebo needs both treated and control samples")
+    if placebo_treated is not None:
+        pt = _sample("placebo_treated", placebo_treated)
+        pc = _sample("placebo_control", placebo_control)
+        placebo_effect = sum(pt) / len(pt) - sum(pc) / len(pc)
+        placebo_p, _ = _permutation_pvalue(pt, pc, placebo_effect, seed,
+                                           permutations)
+        out["placebo"] = {"effect": placebo_effect, "p_value": placebo_p,
+                          "significant": placebo_p < alpha}
+        # A significant pre-treatment "effect" falsifies the design: the
+        # groups already differed before treatment existed.
+        out["falsified"] = placebo_p < alpha
+    out["verdict"] = ("falsified_by_placebo" if out["falsified"]
+                      else "effect_detected" if out["significant"]
+                      else "no_effect_detected")
+    return out
