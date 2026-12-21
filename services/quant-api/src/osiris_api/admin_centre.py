@@ -31,6 +31,7 @@ from typing import Any, Iterable, Mapping
 from urllib.parse import quote
 
 from . import authorized_feeds
+from .env_policy import is_weak_token
 from .p2p_local_health import read_local_node_health, software_version
 from .p2p_local_peer_metrics import read_local_peer_metrics
 from .peer_metric_alerts import flags_from_peer_metrics
@@ -109,7 +110,7 @@ class AdminAuth:
         for role, token in parsed.items():
             if role not in PERMISSIONS or not isinstance(token, str):
                 return cls({}, False)
-            if len(token) < _MIN_TOKEN_LENGTH or token in seen:
+            if len(token) < _MIN_TOKEN_LENGTH or token in seen or is_weak_token(token) or token.lower() == role:
                 return cls({}, False)
             seen.add(token)
             tokens[role] = token
