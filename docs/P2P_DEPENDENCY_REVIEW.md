@@ -113,7 +113,7 @@ they do not require a fixed number of advisories after remediation.
 
 The retained report is `docs/P2P_DEPENDENCY_ADVISORIES.json`, queried at
 `2026-12-21T14:02:30Z` with source commit
-`4deed60599ba0ee67c98814ce91ba20a3fc76549`. That commit contains every hashed
+`0f12958c62f0b7fbbc08becad5d383cb21804222`. That commit contains every hashed
 input: all three Cargo locks, the npm lock, `services/quant-api/pyproject.toml`,
 and `services/quant-api/requirements-lock.txt`. The query covered 609 packages
 (446 crates.io, 139 npm, 24 PyPI) and returned 0 vulnerability groups and
