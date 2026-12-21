@@ -196,19 +196,21 @@ def test_compliance_burst_needs_a_burst():
 
 # --- #384 deploy ----------------------------------------------------------
 def test_deploy_requires_rollback_and_kill_switch():
-    base = dict(pinned=True, rollback_available=True)
+    base = dict(pinned=True, rollback_available=True, environment="staging",
+                kill_switch_armed=True)
     assert deploy.gate("1.0", "1.1", **base)["allow"]
-    assert not deploy.gate("1.0", "1.1", pinned=True,
+    assert not deploy.gate("1.0", "1.1", pinned=True, environment="staging",
+                           kill_switch_armed=True,
                            rollback_available=False)["allow"]
-    assert not deploy.gate("1.0", "1.1", kill_switch_armed=False,
-                           **base)["allow"]
+    assert not deploy.gate("1.0", "1.1",
+                           **{**base, "kill_switch_armed": False})["allow"]
     assert not deploy.gate("", "1.1", **base)["allow"]
     assert not deploy.gate("1.0", "1.1", signed_release=False,
                            **base)["allow"]
 
 
 def test_deploy_production_needs_signature_canary_and_matching_env():
-    base = dict(pinned=True, rollback_available=True,
+    base = dict(pinned=True, rollback_available=True, kill_switch_armed=True,
                 environment="production")
     assert not deploy.gate("1.0", "1.1", **base)["allow"]
     assert not deploy.gate("1.0", "1.1", signed_release=True, **base)["allow"]
@@ -227,6 +229,7 @@ def test_no_hardening_decision_authorizes_live_trading():
         capital.risk_budget([{"id": "a", "risk_share": 0.1}], 100.0),
         lifecycle.transition("draft", "backtest"),
         compliance.review([{"type": "submit", "ts": 0}]),
-        deploy.gate("1.0", "1.1", pinned=True, rollback_available=True),
+        deploy.gate("1.0", "1.1", pinned=True, rollback_available=True,
+                    environment="staging", kill_switch_armed=True),
     ]
     assert all(d["live_trading_authorized"] is False for d in decisions)

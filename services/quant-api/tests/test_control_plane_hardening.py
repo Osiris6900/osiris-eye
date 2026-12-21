@@ -144,8 +144,13 @@ def test_rollback_reports_success_only_after_both_targets_recover(tmp_path, roll
     key = Ed25519PrivateKey.generate()
     public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     db = Database(str(tmp_path / "control.db"))
-    rollout = RolloutController(db, public, production, canary, lambda: False, sleep=lambda _: None)
-    bundle = sign_bundle({"release_id": "test", "image": new, "scope": "research-only"}, key)
+    rollout = RolloutController(db, public, production, canary, lambda: False, sleep=lambda _: None,
+                                kill_switch_armed=lambda: True,
+                                production_health_check=lambda: True,
+                                clock=lambda: 1_700_000_000)
+    bundle = sign_bundle({"release_id": "test", "image": new, "scope": "research-only",
+                          "environment": "production", "expires_at": 1_700_003_600,
+                          "sequence": 1}, key)
     result = rollout.deploy(bundle)
     expected = "rolled_back" if rollback_behavior == "healthy" else "rollback_failed_operator_required"
     assert result["status"] == expected

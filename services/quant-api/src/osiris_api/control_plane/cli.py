@@ -8,6 +8,7 @@ import json
 import os
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .agents import JobWorker
 from .clock import probe
@@ -153,31 +154,64 @@ def main(argv=None):
     else:
         if os.getenv("OSIRIS_RESEARCH_ROLLOUT_ENABLED") != "1":
             raise ValueError("research_rollout_not_enabled")
-        token = resolve_reference(os.environ["OSIRIS_KUBE_TOKEN_REF"])
-        target_args = (
-            transport,
-            os.environ["OSIRIS_KUBE_API"],
-            os.environ["OSIRIS_RESEARCH_NAMESPACE"],
-        )
+        # Environment separation (#384): distinct namespaces, distinct
+        # credentials and distinct health endpoints for canary vs
+        # production; one shared token/namespace would let a canary
+        # operator deploy production directly.
+        prod_namespace = os.environ["OSIRIS_RESEARCH_NAMESPACE"]
+        canary_namespace = os.environ["OSIRIS_RESEARCH_CANARY_NAMESPACE"]
+        if prod_namespace == canary_namespace:
+            raise ValueError("distinct_canary_and_production_namespaces_required")
+        prod_token = resolve_reference(os.environ["OSIRIS_KUBE_TOKEN_REF"])
+        canary_token = resolve_reference(os.environ["OSIRIS_KUBE_CANARY_TOKEN_REF"])
+        if not prod_token or prod_token == canary_token:
+            raise ValueError("distinct_canary_and_production_credentials_required")
         production = KubernetesTarget(
-            *target_args, os.environ["OSIRIS_RESEARCH_DEPLOYMENT"], "research", token
+            transport, os.environ["OSIRIS_KUBE_API"], prod_namespace,
+            os.environ["OSIRIS_RESEARCH_DEPLOYMENT"], "research", prod_token,
         )
         canary = KubernetesTarget(
-            *target_args, os.environ["OSIRIS_RESEARCH_CANARY_DEPLOYMENT"], "research", token
+            transport, os.environ["OSIRIS_KUBE_API"], canary_namespace,
+            os.environ["OSIRIS_RESEARCH_CANARY_DEPLOYMENT"], "research", canary_token,
         )
+        health_urls = {
+            "canary": os.environ["OSIRIS_RESEARCH_CANARY_HEALTH_URL"],
+            "production": os.environ["OSIRIS_RESEARCH_PRODUCTION_HEALTH_URL"],
+        }
+        if health_urls["canary"] == health_urls["production"]:
+            raise ValueError("distinct_canary_and_production_health_urls_required")
+        for url in health_urls.values():
+            parsed = urlsplit(url)
+            if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError("https_health_url_required")
 
-        def healthy():
-            return transport.request("GET", os.environ["OSIRIS_RESEARCH_CANARY_HEALTH_URL"]).get(
-                "status"
-            ) in {"ok", "healthy"}
+        def _healthy(url):
+            def check():
+                try:
+                    return transport.request("GET", url).get("status") in {"ok", "healthy"}
+                except Exception:  # noqa: BLE001 - unreachable health endpoint is unhealthy
+                    return False
+            return check
+
+        kill_switch_file = os.environ["OSIRIS_RESEARCH_KILL_SWITCH_FILE"]
+
+        def kill_switch_armed():
+            # Re-read on every check: writing anything but "armed" (or
+            # removing the file) trips the switch mid-rollout.
+            try:
+                return Path(kill_switch_file).read_text(encoding="utf-8").strip() == "armed"
+            except OSError:
+                return False
 
         rollout = RolloutController(
             db,
             base64.b64decode(os.environ["OSIRIS_RELEASE_PUBLIC_KEY"], validate=True),
             production,
             canary,
-            healthy,
+            _healthy(health_urls["canary"]),
             sleep=time.sleep,
+            kill_switch_armed=kill_switch_armed,
+            production_health_check=_healthy(health_urls["production"]),
         )
         print(json.dumps(rollout.deploy(json.loads(Path(args.input).read_text()))))
 
