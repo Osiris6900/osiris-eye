@@ -108,6 +108,7 @@ def _run_status(result: dict) -> dict:
         pass
     return {
         "mode": "offline-paper", "live_execution": False, "broker_order_submitted": False,
+        "live_trading_authorized": False,
         "feed": feed, "proposal": "approved" if approved else "rejected",
         "risk": "pass" if approved and not blocked else "blocked", "order": order_view,
         "instrument": result.get("symbol", ""), "timestamp": result.get("decision_time", ""),
@@ -164,7 +165,11 @@ def _refresh_account(status: dict) -> dict:
                 if account.get("kill_switch_active") is not True:
                     status["risk"] = "pass"
         else:
+            # Status/ledger divergence: withhold balances, as on a
+            # reconciliation break, instead of showing canonical cash beside
+            # a blocked order.
             status.update({"order": "none", "risk": "blocked",
+                           "positions": None, "cash": None, "pnl": None,
                            "detail": "Recorded paper order is missing from the execution ledger."})
     return status
 
@@ -175,6 +180,8 @@ def record_paper_workflow(result: dict) -> None:
     approved = risk.get("approved_for_paper") is True
     snapshot = {
         "mode": "offline-paper",
+        "live_execution": False, "broker_order_submitted": False,
+        "live_trading_authorized": False,
         "feed": "valid" if result.get("observation_provenance") else "missing",
         "proposal": "approved" if approved else "rejected",
         "risk": "pass" if approved else "blocked",
@@ -203,7 +210,9 @@ def get_paper_pipeline_status():
         except (ValueError, ArithmeticError, sqlite3.Error):
             result = None
             fallback = {
-                "mode": "offline-paper", "feed": "missing", "proposal": "none",
+                "mode": "offline-paper", "live_execution": False,
+                "broker_order_submitted": False, "live_trading_authorized": False,
+                "feed": "missing", "proposal": "none",
                 "risk": "blocked", "order": "none", "instrument": "", "timestamp": "",
                 "source": "unavailable", "detail": "Durable paper pipeline status unavailable.",
                 "intent": None, "provenance": None, "positions": None, "cash": None, "pnl": None,
@@ -219,6 +228,8 @@ def get_paper_pipeline_status():
     if fallback is None:
         return {
             "mode": "offline-paper",
+            "live_execution": False, "broker_order_submitted": False,
+            "live_trading_authorized": False,
             "feed": "missing",
             "proposal": "none",
             "risk": "blocked",

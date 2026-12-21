@@ -225,11 +225,21 @@ def run_paper_pipeline(
             mismatch = Decimal(actual) != value if isinstance(value, Decimal) else actual != value
             if mismatch:
                 raise ValueError("pipeline_decision_conflict")
+        # Legacy orders journaled before strategy/arrival wiring stay untagged;
+        # a journaled tag that disagrees with this decision is a conflict.
+        if existing.get("strategy_id") not in (None, strategy_id):
+            raise ValueError("pipeline_decision_conflict")
+        journaled_reference = existing.get("reference_price")
+        if journaled_reference is not None and Decimal(journaled_reference) != Decimal(price):
+            raise ValueError("pipeline_decision_conflict")
         order = {**existing, "original_status": existing["status"], "status": "idempotent_replay"}
     else:
         order = execution.submit_approved_workflow(
             workflow, client_order_id=run_id, quantity=str(qty), price=execution_price, fee=str(cost),
             observed_at=observed.isoformat(), now=decision_time.isoformat(),
+            # Wire attribution/TCA: strategy tag for strategy P&L and the
+            # closed-candle close as arrival reference for route shortfall.
+            strategy_id=strategy_id, reference_price=price,
         )
     execution.mark_to_market(
         {symbol: {
@@ -260,6 +270,7 @@ def run_paper_pipeline(
                      "threshold_bps": str(threshold), "momentum_bps": str(momentum), "side": side},
         "workflow": workflow, "order": order, "replayed": existing is not None,
         "live_execution": False, "broker_order_submitted": False, "mode": "paper_only",
+        "live_trading_authorized": False,
     })
     saved = _decision(run_id, fingerprint, result)
     if saved is not None:

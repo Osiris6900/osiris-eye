@@ -25,6 +25,7 @@ def paper_strategy_pnl() -> dict[str, Any]:
         "strategy_budgets_enforced": False,
         "book_mutated": False,
         "live_execution": False,
+        "live_trading_authorized": False,
         "source": "paper_book",
     }
     try:
