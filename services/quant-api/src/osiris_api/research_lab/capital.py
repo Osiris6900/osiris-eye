@@ -6,6 +6,7 @@ never renormalized back up (renormalizing 0.6/0.4 at a 0.4 cap used to
 hand each strategy 50% of budget). Unallocated budget stays unallocated.
 """
 import math
+from decimal import Decimal, ROUND_FLOOR
 from typing import Dict, List
 
 
@@ -33,19 +34,31 @@ def risk_budget(strategies: List[Dict], total_budget: float,
         sid = sid.strip()  # "s1" and " s1" are one strategy, one cap
         if sid in weights:
             raise ValueError("duplicate strategy id")
-        share = strategy.get("risk_share", 0.0)
+        if "risk_share" not in strategy:
+            raise ValueError("risk_share required for every strategy")
+        share = strategy["risk_share"]
         if not _finite(share) or share < 0:
             raise ValueError("risk_share must be finite and >= 0")
         if share > max_weight:
             capped = True
         weights[sid] = min(float(share), float(max_weight))
-    if sum(s.get("risk_share", 0.0) for s in strategies) > 1.0 + 1e-9:
+    if sum(float(s["risk_share"]) for s in strategies) > 1.0 + 1e-9:
         raise ValueError("risk_shares exceed 1.0")
-    allocations = {k: round(v * total_budget, 2) for k, v in weights.items()}
-    allocated = round(sum(allocations.values()), 2)
+    # Floor to whole cents: round-half-up handed 200 strategies at a 0.5%
+    # share of a 1.00 budget 0.01 each -- 2.00 allocated against 1.00, and
+    # could lift a single allocation above its capped weight. A budget
+    # control must never allocate more than the cap or the total.
+    cent = Decimal("0.01")
+    allocations = {
+        k: float((Decimal(str(v)) * Decimal(str(total_budget)))
+                 .quantize(cent, rounding=ROUND_FLOOR))
+        for k, v in weights.items()}
+    allocated = float(sum(Decimal(str(v)) for v in allocations.values()))
+    unallocated = float((Decimal(str(total_budget)) - Decimal(str(allocated)))
+                        .quantize(cent, rounding=ROUND_FLOOR))
     return {"allocations": allocations, "weights": weights,
             "allocated": allocated,
-            "unallocated": round(total_budget - allocated, 2),
+            "unallocated": unallocated,
             "capped": capped, "paper_only": True,
             "live_execution": False, "research_primitive": True,
             "live_trading_authorized": False}
@@ -54,13 +67,23 @@ def risk_budget(strategies: List[Dict], total_budget: float,
 def aggregate_exposure(positions: Dict[str, float],
                        aggregate_limit: float) -> Dict:
     """Gross (sum of absolute) paper exposure against an aggregate cap."""
-    if not isinstance(positions, dict) or not _finite(aggregate_limit) \
+    if not isinstance(positions, dict) or not positions \
+            or not _finite(aggregate_limit) \
             or aggregate_limit < 0 \
+            or any(not isinstance(k, str) or not k.strip()
+                   for k in positions) \
             or any(not _finite(v) for v in positions.values()):
         return {"within_limit": False, "reason": "invalid_input",
                 "fail_closed": True, "paper_only": True,
                 "live_execution": False, "live_trading_authorized": False}
     gross = sum(abs(float(v)) for v in positions.values())
+    if not math.isfinite(gross):
+        # Overflowed gross is a breach, but inf is not a publishable total.
+        return {"within_limit": False, "gross_exposure": None,
+                "aggregate_limit": float(aggregate_limit),
+                "reason": "aggregate_limit_breached",
+                "fail_closed": True, "paper_only": True,
+                "live_execution": False, "live_trading_authorized": False}
     within = gross <= aggregate_limit
     return {"within_limit": within, "gross_exposure": gross,
             "aggregate_limit": float(aggregate_limit),

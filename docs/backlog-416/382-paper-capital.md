@@ -25,3 +25,19 @@ Query fields such as `strategies`, `budget` and `drawdown` are ignored.
 so this report does not split the book into caller-named strategies.
 `LIVE_EXECUTION_ENABLED` stays false. The call does not write the book and
 does not cancel an order that has already breached a limit.
+
+Allocations are floored to whole cents, never rounded up: rounding handed
+200 strategies at a 0.5% share of a 1.00 budget 0.01 each (2.00 allocated).
+Strategy/asset names are stripped before caps and concentration limits, so
+"s1" and " s1" cannot each take the full cap; duplicates and blank names
+are rejected, a missing `risk_share` is not a silent zero, empty or
+overflowing aggregate exposure fails closed with no published total, and
+the phase-8/phase-10 governor/monitor/allocator responses carry
+`paper_only: true` and `live_trading_authorized: false`.
+
+The capital report also fails closed (`unavailable`/`incomplete`, no
+totals) on non-numeric, NaN or infinite stored cash/limits, non-positive
+stored exposure/position limits, a non-positive mark, a non-positive
+resting-order price/leaves quantity, a negative holding/cost basis, and
+committed resting sells beyond holdings (the order gate already rejects
+the last of these; the report guards legacy/corrupt books).
