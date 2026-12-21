@@ -111,12 +111,15 @@ class ActionPinningTests(unittest.TestCase):
                 ["owner/repo/.github/workflows/check.yml@main", "actions/checkout@v4"],
             )
 
-    def test_baseline_allows_debt_to_shrink(self):
+    def test_stale_baseline_headroom_fails_closed(self):
+        # Unused allowance is a pre-authorized mutable reference; when debt
+        # shrinks the baseline must shrink in the same change.
         with tempfile.TemporaryDirectory() as directory:
             workflow = Path(directory) / "workflow.yml"
             workflow.write_text("jobs:\n  test:\n    steps: []\n")
             baseline = self.write_baseline(directory, {"actions/checkout@v4": 2})
-            self.assertEqual(sum(audit_action_pins([workflow], baseline).values()), 0)
+            with self.assertRaisesRegex(ValueError, "stale baseline"):
+                audit_action_pins([workflow], baseline)
 
     def test_new_or_changed_mutable_reference_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -142,6 +145,22 @@ class ActionPinningTests(unittest.TestCase):
             baseline = self.write_baseline(directory, {"actions/checkout@v4": 1})
             with self.assertRaisesRegex(ValueError, "baseline allows 1"):
                 audit_action_pins([workflow], baseline)
+
+    def test_unpinned_container_and_service_images_are_collected(self):
+        content = """jobs:
+  test:
+    container: evil/image:latest
+    services:
+      db:
+        image: postgres:16
+    steps: []
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "workflow.yml"
+            path.write_text(content)
+            self.assertEqual(
+                unpinned_action_references(path), ["evil/image:latest", "postgres:16"]
+            )
 
     def test_checked_in_workflows_stay_within_their_baseline(self):
         root = Path(__file__).resolve().parents[1]

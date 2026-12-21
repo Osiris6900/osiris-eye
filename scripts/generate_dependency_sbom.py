@@ -164,8 +164,25 @@ def npm_hash(integrity: str) -> dict:
     raise ValueError("npm package needs a supported SHA-512/SHA-256/SHA-1 integrity hash")
 
 
+def _strict_json(text: str, path: Path):
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"{path}: duplicate JSON key: {key}")
+            result[key] = value
+        return result
+
+    def invalid_constant(value):
+        raise ValueError(f"{path}: non-finite JSON constant: {value}")
+
+    return json.loads(
+        text, object_pairs_hook=unique_object, parse_constant=invalid_constant
+    )
+
+
 def npm_packages(path: Path) -> tuple[dict, list[dict]]:
-    document = json.loads(path.read_text())
+    document = _strict_json(path.read_text(), path)
     if document.get("lockfileVersion") != 3 or not isinstance(document.get("packages"), dict):
         raise ValueError(f"{path}: expected npm lockfileVersion 3 with packages")
     packages = document["packages"]
@@ -187,6 +204,22 @@ def npm_packages(path: Path) -> tuple[dict, list[dict]]:
         license_name = package.get("license")
         if not isinstance(license_name, str) or not license_name.strip():
             raise ValueError(f"{path}: license missing for {name}@{version}")
+        # Name/version alone do not bind the tarball npm ci installs: a
+        # lock entry repointed at another registry (with a matching
+        # integrity hash for malicious bytes) would otherwise be scanned
+        # and inventoried as the clean registry package.
+        resolved_url = package.get("resolved")
+        if not isinstance(resolved_url, str) or not resolved_url.startswith(
+            "https://registry.npmjs.org/"
+        ):
+            raise ValueError(
+                f"{path}: {name}@{version} is not resolved from registry.npmjs.org"
+            )
+        integrity = package.get("integrity")
+        if not isinstance(integrity, str) or not integrity.startswith(
+            ("sha512-", "sha256-")
+        ):
+            raise ValueError(f"{path}: {name}@{version} lacks a strong integrity hash")
         resolved.append((package_path, name, version, package))
     return root, resolved
 
