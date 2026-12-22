@@ -17,6 +17,11 @@ import struct
 import time
 from contextlib import contextmanager
 
+from ..key_custody_rust_bridge import (
+    rust_key_custody_status,
+    rust_totp_configured,
+    rust_totp_verify,
+)
 from .database import canonical, identifier
 from .secrets import EncryptedSecrets
 
@@ -206,26 +211,40 @@ class IdentityService:
                 not state["confirmed"] and state["enroll_until"] < now
             ):
                 raise ValueError("mfa_unavailable")
-            # Enrollment replaces the seed and state atomically. Read both
-            # under this lock so a superseded seed cannot confirm new state.
-            secret = conn.execute(
-                "SELECT body FROM cp_documents WHERE collection='secrets' AND id=?",
-                ("totp:" + actor,),
-            ).fetchone()
-            if secret is None:
-                raise ValueError("secret_not_configured")
-            seed = self.secrets.open("totp:" + actor, json.loads(secret["body"]))
-            current = int(now // 30)
-            matched = next(
-                (
-                    counter
-                    for counter in (current - 1, current, current + 1)
-                    if counter >= 0
-                    and counter > state["counter"]
-                    and hmac.compare_digest(totp(seed, counter), code)
-                ),
-                None,
-            )
+            if rust_totp_configured() or rust_key_custody_status()["required"]:
+                # Rust custody path: the seed lives in a 0600 file read
+                # only by the digest-pinned Rust binary; Python never
+                # opens the sealed seed. Unavailable/disagreeing Rust
+                # verdicts fail closed as a rejected code (lockout
+                # accounting below still applies).
+                ok, _reason, matched_counter = rust_totp_verify(
+                    actor, code, now, state["counter"])
+                matched = matched_counter if ok else None
+            else:
+                # Legacy Python path (reported as python_only by
+                # rust_key_custody_status; never claimed Rust-verified).
+                # Enrollment replaces the seed and state atomically.
+                # Read both under this lock so a superseded seed cannot
+                # confirm new state.
+                secret = conn.execute(
+                    "SELECT body FROM cp_documents WHERE collection='secrets' AND id=?",
+                    ("totp:" + actor,),
+                ).fetchone()
+                if secret is None:
+                    raise ValueError("secret_not_configured")
+                seed = self.secrets.open(
+                    "totp:" + actor, json.loads(secret["body"]))
+                current = int(now // 30)
+                matched = next(
+                    (
+                        counter
+                        for counter in (current - 1, current, current + 1)
+                        if counter >= 0
+                        and counter > state["counter"]
+                        and hmac.compare_digest(totp(seed, counter), code)
+                    ),
+                    None,
+                )
             if matched is None:
                 state["failures"] += 1
                 if state["failures"] >= 5:
