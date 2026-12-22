@@ -24,6 +24,14 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException
 
 from .decimal_safety import bounded_decimal
+from .paper_ledger_paths import (
+    CANONICAL_TABLES,
+    LEGACY_TABLES,
+    assert_ledgers_distinct,
+    execution_database_path,
+    legacy_database_path,
+    table_names,
+)
 from .paper_kill_switch import paper_kill_switch_explicitly_engaged
 from .paper_ledger_paths import (
     CANONICAL_TABLES,
