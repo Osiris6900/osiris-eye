@@ -988,6 +988,8 @@ app.include_router(paper_execution_router)
 
 from .admin_routes import router as admin_router
 app.include_router(admin_router)
+from .systems_a_routes import router as systems_a_router
+app.include_router(systems_a_router)
 
 
 # Paper-only market tick ingestion; no external feed connection or order execution.
