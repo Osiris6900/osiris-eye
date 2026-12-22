@@ -193,6 +193,12 @@ def _comparison_request(payload: object) -> dict:
             equity = money(observation["equity"], positive=False)
         except ValueError:
             raise ValueError("invalid_paper_observations") from None
+        if equity < 0:
+            # Paper equity below zero is an insolvent ledger, not a
+            # comparison input; the shadow run itself can never go
+            # negative (long/flat, cash-bounded), so accepting it only
+            # fabricates a difference against a broken paper book.
+            raise ValueError("invalid_paper_observations")
         previous_event_ms = observation["event_ms"]
         normalized.append(
             {
@@ -407,9 +413,12 @@ class ShadowService:
             or len(paper_equity) != len(run["equity"])
         ):
             raise ValueError("aligned_paper_equity_required")
+        paper_values = [money(b, positive=False) for b in paper_equity]
+        if any(value < 0 for value in paper_values):
+            raise ValueError("aligned_paper_equity_required")
         differences = [
-            money(a, positive=False) - money(b, positive=False)
-            for a, b in zip(run["equity"], paper_equity)
+            money(a, positive=False) - b
+            for a, b in zip(run["equity"], paper_values)
         ]
         return {
             "run_id": run_id,

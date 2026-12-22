@@ -79,6 +79,22 @@ _RECORD_FIELDS = {"config", "metrics", "operator", "recorded_at"}
 _HEX = set("0123456789abcdef")
 
 
+MAX_RECORD_JSON_BYTES = 262144
+
+
+def _bounded_record_part(value: dict, name: str) -> dict:
+    """Canonical config/metrics, size-bounded.
+
+    An unbounded config (multi-megabyte strings/lists) is persisted and
+    re-read on every registry operation; a registry record is metadata,
+    not a dataset. Reject oversized parts before hashing/persisting.
+    """
+    canonical = _canonical(value)
+    if len(json.dumps(canonical, sort_keys=True).encode()) > MAX_RECORD_JSON_BYTES:
+        raise ValueError(f"{name} exceeds {MAX_RECORD_JSON_BYTES} bytes")
+    return canonical
+
+
 def experiment_id_for(cfg: dict) -> str:
     """Full SHA-256 of the canonical config.
 
@@ -114,16 +130,20 @@ def _validate_store(loaded) -> dict:
             raise ValueError("experiment_store_tampered")
         config, metrics = record["config"], record["metrics"]
         if (not isinstance(config, dict) or not config
-                or not isinstance(metrics, dict)
+                or not isinstance(metrics, dict) or not metrics
                 or not isinstance(record["operator"], str)
                 or not record["operator"].strip()
+                or len(record["operator"]) > 128
+                or any(ord(c) < 32 or ord(c) == 127
+                       for c in record["operator"])
                 or isinstance(record["recorded_at"], bool)
                 or not isinstance(record["recorded_at"], (int, float))
-                or not math.isfinite(record["recorded_at"])):
+                or not math.isfinite(record["recorded_at"])
+                or record["recorded_at"] < 0):
             raise ValueError("experiment_store_tampered")
         try:
-            _canonical(config)
-            _canonical(metrics)
+            _bounded_record_part(config, "config")
+            _bounded_record_part(metrics, "metrics")
         except ValueError:
             raise ValueError("experiment_store_tampered") from None
         # A full-length key must be the hash of its config; a legacy
@@ -163,9 +183,21 @@ class ProductionExperimentRegistry:
     def _load(self) -> dict:
         if not self.path.exists():
             return {}
+        def _no_duplicate_keys(pairs):
+            # json.loads silently keeps the last duplicate key, so a
+            # store file could carry two configs/metrics for one record
+            # and different readers would see different history.
+            obj = {}
+            for key, value in pairs:
+                if key in obj:
+                    raise ValueError("duplicate key in experiment store")
+                obj[key] = value
+            return obj
+
         try:
-            loaded = json.loads(self.path.read_text())
-        except (OSError, json.JSONDecodeError) as exc:
+            loaded = json.loads(self.path.read_text(),
+                                object_pairs_hook=_no_duplicate_keys)
+        except (OSError, ValueError) as exc:
             # No filesystem path in the message: it reaches HTTP clients
             # through the router's 422 detail.
             raise ValueError("experiment store unreadable/corrupt") from exc
@@ -230,11 +262,15 @@ class ProductionExperimentRegistry:
     def record(self, cfg: dict, metrics: dict, operator: str) -> dict:
         if not isinstance(cfg, dict) or not cfg:
             raise ValueError("config must be a non-empty dict")
-        if not isinstance(metrics, dict):
-            raise ValueError("metrics must be a dict")
-        if not isinstance(operator, str) or not operator.strip():
+        if not isinstance(metrics, dict) or not metrics:
+            # "Reproducible" with no metrics recorded is an empty claim.
+            raise ValueError("metrics must be a non-empty dict")
+        if not isinstance(operator, str) or not operator.strip() \
+                or len(operator) > 128 \
+                or any(ord(c) < 32 or ord(c) == 127 for c in operator):
             raise ValueError("operator required")
-        cfg, metrics = _canonical(cfg), _canonical(metrics)
+        cfg = _bounded_record_part(cfg, "config")
+        metrics = _bounded_record_part(metrics, "metrics")
         eid = experiment_id_for(cfg)
         legacy_id = eid[:_LEGACY_ID_LEN]
         with self._locked():

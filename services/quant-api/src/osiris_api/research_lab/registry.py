@@ -99,9 +99,12 @@ class ExperimentRegistry:
     def record(self, cfg: dict, metrics: dict) -> dict:
         if not isinstance(cfg, dict) or not cfg:
             raise ValueError("config must be a non-empty dict")
-        if not isinstance(metrics, dict):
-            raise ValueError("metrics must be a dict")
+        if not isinstance(metrics, dict) or not metrics:
+            raise ValueError("metrics must be a non-empty dict")
         cfg, metrics = _canonical(cfg), _canonical(metrics)
+        for name, part in (("config", cfg), ("metrics", metrics)):
+            if len(json.dumps(part, sort_keys=True).encode()) > 262144:
+                raise ValueError(f"{name} exceeds 262144 bytes")
         eid = self._id(cfg)
         legacy_id = eid[:_LEGACY_ID_LEN]
         existing = self.store.get(eid)

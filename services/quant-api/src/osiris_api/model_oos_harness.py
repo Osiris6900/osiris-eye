@@ -74,6 +74,11 @@ def _fold_costs(decisions: list[dict], cost_bps: int) -> dict:
             raise ValueError("unusable_cost_return")
         gross *= gross_factor
         net *= net_factor
+        if not math.isfinite(gross) or not math.isfinite(net):
+            # Compounding extreme (but individually valid) returns can
+            # overflow to inf; an inf aggregate is not evidence and
+            # would only fail later as an opaque digest error.
+            raise ValueError("unusable_cost_return")
         turnover += units
         fixed_cost += fixed
         previous = position
@@ -200,6 +205,8 @@ def run_leakage_adjusted_walk_forward(
         for fold in folds:
             equity *= 1.0 + fold["costs"][key]["net_return"]
             baseline_equity *= 1.0 + fold["baselines"]["always_long"][key]["net_return"]
+            if not math.isfinite(equity) or not math.isfinite(baseline_equity):
+                raise ValueError("unusable_cost_return")
         aggregate[key] = {
             "net_return": equity - 1.0,
             "unit_turnover": sum(fold["costs"][key]["unit_turnover"] for fold in folds),

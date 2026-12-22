@@ -139,6 +139,14 @@ def verify_chain(chain, expected_head_hash=None) -> dict:
         when = _parse_time(link["record"].get("timestamp"))
         if when is None:
             return fail("invalid_timestamp", expected)
+        # build_chain requires a version/id per stage; verification must
+        # too, or a hand-assembled chain with anonymous stages (no model
+        # version, no source id) verifies as provenance it never had.
+        record = link["record"]
+        if not (isinstance(record.get("version"), str)
+                and record["version"].strip()) and not (
+                isinstance(record.get("id"), str) and record["id"].strip()):
+            return fail("missing_version_or_id", expected)
         if previous_time is not None and when < previous_time:
             return fail("time_travel", expected)
         previous_hash, previous_time = link["hash"], when
