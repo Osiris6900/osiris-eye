@@ -1,9 +1,10 @@
 """#381 Strategy/model registry: immutable versions, gated promotion,
 shadow deployment, approved rollback and a hash-chained audit log.
 
-This is an in-process primitive, NOT a production registry deployment:
-it proves the lifecycle rules and audit format, and makes no claim
-about durable storage, deployment, or human approval having occurred.
+Bare instances are in-process; the production router persists
+append-only snapshots via durable_store.DurableStrategyRegistry when
+OSIRIS_RESEARCH_LAB_DB_PATH is configured. Neither form claims human
+approval has occurred.
 Evidence is bound by SHA-256 digest (caller-supplied; the digest proves
 which artifact was referenced, not that its contents are genuine —
 verifying evidence content and commissioning a human risk owner remain

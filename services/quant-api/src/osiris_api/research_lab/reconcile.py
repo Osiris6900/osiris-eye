@@ -63,8 +63,9 @@ class ReplayGuard:
 
     Admission is atomic across threads and capacity-bounded: when full, a
     new id fails closed instead of evicting an old id and re-admitting its
-    replay. This in-memory guard does not survive restart; durable replay
-    protection lives in the signed replication log / SQLite guard.
+    replay. This in-memory guard does not survive restart on its own;
+    the production router wraps it in durable_store.DurableReplayGuard
+    (SQLite) when OSIRIS_RESEARCH_LAB_DB_PATH is configured.
     """
 
     def __init__(self, capacity: int = _DEFAULT_REPLAY_CAPACITY) -> None:
