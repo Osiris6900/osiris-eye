@@ -5,6 +5,7 @@ This module does not connect to brokers or place orders.
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from .paper_kill_switch import paper_kill_switch_explicitly_engaged
 from .risk import RiskLimits, check_execution
 
 
@@ -38,8 +39,14 @@ def _as_of(decision_time_ms: int) -> str | None:
 def authorize_paper_order(
     context: PaperOrderContext, limits: RiskLimits = RiskLimits()
 ) -> tuple[bool, str]:
-    """Authorize simulation only after all independent gates pass."""
-    if context.kill_switch_active is not False:
+    """Authorize simulation only after all independent gates pass.
+
+    An explicitly engaged operator kill switch
+    (``OSIRIS_PAPER_KILL_SWITCH``) blocks authorization even when the
+    caller-supplied context claims it is off; unset preserves the
+    legacy context reading.
+    """
+    if context.kill_switch_active is not False or paper_kill_switch_explicitly_engaged():
         return False, "kill_switch_active"
     if context.feed_authenticated is not True:
         return False, "feed_unauthenticated"
