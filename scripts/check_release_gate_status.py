@@ -306,6 +306,15 @@ COUNT_CLAIMS = (
     re.compile(r"(\d+)\s+(?:implemented with evidence|evidenced),\s*(\d+)\s+partial\s+and\s+(\d+)\s+remaining"),
 )
 
+# Present-tense workflow/pin inventory claims in the gate doc must agree
+# with the JSON facts (which validate() binds to the worktree). Dated or
+# historical snapshots use different phrasing and are not matched, so a
+# stale "current inventory" number fails instead of drifting silently.
+PIN_CLAIMS = (
+    re.compile(r"(?:current inventory is|inventory now)\s+(\d+) workflow files,\s*(\d+) pinned\s*/\s*(\d+) mutable"),
+    re.compile(r"\((\d+) workflow files,\s*(\d+) pinned\s*/\s*(\d+) mutable"),
+)
+
 
 def validate_document(manifest: dict, document: str) -> list[str]:
     errors = []
@@ -323,6 +332,21 @@ def validate_document(manifest: dict, document: str) -> list[str]:
             errors.append(
                 f"gate doc counts {claim[0]}/{claim[1]}/{claim[2]} do not match "
                 f"release-gate-status.json counts {expected[0]}/{expected[1]}/{expected[2]}"
+            )
+    facts = manifest.get("facts") or {}
+    expected_pins = (facts.get("workflow_files"), facts.get("pinned_action_uses"),
+                     facts.get("mutable_action_uses"))
+    pin_claims = [tuple(int(part) for part in match.groups())
+                  for pattern in PIN_CLAIMS for match in pattern.finditer(document)]
+    if not pin_claims:
+        errors.append("gate doc states no current workflow/pinned-action inventory to check against the JSON facts")
+    for claim in pin_claims:
+        if claim != expected_pins:
+            errors.append(
+                f"gate doc current inventory {claim[0]} workflow files, "
+                f"{claim[1]} pinned / {claim[2]} mutable does not match "
+                f"release-gate-status.json facts {expected_pins[0]} workflow "
+                f"files, {expected_pins[1]} pinned / {expected_pins[2]} mutable"
             )
     for item in manifest["items"]:
         matched = False
