@@ -3,13 +3,32 @@
 This is not a network endpoint. ``consume`` accepts only the credential object
 the Unix adapter constructs after SO_PEERCRED succeeds. A boolean, including
 ``True``, is not authentication and cannot acknowledge a receipt.
+
+Convergence wiring (#397/#378, PR #729 primitives): every authenticated
+event also passes the Python-bridge ``HybridLogicalClock`` skew bound and
+the ``NodeSync`` equivocation guard before the ledger write, mirroring the
+Rust gate in ``services/p2p-node/src/convergence.rs``. Identity binding
+(#398) and quorum fencing (#375) stay at the Rust trust boundary, where
+the verified identity key and writer configuration actually live; this
+bridge never invents a fingerprint or a quorum. The in-process guard is
+same-host defense in depth -- the durable ledger remains the restart
+authority, and ``independent_hosts_verified`` stays False.
 """
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 
 from .recipient_receipt_ledger import RecipientReceiptLedger
+from .research_lab.network_convergence import HybridLogicalClock, NodeSync
 from .verified_receipt_event import APPLIED, DUPLICATE, parse_event_envelope
+
+
+def _sync_id(value: str) -> str:
+    # Envelope identifiers are printable ASCII but may contain characters
+    # outside NodeSync's id alphabet; hash them so equivocation detection
+    # is preserved without weakening the primitive's validation.
+    return hashlib.sha256(value.encode()).hexdigest()
 
 
 class VerifiedReceiptConsumer:
@@ -18,6 +37,10 @@ class VerifiedReceiptConsumer:
             raise ValueError("sender_peer_id_required")
         self.ledger = ledger
         self.sender_peer_id = sender_peer_id
+        # 30 s future-skew bound matches the envelope/Rust receipt window.
+        self._clock = HybridLogicalClock(_sync_id(sender_peer_id)[:32],
+                                         max_skew_ms=30_000)
+        self._sync = NodeSync()
         with self.ledger._connect() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS verified_receipt_events (
                 event_id TEXT PRIMARY KEY,
@@ -69,6 +92,44 @@ class VerifiedReceiptConsumer:
             expected_sender_peer_id=self.sender_peer_id,
             now=now,
         )
+        # Convergence gate, after kernel authentication and envelope
+        # parsing, before any ledger write. HLC: a future-skewed stamp
+        # fails closed without dragging the local clock. NodeSync: the
+        # same event_id with different content is equivocation -- every
+        # copy is excluded and the durable conflict error is preserved.
+        # Identical re-delivery is a duplicate and proceeds to the
+        # ledger, which alone decides applied vs duplicate (so an event
+        # delivered before its row exists can still apply later).
+        observed = self._clock.observe(
+            {"node_id": _sync_id(self.sender_peer_id)[:32],
+             "physical_ms": event["accepted_at"] * 1000, "counter": 0},
+            now * 1000,
+        )
+        if not observed["accepted"]:
+            raise ValueError("receipt_clock_skew_exceeded")
+        sync_event = {
+            "event_id": _sync_id(event_id),
+            "node_id": _sync_id(recipient)[:32],
+            "key": "receipt:" + _sync_id(message_id + "\x00" + recipient)[:32],
+            "value": {"envelope_sha256": digest,
+                      "accepted_at": event["accepted_at"]},
+            "physical_ms": event["accepted_at"] * 1000,
+            "counter": 0,
+        }
+        # Peek, do not record yet: an event the ledger rejects (unknown
+        # row, digest mismatch) must not consume its id. Recording
+        # happens only after the durable commit below succeeds.
+        if self._sync.peek(sync_event)["status"] == "equivocation":
+            raise ValueError("receipt_event_id_conflict")
+        disposition = self._consume_durable(
+            event, event_id, message_id, recipient, digest,
+            peer_credentials=peer_credentials, now=now,
+        )
+        self._sync.merge([sync_event])
+        return disposition
+
+    def _consume_durable(self, event, event_id, message_id, recipient,
+                         digest, *, peer_credentials, now):
         with self.ledger._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             previous = db.execute(

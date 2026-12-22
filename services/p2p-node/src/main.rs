@@ -24,6 +24,7 @@ use osiris_p2p_node::delivery_receipt::{
     create_receipt, AdmissionPolicy, DeliveryReceipt, PendingReceipts, MAX_RECEIPT_BYTES, RECEIPT_TOPIC,
 };
 use osiris_p2p_node::metrics_publish::publish_snapshot;
+use osiris_p2p_node::convergence::ConvergenceGate;
 use osiris_p2p_node::verified_receipt_bridge::VerifiedReceiptBridge;
 use std::{collections::{HashMap, HashSet}, env, error::Error, fs::{self, OpenOptions}, io::{BufRead, BufReader as StdBufReader, Write}, net::SocketAddr, path::PathBuf, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
@@ -1190,6 +1191,37 @@ mod tests {
         assert_eq!(super::resolve_seed_url(Some("  ")), None);
         assert_eq!(super::resolve_seed_url(Some("https://example.com/seeds.txt")).as_deref(), Some("https://example.com/seeds.txt"));
     }
+    #[test] fn convergence_config_defaults_single_node_and_fails_closed_on_bad_values() {
+        let local = PeerId::random();
+        let (cluster, epoch, voters) =
+            super::parse_convergence_config(None, None, None, &local).unwrap();
+        assert_eq!((cluster, epoch), (1, 1));
+        assert_eq!(voters, vec![local.to_string()]);
+        // Multi-node cluster without quorum voters parses, but the gate
+        // claim then fails closed (see convergence::tests).
+        let (cluster, epoch, voters) =
+            super::parse_convergence_config(Some("3"), Some("2"), None, &local).unwrap();
+        assert_eq!((cluster, epoch, voters.len()), (3, 2, 1));
+        let other = PeerId::random();
+        let raw = format!("{local},{other},{local}");
+        let (_, _, voters) =
+            super::parse_convergence_config(Some("3"), None, Some(&raw), &local).unwrap();
+        assert_eq!(voters.len(), 2, "duplicate voters are deduplicated");
+        for (cluster, epoch, voters) in [
+            (Some("0"), None, None),
+            (Some("1025"), None, None),
+            (Some("x"), None, None),
+            (None, Some("0"), None),
+            (None, Some("-1"), None),
+            (None, None, Some("not-a-peer")),
+        ] {
+            assert!(
+                super::parse_convergence_config(cluster, epoch, voters, &local).is_err(),
+                "invalid convergence config must fail closed: {cluster:?} {epoch:?} {voters:?}"
+            );
+        }
+    }
+
     #[test] fn flag_parser_accepts_only_binary_values() {
         assert!(super::parse_flag(None, "X", true).unwrap());
         assert!(!super::parse_flag(None, "X", false).unwrap());
@@ -2166,6 +2198,58 @@ fn optional_env(name: &str) -> Result<Option<String>, Box<dyn Error>> {
     }
 }
 
+/// Convergence writer-fence configuration (#375/#397/#398/#378 wiring).
+///
+/// Defaults are the single-node same-host deployment: cluster of one,
+/// epoch 1, the local peer as sole voter. Configuring a larger cluster
+/// requires explicit quorum voters (`OSIRIS_CONVERGENCE_VOTERS`, comma
+/// separated peer ids); without a strict majority the gate claim fails
+/// and receipt commits fail closed instead of silently degrading to a
+/// single writer. Invalid values are startup errors, never defaults.
+fn parse_convergence_config(
+    cluster_raw: Option<&str>,
+    epoch_raw: Option<&str>,
+    voters_raw: Option<&str>,
+    local_peer: &PeerId,
+) -> Result<(usize, u64, Vec<String>), Box<dyn Error>> {
+    let cluster_size = match cluster_raw.map(str::trim) {
+        None => 1,
+        Some(raw) => raw
+            .parse::<usize>()
+            .ok()
+            .filter(|size| (1..=1024).contains(size))
+            .ok_or("OSIRIS_CONVERGENCE_CLUSTER_SIZE must be 1..=1024")?,
+    };
+    let epoch = match epoch_raw.map(str::trim) {
+        None => 1,
+        Some(raw) => raw
+            .parse::<u64>()
+            .ok()
+            .filter(|epoch| *epoch > 0)
+            .ok_or("OSIRIS_CONVERGENCE_EPOCH must be a positive integer")?,
+    };
+    let voters = match voters_raw.map(str::trim) {
+        None | Some("") => vec![local_peer.to_string()],
+        Some(raw) => {
+            let mut voters: Vec<String> = Vec::new();
+            for entry in raw.split(',').map(str::trim).filter(|entry| !entry.is_empty()) {
+                let voter: PeerId = entry
+                    .parse()
+                    .map_err(|_| "OSIRIS_CONVERGENCE_VOTERS must be comma-separated peer ids")?;
+                let voter = voter.to_string();
+                if !voters.contains(&voter) {
+                    voters.push(voter);
+                }
+            }
+            if voters.is_empty() || voters.len() > 1024 {
+                return Err("OSIRIS_CONVERGENCE_VOTERS must name 1..=1024 voters".into());
+            }
+            voters
+        }
+    };
+    Ok((cluster_size, epoch, voters))
+}
+
 fn parse_flag(raw: Option<&str>, setting: &str, default: bool) -> Result<bool, Box<dyn Error>> {
     match raw.map(str::trim) {
         None => Ok(default),
@@ -2862,6 +2946,38 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // Disable only the stdin branch; keep polling the swarm for incoming peers.
     let mut stdin_open = true;
     let mut pending_receipts = PendingReceipts::new();
+    // Convergence gate (#397/#398/#375/#378): HLC ordering, identity
+    // binding, receipt equivocation guard, and quorum writer fence on
+    // the verified-receipt commit path. Same-host/process-local only;
+    // independent-host evidence remains pending external. A failed
+    // claim (e.g. multi-node cluster without quorum voters) leaves the
+    // gate absent and every receipt commit is rejected fail-closed.
+    let (convergence_cluster, convergence_epoch, convergence_voters) = parse_convergence_config(
+        optional_env("OSIRIS_CONVERGENCE_CLUSTER_SIZE")?.as_deref(),
+        optional_env("OSIRIS_CONVERGENCE_EPOCH")?.as_deref(),
+        optional_env("OSIRIS_CONVERGENCE_VOTERS")?.as_deref(),
+        &peer_id,
+    )?;
+    let convergence_now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or_default();
+    let mut convergence_gate = match ConvergenceGate::new(
+        peer_id.to_string(),
+        convergence_cluster,
+        convergence_epoch,
+        convergence_voters,
+        convergence_now_ms,
+    ) {
+        Ok(gate) => Some(gate),
+        Err(reason) => {
+            emit!("convergence_gate=fenced reason={reason} scope=same-host independent_hosts_verified=false live_trading_authorized=false");
+            None
+        }
+    };
+    if convergence_gate.is_some() {
+        emit!("convergence_gate=claimed cluster_size={convergence_cluster} epoch={convergence_epoch} scope=same-host independent_hosts_verified=false live_trading_authorized=false");
+    }
     let mut receipt_bridge = VerifiedReceiptBridge::open_configured(
         delivery_receipts_enabled,
         optional_env("OSIRIS_VERIFIED_RECEIPT_SOCKET")?.as_deref(),
@@ -2891,6 +3007,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 emit_diagnostic_lines(rejection_log_throttle.flush_elapsed(Instant::now()));
             }
             _ = receipt_tick.tick(), if delivery_receipts_enabled => {
+                if let Some(gate) = convergence_gate.as_mut() {
+                    let now_ms = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|duration| duration.as_millis() as u64)
+                        .unwrap_or_default();
+                    if let Err(reason) = gate.renew(now_ms) {
+                        emit!("convergence_gate_renew_failed reason={reason} scope=same-host");
+                    }
+                }
                 for (recipient, message_id) in pending_receipts.expire(Instant::now()) {
                     peer_metrics.timeout(&recipient.to_string(), &message_id);
                     publish_snapshot(&peer_metrics_tx, &peer_metrics);
@@ -3414,10 +3539,39 @@ async fn main() -> Result<(), Box<dyn Error>> {
                             authenticated_source_allowed: source_allowed,
                             propagation_source_allowed: propagation_allowed,
                         };
-                        match pending_receipts.verify(
+                        // Signature verification first (Rust trust
+                        // boundary); only verified behaviour reaches the
+                        // convergence gate: quorum writer fence, HLC
+                        // skew bound, identity-fingerprint binding, and
+                        // the NodeSync equivocation guard. Any gate
+                        // rejection fails closed before bridge/commit.
+                        let verified = pending_receipts.verify(
                             &receipt, &authenticated_source, &peer_id,
                             &binding.identity_public_key, receipt_now, Instant::now(), policy,
-                        ) {
+                        );
+                        let verified = match verified {
+                            Ok(event) => {
+                                let fingerprint = format!(
+                                    "{:x}",
+                                    Sha256::digest(binding.identity_public_key.encode_protobuf())
+                                );
+                                match convergence_gate.as_mut() {
+                                    Some(gate) => gate
+                                        .admit_verified_receipt(
+                                            &event.recipient_peer_id,
+                                            &fingerprint,
+                                            &event.message_id,
+                                            &event.envelope_sha256,
+                                            event.accepted_at,
+                                            receipt_now,
+                                        )
+                                        .map(|_outcome| event),
+                                    None => Err("convergence_gate_fenced"),
+                                }
+                            }
+                            Err(reason) => Err(reason),
+                        };
+                        match verified {
                             Ok(event) => {
                                 peer_metrics.verified_receipt(&event.recipient_peer_id, &event.message_id, Instant::now());
                                 publish_snapshot(&peer_metrics_tx, &peer_metrics);
@@ -3464,6 +3618,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
                             Err(reason) => {
                                 if reason == "receipt_signature_invalid" {
                                     let outcome = peer_trust.note_malformed(authenticated_source);
+                                    record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
+                                } else if reason == "receipt_equivocation" {
+                                    let outcome = peer_trust.note_equivocation(authenticated_source);
+                                    record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
+                                } else if reason == "identity_rebind"
+                                    || reason == "fingerprint_already_bound"
+                                {
+                                    let outcome = peer_trust.note_identity_rebind(authenticated_source);
                                     record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
                                 }
                                 emit!("delivery_receipt_rejected peer={authenticated_source} reason={reason}");
