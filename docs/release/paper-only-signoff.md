@@ -5,7 +5,7 @@
 > This worksheet is **not** a release approval, a security certification, a model validation, a regulatory legal opinion, or authorization to submit live broker/exchange orders. A checked-in file, passing unit tests, or successful CI run never constitutes a signoff.
 
 - **Repository:** `Osiris6900/osiris-eye` (AGPL-3.0; independently validate distribution obligations before any release)
-- **Document baseline:** refreshed 2026-11-14 against `main` at `46c3b61687fcec8ee73f7e0386c3d02b8ac838db`. Implementation references below describe that checkout; historical evidence retains its original candidate SHA and limitations.
+- **Document baseline:** refreshed 2026-12-22 against `main` at `ea2fd7e1ad480c9d80a1fb42d1f8b448255dac62` (previous baseline 2026-11-14 at `46c3b61687fcec8ee73f7e0386c3d02b8ac838db`). Implementation references below describe the current checkout; historical evidence retains its original candidate SHA and limitations. Since the previous baseline the draft-only release workflow (`.github/workflows/release-pipeline.yml`) has landed in-tree; it has **not** been dispatched for this refresh, so no draft, attestation, or signature exists and nothing here is signed. Gate counts are unchanged: **3 Implemented with evidence / 14 Partial / 3 Remaining** (T06/T09/T20 Remaining, external).
 - **Release posture:** ghost-mode / relay-based networking; no public operator identity in evidence; **only authorized keyless feeds**; **PAPER-ONLY indefinitely**; no broker or exchange live order submission.
 - **Tracker:** T20 in `docs/release-gate-status.json` is **Remaining**, `acceptance_satisfied: false`.
 - **Scope:** prepare evidence and review decisions for a *paper-only* operating candidate. No live-pilot approval is within this worksheet.

@@ -2,14 +2,16 @@
 """Fail-closed guard for the draft-release pipeline (docs/RELEASE_PIPELINE.md).
 
 Checks the pushable pieces always (scripts + doc exist, paper-only stamps)
-and, when .github/workflows/release-pipeline.yml is present, its safety
-invariants: workflow_dispatch ONLY (no push/tag/schedule auto-publish),
-every action pinned to a full SHA, least-privilege permissions
-(contents:write only in the release job, id-token:write only in the attest
-job), draft release only, no tag creation. The workflow file itself can
-only be landed by a human with workflows permission; until then it ships
-as a patch, so absence is reported, and --require-workflow makes it fail.
-This checker signs nothing and promotes no gate.
+and the safety invariants of .github/workflows/release-pipeline.yml, which
+is landed in-tree: workflow_dispatch ONLY (no push/tag/schedule
+auto-publish), every action pinned to a full SHA, least-privilege
+permissions (contents:write only in the release job, id-token:write only
+in the attest job), draft release only, no tag creation. Absence of the
+workflow is reported, and --require-workflow makes it fail. The doc must
+not claim the workflow still ships as a patch / awaits landing, and its
+Cargo.lock count must match the tree (stale-fact guard). Landed is not
+dispatched: this checker signs nothing, dispatches nothing, and promotes
+no gate.
 """
 from __future__ import annotations
 
@@ -74,6 +76,40 @@ def workflow_problems(text: str) -> list[str]:
     return problems
 
 
+STALE_DOC_CLAIMS = (
+    "Ships as a patch",
+    "land the workflow",
+    "once landed",
+    "not landed yet",
+)
+
+
+def doc_problems(text: str, workflow_present: bool, cargo_lock_count: int) -> list[str]:
+    """Reject stale release-pack facts in RELEASE_PIPELINE.md.
+
+    Once the workflow is in-tree, prose claiming it still ships as a patch
+    or awaits a human landing step is false and must fail, as must a
+    Cargo.lock count that no longer matches the tree.
+    """
+    problems = []
+    if workflow_present:
+        for claim in STALE_DOC_CLAIMS:
+            if claim in text:
+                problems.append(
+                    f"docs/RELEASE_PIPELINE.md stale claim {claim!r}: "
+                    "the workflow is landed in-tree")
+        if "Landed in-tree" not in text:
+            problems.append(
+                "docs/RELEASE_PIPELINE.md must state the workflow is "
+                "Landed in-tree")
+    expected = f"{cargo_lock_count}\u00d7 `Cargo.lock`"
+    if expected not in text:
+        problems.append(
+            f"docs/RELEASE_PIPELINE.md must state {expected} "
+            f"(tree has {cargo_lock_count} Cargo.lock files)")
+    return problems
+
+
 def check(root: Path, require_workflow: bool) -> list[str]:
     problems = []
     for rel in REQUIRED_FILES:
@@ -87,14 +123,20 @@ def check(root: Path, require_workflow: bool) -> list[str]:
             if needle not in text:
                 problems.append(f"docs/RELEASE_PIPELINE.md missing: {needle}")
     workflow = root / WORKFLOW
+    if doc.is_file():
+        cargo_locks = [q for q in root.rglob("Cargo.lock")
+                       if not {".git", "target", "node_modules"}
+                       & set(q.relative_to(root).parts)]
+        problems += doc_problems(doc.read_text(encoding="utf-8"),
+                                 workflow.is_file(), len(cargo_locks))
     if workflow.is_file():
         problems += [f"{WORKFLOW}: {p}"
                      for p in workflow_problems(workflow.read_text(encoding="utf-8"))]
     elif require_workflow:
         problems.append(f"{WORKFLOW} missing (--require-workflow)")
     else:
-        print(f"note: {WORKFLOW} not landed yet (human must apply the patch; "
-              "see docs/RELEASE_PIPELINE.md)")
+        print(f"note: {WORKFLOW} missing from this tree "
+              "(see docs/RELEASE_PIPELINE.md)")
     return problems
 
 

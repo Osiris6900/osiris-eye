@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_release_pipeline import workflow_problems  # noqa: E402
+from check_release_pipeline import doc_problems, workflow_problems  # noqa: E402
 
 SHA = "a" * 40
 GOOD = f"""name: Release pipeline (draft only)
@@ -65,6 +65,28 @@ class WorkflowGuardTests(unittest.TestCase):
         problems = workflow_problems(bad)
         self.assertTrue(any("git tags" in p for p in problems))
         self.assertTrue(any("publish" in p for p in problems))
+
+
+class DocStaleFactTests(unittest.TestCase):
+    GOOD_DOC = "Landed in-tree. SBOM from 5\u00d7 `Cargo.lock` files. draft"
+
+    def test_current_facts_pass(self):
+        self.assertEqual(doc_problems(self.GOOD_DOC, True, 5), [])
+
+    def test_patch_claim_rejected_once_landed(self):
+        bad = self.GOOD_DOC + " Ships as a patch until a human lands it."
+        self.assertTrue(any("stale claim" in p
+                            for p in doc_problems(bad, True, 5)))
+
+    def test_wrong_cargo_lock_count_rejected(self):
+        bad = self.GOOD_DOC.replace("5\u00d7", "4\u00d7")
+        self.assertTrue(any("Cargo.lock" in p
+                            for p in doc_problems(bad, True, 5)))
+
+    def test_missing_landed_statement_rejected(self):
+        bad = "SBOM from 5\u00d7 `Cargo.lock` files."
+        self.assertTrue(any("Landed in-tree" in p
+                            for p in doc_problems(bad, True, 5)))
 
 
 if __name__ == "__main__":

@@ -10,10 +10,10 @@ whether to publish or delete that draft.
 
 | Piece | What it does |
 |---|---|
-| `scripts/generate_release_sbom.py` | Offline, stdlib-only CycloneDX 1.5 SBOM from **every** checked-in lockfile (4× `Cargo.lock` incl. `services/p2p-node/fuzz`, `apps/web/package-lock.json`, `services/quant-api/requirements-lock.txt`). Fail-closed on missing/unexpected lockfiles, unpinned or unhashed entries, conflicting checksums. Deterministic (sorted, UUIDv5 serial from lockfile hashes, timestamp only from `SOURCE_DATE_EPOCH`). |
+| `scripts/generate_release_sbom.py` | Offline, stdlib-only CycloneDX 1.5 SBOM from **every** checked-in lockfile (5× `Cargo.lock` — `apps/angel-desktop/Cargo.lock`, `crates/native-feed/Cargo.lock`, `crates/risk-kernel/Cargo.lock`, `services/p2p-node/Cargo.lock`, `services/p2p-node/fuzz/Cargo.lock` — plus `apps/web/package-lock.json`, `services/quant-api/requirements-lock.txt`). Fail-closed on missing/unexpected lockfiles, unpinned or unhashed entries, conflicting checksums. Deterministic (sorted, UUIDv5 serial from lockfile hashes, timestamp only from `SOURCE_DATE_EPOCH`). |
 | `scripts/reproducible_release_build.py` | Builds the bundle: deterministic source tarball (tracked files, sorted, `mtime=SOURCE_DATE_EPOCH`, uid/gid 0, normalized modes, gzip `mtime=epoch`), the SBOM, optional compiled artifacts (`cargo build --locked --release`, `npm ci` + web build) under a normalized environment (`SOURCE_DATE_EPOCH`, `TZ=UTC`, `LC_ALL=C`, `ZERO_AR_DATE=1`, `PYTHONHASHSEED=0`, `CARGO_INCREMENTAL=0`, `--remap-path-prefix`), plus `release-manifest.json` + `SHA256SUMS`. `verify` subcommand re-checks every hash and the exact file set, fail-closed. |
-| `scripts/check_release_pipeline.py` | Guard: required files/doc stamps always; when the workflow is landed, also dispatch-only trigger, SHA-pinned actions, least-privilege permissions, draft-only, no tag creation. `--require-workflow` makes a missing workflow fail. |
-| `.github/workflows/release-pipeline.yml` | Human-triggered (`workflow_dispatch` only) build → attest → draft-release workflow. **Ships as a patch until a human with workflows permission lands it** (the automation GitHub App cannot push `.github/workflows/**`). |
+| `scripts/check_release_pipeline.py` | Guard: required files/doc stamps, dispatch-only trigger, SHA-pinned actions, least-privilege permissions, draft-only, no tag creation, and stale-fact rejection (the doc must state the workflow is landed and the true `Cargo.lock` count). `--require-workflow` makes a missing workflow fail; use it in CI/release checks now that the workflow is landed. |
+| `.github/workflows/release-pipeline.yml` | Human-triggered (`workflow_dispatch` only) build → attest → draft-release workflow. **Landed in-tree** (present on `main`; last touched by `e563a5283be09a4b243fbcdd6c0badb46d3d68e1`). Landed ≠ dispatched: no draft release, attestation, or signature exists until a human runs it, and this refresh did not dispatch it. |
 
 The license-enriched SBOM (`scripts/generate_dependency_sbom.py` +
 `verify_dependency_sbom.py`) is unchanged and remains the license source;
@@ -47,7 +47,7 @@ python3 scripts/generate_release_sbom.py --out /tmp/release-sbom.cdx.json
 python3 scripts/reproducible_release_build.py build \
   --out /tmp/osiris-bundle --compiled none     # or cargo|web|all
 python3 scripts/reproducible_release_build.py verify --out /tmp/osiris-bundle
-python3 scripts/check_release_pipeline.py      # add --require-workflow once landed
+python3 scripts/check_release_pipeline.py --require-workflow  # workflow is landed
 python3 -m unittest discover -s scripts -p 'test_*release*.py' -v
 ```
 
@@ -56,29 +56,21 @@ Defaults are fail-closed: a dirty tree or missing toolchain aborts.
 and are recorded in the manifest `completeness` list — never use them for
 a bundle you intend to attest.
 
-## Human steps: land the workflow (one time)
+## Workflow status: landed, not dispatched by this refresh
 
-The workflow cannot be pushed by the automation App (no `workflows`
-permission), so it is delivered as `osiris-eye-r5g-release-workflows.patch`:
-
-```bash
-git checkout main && git pull
-git apply --check osiris-eye-r5g-release-workflows.patch
-git apply osiris-eye-r5g-release-workflows.patch
-python3 scripts/check_release_pipeline.py --require-workflow
-python3 scripts/check_action_pins.py
-git add .github/workflows/release-pipeline.yml
-git commit -m "ci: draft-only release pipeline (attestation + cosign)"
-git push   # your own credentials, with workflows permission
-```
-
-Review the patch before applying: every `uses:` is pinned to a full commit
-SHA (attest-build-provenance v2.4.0, cosign-installer v3.9.2, plus the
-repo's existing checkout/setup/upload/download/rust-toolchain pins).
+`.github/workflows/release-pipeline.yml` is already in the tree on `main`
+(dispatch-only, SHA-pinned actions — attest-build-provenance, cosign-installer,
+plus the repo's existing checkout/setup/upload/download/rust-toolchain pins;
+verify with `python3 scripts/check_release_pipeline.py --require-workflow`
+and `python3 scripts/check_action_pins.py`). There is no patch left to apply
+and no landing step for a human to perform. The only remaining human action
+is the deliberate dispatch below; until then the pipeline has produced no
+draft, no attestation, and no signature, and no gate is promoted.
 
 ## Human steps: cut a draft release
 
-1. Merge the pushable scripts/docs PR; land the workflow as above.
+1. Confirm the workflow is present on `main` and the guard passes:
+   `python3 scripts/check_release_pipeline.py --require-workflow`.
 2. GitHub → Actions → **Release pipeline (draft only, paper-only)** →
    Run workflow. Enter a version containing `paper`, e.g.
    `v0.1.0-paper.1` (enforced), choose compiled artifacts (`all` default).

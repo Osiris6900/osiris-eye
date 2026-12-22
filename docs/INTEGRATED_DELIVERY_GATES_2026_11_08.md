@@ -1,5 +1,29 @@
 # Integrated Delivery Gates — verified inventory 2026-11-08
 
+## 2026-12-22 release-pack stale-facts refresh (no gate promoted, workflow not dispatched)
+
+Audited against exact main `ea2fd7e1ad480c9d80a1fb42d1f8b448255dac62`;
+`baseline_commit` in `docs/release-gate-status.json` is rebound to that
+commit. Counts remain **3 Implemented with evidence / 14 Partial /
+3 Remaining**; `live_trading_authorized=false` (PAPER-ONLY). Facts
+re-verified against the worktree (21 workflow files, 136 pinned / 0 mutable
+action uses; five `Cargo.lock` files; advisory inputs match the worktree,
+source `79c1a7142ff005d1d14c924c07ed8f2e7262ac41`, 867 packages, 0 findings).
+
+Stale facts corrected: `docs/RELEASE_PIPELINE.md` said the release workflow
+"ships as a patch" awaiting a human landing step and counted 4× `Cargo.lock`;
+the workflow is in fact landed in-tree (`.github/workflows/release-pipeline.yml`,
+last touched by `e563a5283be09a4b243fbcdd6c0badb46d3d68e1`) and there are
+five `Cargo.lock` files. `scripts/check_release_pipeline.py` now rejects
+those stale claims. The workflow was **not dispatched** for this refresh:
+no draft release, attestation, or signature is claimed. The paper-only
+signoff worksheet baseline (`docs/release/paper-only-signoff.md`) is
+refreshed to the same main commit with every decision still PENDING.
+Unreachable T17/T18 PR-head SHAs were removed from `evidence_commits`
+(fresh-clone unverifiable; reachable merge commits + PR URLs retained),
+so the inventory checker passes from a fresh full-history clone. T01/T17/T18
+stay Partial; T06/T09/T20 stay Remaining on external evidence.
+
 ## 2026-12-22 P3 definitive inventory run (no gate promoted)
 
 Audited against main `d828d0ee23c87808768e5892223df204475ff6c9` with full
