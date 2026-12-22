@@ -10,6 +10,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from ..market_gateway import normalize_bar, parse_market_time
+from .secrets import is_placeholder_secret
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -106,7 +107,7 @@ class VendorBarAdapter:
         required = ("key", "secret") if provider == "alpaca" else ("key",)
         if any(
             not isinstance(credentials.get(k), str)
-            or not credentials[k]
+            or is_placeholder_secret(credentials.get(k))
             or any(c in credentials[k] for c in "\r\n")
             for k in required
         ):

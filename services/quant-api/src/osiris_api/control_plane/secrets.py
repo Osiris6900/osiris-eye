@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import secrets
+import stat
 from collections.abc import Mapping
 from urllib.parse import quote, urlsplit
 
@@ -49,6 +50,31 @@ _PLACEHOLDER_TOKENS = (
     "replace-me", "your-key", "not-a-real", "test-secret", "test-key",
     "insert-key", "dummy-key", "password",
 )
+
+
+_PLACEHOLDER_EXACT = frozenset({
+    "secret", "password", "changeme", "change-me", "placeholder", "sample",
+    "example", "dummy", "none", "null", "replace_me", "replace-me",
+    "your-key", "todo", "xxx", "not-a-real",
+})
+_PLACEHOLDER_PREFIXES = (
+    "changeme", "placeholder", "replace", "your-", "example-", "sample-",
+    "dummy-", "insert-",
+)
+
+
+def is_placeholder_secret(value: object) -> bool:
+    """True for blank/non-text/known-placeholder credential values (#374).
+
+    Fixture-shaped values used by the test-suite (``TEST-KEY`` etc.) are
+    deliberately not placeholders here; only values an operator might copy
+    from documentation are refused at credential boundaries.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return True
+    lowered = value.strip().lower()
+    return lowered in _PLACEHOLDER_EXACT or lowered.startswith(
+        _PLACEHOLDER_PREFIXES)
 
 
 class KeyConfigurationError(ValueError):
@@ -666,7 +692,8 @@ class VaultSecrets:
             or parsed.path not in ("", "/")
         ):
             raise ValueError("https_vault_origin_required")
-        if not token or any(c in token for c in "\r\n"):
+        if (not isinstance(token, str) or is_placeholder_secret(token)
+                or any(c in token for c in "\r\n")):
             raise ValueError("vault_token_required")
         self.address, self.token, self.transport = address.rstrip("/"), token, transport
         self.mount = identifier(mount)
@@ -685,21 +712,121 @@ class VaultSecrets:
                 headers={"X-Vault-Token": self.token},
             )
             value = result["data"]["data"]["value"]
-            if not isinstance(value, str) or not value or len(value.encode()) > 16384:
+            if (not isinstance(value, str) or is_placeholder_secret(value)
+                    or len(value.encode()) > 16384):
                 raise ValueError()
             return value
         except Exception:
             raise ValueError("vault_read_failed") from None
 
 
+import re as _re
+
+_ENV_NAME = _re.compile(r"[A-Z_][A-Z0-9_]*\Z")
+
+
 def resolve_reference(reference: str, *, vault: VaultSecrets | None = None) -> str:
+    """Resolve ``env:NAME``/``vault:name``; placeholder values fail closed.
+
+    The env name must be a conventional upper-case variable name, so a
+    reference cannot be pointed at an arbitrary lower-case/process variable,
+    and a documentation placeholder (``changeme`` etc.) is never returned
+    as if it were a real credential (#374).
+    """
     if not isinstance(reference, str):
         raise ValueError("invalid_secret_reference")
     scheme, _, name = reference.partition(":")
-    if scheme == "env" and name and name.replace("_", "A").isalnum():
+    if scheme == "env" and _ENV_NAME.fullmatch(name or ""):
         value = os.environ.get(name, "")
-        if value:
+        if value and not is_placeholder_secret(value):
             return value
-    if scheme == "vault" and vault is not None:
+        raise ValueError("secret_reference_unavailable")
+    if scheme == "vault" and vault is not None and name:
         return vault.get(name)
     raise ValueError("secret_reference_unavailable")
+
+
+# --- #374 credential / P2P-key inventory (presence only, never values) ---
+# (env name, kind, purpose, rotation) -- kind "value" = secret in the
+# variable itself; "file" = variable holds a path to key material, which
+# is stat-checked (existence/permissions) but never read here.
+CREDENTIAL_INVENTORY = (
+    ("OSIRIS_KEY_RING", "value", "versioned key ring (identity/audit/api/broker)", "keys --action rotate"),
+    ("OSIRIS_KEY_RING_FILE", "file", "versioned key ring file", "keys --action rotate + reencrypt"),
+    ("OSIRIS_CONTROL_MASTER_KEY", "value", "legacy identity master key (unrotatable)", "migrate to key ring, then rotate"),
+    ("OSIRIS_API_TOKEN", "value", "paper API bearer token", "replace env value; old token stops matching"),
+    ("OSIRIS_ADMIN_TOKENS", "value", "per-role admin bearer tokens (JSON)", "replace role token in JSON"),
+    ("OSIRIS_PAPER_WRITER_TOKEN", "value", "paper ledger writer fencing token", "replace env value"),
+    ("OSIRIS_INTEGRATION_GATE_SECRET", "value", "integration-gate HMAC secret", "replace env value with signers"),
+    ("OSIRIS_OBSERVATION_HMAC_KEY", "value", "paper-signal observation HMAC key", "replace env value with signers"),
+    ("OSIRIS_SESSION_SECRET", "value", "P2P session secret", "replace env value; sessions re-key"),
+    ("OSIRIS_ALPACA_PAPER_API_KEY", "value", "Alpaca paper API key id", "rotate at provider, replace env"),
+    ("OSIRIS_ALPACA_PAPER_API_SECRET", "value", "Alpaca paper API secret", "rotate at provider, replace env"),
+    ("OSIRIS_ALPACA_API_KEY", "value", "Alpaca data API key id", "rotate at provider, replace env"),
+    ("OSIRIS_ALPACA_API_SECRET", "value", "Alpaca data API secret", "rotate at provider, replace env"),
+    ("OSIRIS_BINANCE_API_KEY", "value", "Binance API key id", "rotate at provider, replace env"),
+    ("OSIRIS_BINANCE_API_SECRET", "value", "Binance API secret", "rotate at provider, replace env"),
+    ("OSIRIS_OANDA_API_TOKEN", "value", "OANDA practice API token", "rotate at provider, replace env"),
+    ("OSIRIS_POLYGON_API_KEY", "value", "Polygon API key", "rotate at provider, replace env"),
+    ("OSIRIS_TWELVEDATA_API_KEY", "value", "TwelveData API key", "rotate at provider, replace env"),
+    ("OSIRIS_AUDIT_SIGNING_KEY_FILE", "file", "audit evidence signing key", "generate new key; keep old public key"),
+    ("OSIRIS_NODE_KEY", "file", "P2P node identity key", "OSIRIS_ROTATE_NODE_KEY flow"),
+    ("OSIRIS_TRANSPORT_KEY", "file", "P2P transport key", "bump OSIRIS_TRANSPORT_KEY_EPOCH"),
+    ("OSIRIS_RELAY_NODE_KEY", "file", "P2P relay identity key", "regenerate relay key file"),
+    ("OSIRIS_RELAY_CLIENT_KEY", "file", "P2P relay client key", "regenerate client key file"),
+    ("OSIRIS_PEER_KEY_STORE", "file", "P2P peer key bindings store", "n/a (bindings, not own key)"),
+)
+
+
+def credential_inventory(environ: Mapping[str, str] | None = None) -> dict:
+    """Presence/placeholder/permissions inventory; values are never returned.
+
+    ``fail_closed`` is True when any *configured* entry is a placeholder or
+    a key file is group/world-writable or world-readable. Unconfigured
+    entries are reported, not treated as failures (paper/ghost mode needs
+    no credentials). This is code-side inventory only: it does not attest
+    that the operator rotated anything or that the host disk is encrypted.
+    """
+    env = os.environ if environ is None else environ
+    rows, problems = [], []
+    for name, kind, purpose, rotation in CREDENTIAL_INVENTORY:
+        raw = env.get(name, "")
+        row = {"name": name, "kind": kind, "purpose": purpose,
+               "rotation": rotation, "configured": bool(raw),
+               "status": "not_configured"}
+        if raw:
+            if name == "OSIRIS_KEY_RING_FILE":
+                # Key custody is env-only: a configured file source is
+                # refused at load (key_file_refused), so inventory must
+                # flag it rather than report it configured.
+                row["status"] = "refused_file_source"
+                problems.append(name)
+            elif kind == "value":
+                if is_placeholder_secret(raw):
+                    row["status"] = "placeholder"
+                    problems.append(name)
+                elif len(raw) < 16:
+                    row["status"] = "weak_short"
+                    problems.append(name)
+                else:
+                    row["status"] = "configured"
+            else:
+                try:
+                    info = os.lstat(raw)
+                except OSError:
+                    row["status"] = "file_missing"
+                    problems.append(name)
+                else:
+                    mode = stat.S_IMODE(info.st_mode)
+                    if stat.S_ISLNK(info.st_mode):
+                        row["status"] = "file_symlink"
+                        problems.append(name)
+                    elif mode & 0o022 or mode & stat.S_IROTH:
+                        row["status"] = "file_permissions_loose"
+                        problems.append(name)
+                    else:
+                        row["status"] = "configured"
+        rows.append(row)
+    return {"schema": "osiris.credential-inventory.v1", "entries": rows,
+            "problems": problems, "fail_closed": bool(problems),
+            "values_redacted": True, "live_trading_authorized": False}

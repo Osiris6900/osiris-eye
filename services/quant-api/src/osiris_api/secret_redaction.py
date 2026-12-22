@@ -38,13 +38,16 @@ _PEM_PRIVATE = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
     re.DOTALL,
 )
-_BEARER = re.compile(r"(?i)\b(Bearer|Session)\s+\S+")
+_BEARER = re.compile(r"(?i)\b(Bearer|Basic|Session)\s+\S+")
 _INLINE_SECRET = re.compile(
-    r"(?i)[\"']?\b(api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token"
-    r"|password|passwd|secret|private[_-]?key|client[_-]?secret|authorization"
-    r"|credential|session[_-]?token)\b[\"']?(\s*[:=]\s*)[\"']?([^\s\"',}\]]+)"
+    r"(?i)[\"']?\b(api[_-]?key|x-api-key|access[_-]?token|auth[_-]?token"
+    r"|refresh[_-]?token|token|password|passwd|secret(?:[_-]?key)?"
+    r"|private[_-]?key|client[_-]?secret|authorization|credential"
+    r"|session(?:[_-]?id|[_-]?token)?|cookie)\b[\"']?(\s*[:=]\s*)"
+    r"(?:\"[^\"]*\"|'[^']*'|[^\s,}\]]+)"
 )
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")
+_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 # Well-known token prefixes; the value after the prefix is the secret.
 _KNOWN_TOKEN = re.compile(
     r"\b(ghp_|github_pat_|AKIA|xox[baprs]-|sk_live_|sk-proj-)[A-Za-z0-9_\-]{8,}"
@@ -109,7 +112,10 @@ def _extra_texts(extra: Iterable[str | bytes] | str | bytes | None) -> tuple[str
                 item = item.decode("utf-8")
             except UnicodeDecodeError:
                 continue
-        if isinstance(item, str) and len(item) >= 4:
+        # Explicitly listed secrets are redacted at any non-empty length;
+        # a length floor would leak short tokens verbatim. (Environment
+        # discovery keeps its own minimum in env_secret_values.)
+        if isinstance(item, str) and item:
             texts.add(item)
     return tuple(sorted(texts, key=len, reverse=True))
 
@@ -127,6 +133,7 @@ def redact_text(
     for secret in (*_extra_texts(extra), *env_secret_values(environ)):
         if secret:
             out = out.replace(secret, REDACTED)
+    out = _JWT.sub(REDACTED, out)
     out = _BEARER.sub(lambda m: f"{m.group(1)} {REDACTED}", out)
     out = _INLINE_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", out)
     out = _URL_USERINFO.sub(lambda m: f"{m.group(1)}{REDACTED}@", out)
@@ -185,15 +192,13 @@ class SecretRedactionFilter(logging.Filter):
         if isinstance(record.msg, str):
             record.msg = redact_text(record.msg, self._values)
         if isinstance(record.args, tuple):
-            record.args = tuple(
-                redact_text(arg, self._values) if isinstance(arg, str) else arg
-                for arg in record.args
-            )
+            record.args = tuple(self._redact_arg(arg) for arg in record.args)
         elif isinstance(record.args, dict):
             record.args = {
-                key: redact_text(val, self._values) if isinstance(val, str) else val
-                for key, val in record.args.items()
+                key: self._redact_arg(val) for key, val in record.args.items()
             }
+        if getattr(record, "stack_info", None):
+            record.stack_info = redact_text(record.stack_info, self._values)
         if getattr(record, "exc_info", None) and record.exc_info[0] is not None:
             # Handlers format tracebacks after filters run, so pre-format
             # and scrub here; clearing exc_info stops re-formatting.
@@ -207,6 +212,24 @@ class SecretRedactionFilter(logging.Filter):
         elif getattr(record, "exc_text", None):
             record.exc_text = redact_text(record.exc_text, self._values)
         return True
+
+    def _redact_arg(self, arg: Any) -> Any:
+        if isinstance(arg, str):
+            return redact_text(arg, self._values)
+        if isinstance(arg, bytes):
+            try:
+                text = arg.decode("utf-8")
+            except UnicodeDecodeError:
+                return arg
+            redacted = redact_text(text, self._values)
+            return redacted.encode() if redacted != text else arg
+        # Exceptions/objects logged via %s format through str(); if that
+        # rendering carries a secret, replace the whole argument.
+        try:
+            rendered = str(arg)
+        except Exception:
+            return REDACTED
+        return REDACTED if redact_text(rendered, self._values) != rendered else arg
 
     def __repr__(self) -> str:
         return "SecretRedactionFilter(secrets='[redacted]')"
