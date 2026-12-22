@@ -86,6 +86,35 @@ def _read_pipeline_run() -> dict | None:
     return result
 
 
+def _feed_labelling(market: object) -> dict:
+    """Honest feed labelling for the dashboard data path (#412).
+
+    This pipeline only ever consumes keyless public candles, so the
+    dashboard must never present its feed as licensed/entitled or
+    relayable to peers. A recorded run claiming ``licensed: true`` is
+    not evidence of a vendor entitlement (nothing here verifies one),
+    so licence claims are never passed through: they fail closed to
+    ``False``. A future licensed path must attach a *verified*
+    entitlement, not a recorded claim. Legacy runs without provenance
+    are labelled ``unknown`` access, still not licensed.
+    """
+    provenance = market.get("feed_provenance") if isinstance(market, dict) else None
+    if not isinstance(provenance, dict):
+        provenance = {}
+    access = provenance.get("access")
+    provider = provenance.get("provider")
+    return {
+        "provider": provider if isinstance(provider, str) and provider else None,
+        "access": access if access in {"keyless", "unknown"} else "unknown",
+        "mode": "public" if access == "keyless" else "unknown",
+        "licensed": False,
+        "vendor_rights_verified": False,
+        "redistribution_authorized": False,
+        "relay_to_peers_authorized": False,
+        "live_trading_authorized": False,
+    }
+
+
 def _run_status(result: dict) -> dict:
     workflow = result.get("workflow", {})
     risk = workflow.get("risk", {})
@@ -116,6 +145,7 @@ def _run_status(result: dict) -> dict:
         "detail": "Public market data; simulated paper fills. No broker orders.",
         "intent": deepcopy(workflow.get("paper_order_intent")),
         "provenance": deepcopy(market), "paper_intent_id": result.get("pipeline_run_id"),
+        "feed_provenance": _feed_labelling(market),
         "order_detail": deepcopy(order), "strategy": deepcopy(result.get("strategy")),
         "positions": None, "cash": None, "pnl": None,
         "reconciliation": None,
@@ -192,6 +222,7 @@ def record_paper_workflow(result: dict) -> None:
         "detail": "Paper evaluation only; no broker orders or fills.",
         "intent": dict(result.get("paper_order_intent", {})),
         "provenance": deepcopy(result.get("observation_provenance")),
+        "feed_provenance": _feed_labelling(None),
         "paper_intent_id": result.get("paper_intent_id"),
         "positions": None,
         "cash": None,
@@ -215,7 +246,8 @@ def get_paper_pipeline_status():
                 "feed": "missing", "proposal": "none",
                 "risk": "blocked", "order": "none", "instrument": "", "timestamp": "",
                 "source": "unavailable", "detail": "Durable paper pipeline status unavailable.",
-                "intent": None, "provenance": None, "positions": None, "cash": None, "pnl": None,
+                "intent": None, "provenance": None, "feed_provenance": _feed_labelling(None),
+                "positions": None, "cash": None, "pnl": None,
             }
     if result is not None:
         try:
@@ -240,6 +272,7 @@ def get_paper_pipeline_status():
             "detail": "No paper workflow evaluation has run in this process.",
             "intent": None,
             "provenance": None,
+            "feed_provenance": _feed_labelling(None),
             "paper_intent_id": None,
             "positions": None,
             "cash": None,
