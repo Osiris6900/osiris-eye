@@ -15,8 +15,23 @@ def relative_iv_zscore(target_iv: float, peer_ivs: Sequence[float]) -> float:
     return 0.0 if sd == 0 else (target_iv - mean(peers)) / sd
 
 def estimated_one_way_cost(half_spread: float, slippage: float) -> float:
-    if not all(isfinite(x) and x >= 0 for x in (half_spread, slippage)): raise ValueError("costs must be finite and non-negative")
-    return half_spread + slippage
+    # Strict types: bool/str must not launder through isfinite()/addition,
+    # and finite inputs must not overflow to an infinite cost.
+    values = []
+    for x in (half_spread, slippage):
+        if isinstance(x, bool) or not isinstance(x, (int, float)):
+            raise ValueError("costs must be finite and non-negative")
+        try:
+            number = float(x)
+        except OverflowError:
+            raise ValueError("costs must be finite and non-negative") from None
+        if not isfinite(number) or number < 0:
+            raise ValueError("costs must be finite and non-negative")
+        values.append(number)
+    result = values[0] + values[1]
+    if not isfinite(result):
+        raise ValueError("cost result is not finite")
+    return result
 
 def expiry_gamma_feature(gamma: float, days_to_expiry: float) -> float:
     if not isfinite(gamma) or not isfinite(days_to_expiry) or days_to_expiry < 0: raise ValueError("invalid gamma or expiry")

@@ -64,15 +64,44 @@ def _clean_str(value) -> Optional[str]:
     return None
 
 
+def _identity_token(value) -> Optional[str]:
+    """Canonical identity token, or None when the value cannot identify.
+
+    Numeric ids compare by value, so 1, 1.0 and "1" are one identity and a
+    duplicate cannot hide behind a JSON number spelling. Containers and
+    bools never identify a record (their str() would collide spuriously).
+    """
+    if value is None or isinstance(value, bool) \
+            or isinstance(value, (list, tuple, dict, set)):
+        return None
+    if isinstance(value, (int, float)):
+        if not _finite_number(value):
+            return None
+        number = float(value)
+        return str(int(number)) if number.is_integer() else repr(number)
+    if isinstance(value, str):
+        token = value.strip()
+        if not token:
+            return None
+        try:
+            number = float(token)
+        except ValueError:
+            return token
+        if math.isfinite(number) and number.is_integer() \
+                and token.lstrip("+-").replace(".", "", 1).isdigit():
+            return str(int(number))
+        return token
+    return None
+
+
 def _identity(record: dict, source: Optional[str],
               parsed: Optional[datetime]):
-    raw_id = record.get("id")
-    if raw_id is not None and not isinstance(raw_id, bool) \
-            and str(raw_id).strip():
-        return ("id", source or "", str(raw_id).strip())
-    seq = record.get("seq")
-    if seq is not None and not isinstance(seq, bool) and str(seq).strip():
-        return ("seq", source or "", str(seq).strip())
+    token = _identity_token(record.get("id"))
+    if token is not None:
+        return ("id", source or "", token)
+    token = _identity_token(record.get("seq"))
+    if token is not None:
+        return ("seq", source or "", token)
     symbol = _clean_str(record.get("symbol")) \
         or _clean_str(record.get("instrument"))
     if symbol and source and parsed is not None:

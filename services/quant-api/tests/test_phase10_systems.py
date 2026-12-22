@@ -65,7 +65,11 @@ def test_phase10_routes_and_registry():
         ("/portfolio/capital/risk-budget", {"strategies": [{"strategy":"s","risk_adjusted_score":1}], "total_risk_budget":1}),
         ("/platform/agents/governance-audit", {"agents": []}),
         ("/research/execution/tca", {"trades": []}),
-        ("/research/risk/systemic-stress", {"exposures": [], "shocks": {}, "nav": 100}),
+        # Empty exposures/shocks now fail closed (no-data is not zero
+        # loss, #388); the route is exercised with a real scenario.
+        ("/research/risk/systemic-stress",
+         {"exposures": [{"factor": "equity", "exposure": 100}],
+          "shocks": {"equity": -0.2}, "nav": 100}),
         ("/platform/strategies/approval-review", {}),
     ]
     for path, payload in paths:
