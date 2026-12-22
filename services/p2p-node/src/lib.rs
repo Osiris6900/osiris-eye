@@ -4,6 +4,11 @@
 //! checks, application message decoders, and the authenticated spool so a test
 //! or fuzzer can drive them without mocking verification.
 
+pub mod header_hygiene;
+pub mod seraphim_monitor;
+pub mod spec_events;
+pub mod spec_pipeline;
+pub mod world_weaver;
 pub mod delivery_receipt;
 pub mod identity_file;
 pub mod e2ee;

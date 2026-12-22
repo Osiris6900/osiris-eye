@@ -2662,6 +2662,48 @@ async fn main() -> Result<(), Box<dyn Error>> {
             eprintln!("health_http_server_error={error}");
         }
     });
+    // Spec pipeline (Ghost -> Oracle + WebWeaver -> DivineArbiter ->
+    // ShadowNetwork broadcast), PAPER-ONLY and opt-in: default off so node
+    // behaviour/network use is unchanged unless explicitly enabled.
+    // OSIRIS_SPEC_PIPELINE=1 starts the public Ghost feed;
+    // OSIRIS_WORLD_WEAVER=1 additionally feeds labelled synthetic events.
+    let spec_pipeline_enabled = parse_flag(
+        optional_env("OSIRIS_SPEC_PIPELINE")?.as_deref(), "OSIRIS_SPEC_PIPELINE", false)?;
+    let world_weaver_enabled = parse_flag(
+        optional_env("OSIRIS_WORLD_WEAVER")?.as_deref(), "OSIRIS_WORLD_WEAVER", false)?;
+    if spec_pipeline_enabled || world_weaver_enabled {
+        use osiris_p2p_node::spec_pipeline::{run_ghost_feed, spawn_pipeline, PipelineConfig, CHANNEL_CAPACITY};
+        use osiris_p2p_node::world_weaver::{run_world_weaver, Scenario, WorldWeaver};
+        let (ingress_tx, ingress_rx) = mpsc::channel(CHANNEL_CAPACITY);
+        let pipeline = spawn_pipeline(ingress_rx, PipelineConfig::default());
+        let mut shadow_rx = pipeline.subscribe();
+        // Keep the handle alive for the node's lifetime; alerts are
+        // advisory/paper-only and are logged, never turned into orders.
+        tokio::spawn(async move {
+            let _pipeline = pipeline;
+            loop {
+                match shadow_rx.recv().await {
+                    Ok(alert) => emit!(
+                        "spec_pipeline_alert severity={:?} symbol={} synthetic={} paper_only={} live_trading_authorized={} contributors={} message={}",
+                        alert.severity, alert.symbol, alert.synthetic, alert.paper_only,
+                        alert.live_trading_authorized, alert.contributors.join(","), alert.message),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        eprintln!("spec_pipeline_shadow_lagged skipped={skipped}");
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        if spec_pipeline_enabled {
+            tokio::spawn(run_ghost_feed(ingress_tx.clone()));
+        }
+        if world_weaver_enabled {
+            tokio::spawn(run_world_weaver(
+                WorldWeaver::new(Scenario::Shock, "BTCUSDT", 100.0, 42),
+                ingress_tx.clone(), Duration::from_secs(1), None));
+        }
+        emit!("spec_pipeline=enabled ghost={spec_pipeline_enabled} world_weaver_synthetic={world_weaver_enabled} paper_only=true live_trading_authorized=false");
+    }
     emit!("OSIRIS EYE P2P node starting");
     emit!("peer_id={peer_id}");
     emit!("topic={TOPIC_NAME}");

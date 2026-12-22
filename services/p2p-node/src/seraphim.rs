@@ -1,5 +1,9 @@
 //! OSIRIS Seraphim: bounded session guardian with secret cleanup.
 //! No log deletion, binary modification, debugger evasion or forensic decoys.
+//! Health/memory monitor (`seraphim_monitor`) fails closed: on RSS ceiling
+//! breach or repeatedly unreadable samples it shuts down gracefully,
+//! preserving logs/state. Env: OSIRIS_SERAPHIM_MAX_RSS_MB (default 1024).
+use osiris_p2p_node::seraphim_monitor::{Health, HealthMonitor, MonitorConfig};
 use std::{env, time::{Duration, Instant}};
 use tokio::time;
 use zeroize::Zeroizing;
@@ -23,7 +27,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let lifetime = lifetime_seconds(env::var("OSIRIS_SESSION_LIFETIME_SECONDS").ok().as_deref())?;
     // Optional session secret is never printed. Do not hardcode master keys.
     let secret = env::var("OSIRIS_SESSION_SECRET").ok().map(Zeroizing::new);
-    println!("SERAPHIM START session_lifetime_seconds={lifetime} secret_configured={}", secret.is_some());
+    let max_rss_mb: u64 = env::var("OSIRIS_SERAPHIM_MAX_RSS_MB").ok()
+        .map(|v| v.parse()).transpose().map_err(|_| "invalid OSIRIS_SERAPHIM_MAX_RSS_MB")?
+        .unwrap_or(1024);
+    let mut monitor = HealthMonitor::new(MonitorConfig::from_max_rss_mb(max_rss_mb)?);
+    println!("SERAPHIM START session_lifetime_seconds={lifetime} secret_configured={} max_rss_mb={max_rss_mb}", secret.is_some());
     let start = Instant::now();
     let mut ticker = time::interval(Duration::from_secs(HEARTBEAT_SECONDS));
     let stop_reason = loop {
@@ -31,7 +39,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ = tokio::signal::ctrl_c() => break "signal",
             _ = time::sleep_until(time::Instant::from_std(start + Duration::from_secs(lifetime))) => break "expired",
             _ = ticker.tick() => {
-                println!("SERAPHIM HEARTBEAT elapsed_seconds={}", start.elapsed().as_secs());
+                let (health, rss) = monitor.sample();
+                println!("SERAPHIM HEARTBEAT elapsed_seconds={} health={health:?} rss_bytes={}",
+                    start.elapsed().as_secs(),
+                    rss.map(|v| v.to_string()).unwrap_or_else(|| "unknown".into()));
+                if health == Health::FailClosed { break "health_fail_closed"; }
             }
         }
     };

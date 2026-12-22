@@ -60,6 +60,10 @@ path = "src/hive_mind.rs"
 name = "poltergeist"
 path = "src/poltergeist.rs"
 
+# No `required-features = ["audio"]` here on purpose: that would make
+# cargo skip this bin (and its pure-logic tests) in non-audio builds.
+# Instead the bin always builds, its ungated tests always run, and the
+# non-audio stub fails closed with a non-zero exit at runtime.
 [[bin]]
 name = "neural_lace"
 path = "src/neural_lace.rs"

@@ -1,7 +1,10 @@
 //! Opt-in health checks for explicitly configured Osiris-owned endpoints.
 //! No CIDR enumeration, certificate bypass, or third-party host scanning.
+//! Authorized-only: requires OSIRIS_VOID_WALKER_AUTHORIZED=1 (owner
+//! attestation that every target is theirs / they may probe it) in
+//! addition to the explicit target list; anything else fails closed.
 use std::{env, time::Duration};
-use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpStream, time::timeout};
+use tokio::{net::TcpStream, time::timeout};
 
 const MAX_NODES: usize = 32;
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(750);
@@ -22,11 +25,19 @@ fn parse_targets(input: &str) -> Result<Vec<(String, u16)>, String> {
     if targets.is_empty() { return Err("OSIRIS_NODE_TARGETS is empty".into()); }
     Ok(targets)
 }
+fn check_authorized(raw: Option<&str>) -> Result<(), String> {
+    match raw {
+        Some("1") => Ok(()),
+        _ => Err("set OSIRIS_VOID_WALKER_AUTHORIZED=1 only for endpoints you own or are authorized to probe".into()),
+    }
+}
+
 async fn probe(host: &str, port: u16) -> bool {
     matches!(timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port))).await, Ok(Ok(_)))
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    check_authorized(env::var("OSIRIS_VOID_WALKER_AUTHORIZED").ok().as_deref())?;
     let raw = env::var("OSIRIS_NODE_TARGETS")
         .map_err(|_| "set OSIRIS_NODE_TARGETS to authorized host:port pairs")?;
     let targets = parse_targets(&raw)?;
@@ -40,6 +51,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn requires_explicit_authorization() {
+        assert!(check_authorized(Some("1")).is_ok());
+        assert!(check_authorized(None).is_err());
+        assert!(check_authorized(Some("0")).is_err());
+        assert!(check_authorized(Some("true")).is_err());
+    }
     #[test]
     fn accepts_explicit_targets() {
         assert_eq!(parse_targets("127.0.0.1:4001,localhost:4002").unwrap().len(), 2);
