@@ -23,7 +23,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Request
 
 from .decimal_safety import bounded_decimal, validate_decimal_bounds
 from .instrument_master import assess_order
@@ -33,6 +33,7 @@ from .market_feed_gate import (
     admit_market_observation,
 )
 from .paper_authority import authority_view, ensure_authority_table, hold_paper_authority
+from .paper_ledger_paths import LEGACY_TABLES, assert_ledgers_distinct, table_names
 from .paper_event_bus import (
     PaperEventBus,
     dispatch_committed,
@@ -166,6 +167,10 @@ def _audit_live_refusal() -> None:
     path = os.getenv("OSIRIS_PAPER_EXECUTION_DB")
     if not path or path == ":memory:":
         return
+    try:
+        assert_ledgers_distinct()
+    except ValueError:
+        return
     with _lock:
         conn = None
         try:
@@ -214,6 +219,9 @@ def _database() -> str:
     path = os.getenv("OSIRIS_PAPER_EXECUTION_DB")
     if not path or path == ":memory:":
         raise ValueError("paper_execution_db_not_configured")
+    # #364: the canonical and legacy ledgers are separate accounts and must
+    # never share one file; aliasing would silently co-mingle both histories.
+    assert_ledgers_distinct()
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -282,6 +290,12 @@ def _row_hash(prev: str, seq: int, event: str, client_order_id: str | None, payl
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(_database(), timeout=15, isolation_level=None)
     conn.row_factory = sqlite3.Row
+    if table_names(conn) & LEGACY_TABLES:
+        # Pointing the canonical ledger at a legacy synthetic file must not
+        # provision execution tables inside it. Importing that history is
+        # the explicit #364 migration decision, never a side effect.
+        conn.close()
+        raise ValueError("legacy_ledger_file_refused")
     conn.execute("""CREATE TABLE IF NOT EXISTS paper_exec_meta (
         id INTEGER PRIMARY KEY CHECK(id=1),
         initial_cash TEXT NOT NULL, cash TEXT NOT NULL, realized_pnl TEXT NOT NULL,
@@ -3988,6 +4002,7 @@ def execution_status(*, read_only: bool = False) -> dict[str, Any]:
     """Account and reconciliation from one SQLite snapshot, including across processes."""
     with _lock:
         if read_only:
+            assert_ledgers_distinct()
             path = os.getenv("OSIRIS_PAPER_EXECUTION_DB", "")
             if not path or path == ":memory:" or not Path(path).is_file():
                 return {
@@ -4048,6 +4063,10 @@ def daily_loss_gate(*, now: object = None) -> dict[str, Any]:
     path = os.getenv("OSIRIS_PAPER_EXECUTION_DB", "")
     if not path or path == ":memory:":
         blank["reason"] = "not_configured"
+        return blank
+    try:
+        assert_ledgers_distinct()
+    except ValueError:
         return blank
     if not Path(path).is_file():
         blank["reason"] = "not_initialized"
@@ -4407,7 +4426,11 @@ def api_paper_routes():
 
 @router.get("/paper/execution/attribution")
 def api_paper_attribution(as_of: str):
-    """Symbol P&L from the paper book. Caller strategy and slippage are ignored."""
+    """Symbol/strategy P&L, fees, slippage, price movement from the paper book (#395).
+
+    Caller-supplied strategy/slippage/P&L are ignored; only tags and arrival
+    references journaled in the canonical ledger are attributed.
+    """
     from .paper_attribution import paper_book_attribution
     return _guard(paper_book_attribution, as_of)
 
@@ -4565,8 +4588,51 @@ def api_marks(p: dict = Body(...)):
 
 
 @router.post("/paper/execution/kill-switch")
-def api_kill_switch(p: dict = Body(...)):
-    return _guard(set_kill_switch, p.get("active"))
+def api_kill_switch(request: Request, p: dict = Body(...)):
+    """Engage freely (fail-safe direction); disengage needs risk_officer.
+
+    The shared API token that gates this router is also the read token,
+    so it must not by itself release a halted paper book -- including a
+    halt latched by the control plane, which deliberately never clears
+    it. Releasing requires an admin ``activate_kill_switch`` role token
+    in ``X-Osiris-Admin-Authorization: Bearer ...`` (the Authorization
+    header already carries the API token for the outer middleware).
+    Without admin configuration the release fails closed (503); the
+    operator-local library ``set_kill_switch`` remains the recovery
+    path. Every attempt is audit-logged like other admin actions.
+    """
+    active = p.get("active")
+    if active is True:
+        return _guard(set_kill_switch, True)
+    if active is not False:
+        return _guard(set_kill_switch, active)  # invalid state -> 422
+    from . import admin_centre
+    from .admin_centre import AdminAuth
+
+    auth = AdminAuth.from_environment()
+    if not auth.configured:
+        admin_centre.AUDIT_LOG.record(
+            "unknown", "activate_kill_switch", "deny",
+            "paper_kill_switch_release_admin_not_configured")
+        raise HTTPException(
+            status_code=503, detail="paper_kill_switch_release_not_configured")
+    role = auth.resolve(request.headers.get("x-osiris-admin-authorization", ""))
+    if role is None:
+        admin_centre.AUDIT_LOG.record(
+            "unknown", "activate_kill_switch", "deny",
+            "paper_kill_switch_release_authentication_required")
+        raise HTTPException(
+            status_code=401,
+            detail="paper_kill_switch_release_authentication_required")
+    if not admin_centre.authorize(role, "activate_kill_switch", authenticated=True):
+        admin_centre.AUDIT_LOG.record(
+            role, "activate_kill_switch", "deny",
+            "paper_kill_switch_release_permission_denied")
+        raise HTTPException(
+            status_code=403, detail="paper_kill_switch_release_permission_denied")
+    admin_centre.AUDIT_LOG.record(
+        role, "activate_kill_switch", "allow", "paper_kill_switch_released")
+    return _guard(set_kill_switch, False)
 
 
 @router.get("/paper/execution/snapshot")
