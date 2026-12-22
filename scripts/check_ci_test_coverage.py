@@ -77,7 +77,12 @@ _PENDING_REASON = (
     "pending .github/workflows push permission"
 )
 PENDING_WORKFLOW_WIRING = {
-    "scripts/test_check_second_host_matrix_evidence.py": _PENDING_REASON,
+    "scripts/test_check_second_host_matrix_evidence.py": (
+        "executed transitively in ci.yml python job via "
+        "test_p2p_multihost_classification.py; direct workflow step "
+        "pending .github/workflows push permission, see "
+        "docs/CI_WORKFLOW_WIRING_PENDING.md"
+    ),
     "scripts/test_encrypted_backup_dr.py": (
         "executed transitively in ci.yml python job via "
         "run_paper_service_dr_exercise.py (with the encrypted DR drill + "

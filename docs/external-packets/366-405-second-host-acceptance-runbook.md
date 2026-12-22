@@ -67,6 +67,19 @@ python3 scripts/check_second_host_matrix_evidence.py \
 # exit 0 only if every required row is credited by the bundle's own fields
 ```
 
+Validator hardening (network/integration audit, #405/#366): rows 6-7 are
+now checked arithmetically (finite in-range soak/outage numbers that
+satisfy every recognised recorded threshold, consistent with the bundle
+timestamps) instead of trusting `thresholds_met` alone; one peer id or
+host fingerprint cannot be renamed into several hosts; a relay must be a
+distinct third peer, not an endpoint; mesh deliveries must name exactly
+the declared host peers; revocation must name a distinct rotated peer;
+placeholder all-same-character digests, future timestamps, duplicate
+JSON keys, and any nested `live_trading_authorized` other than `false`
+credit nothing. This supplies no evidence: rows 3-8 still require
+genuinely independent hosts and independent bundle review, and
+`live_trading_authorized=false` (PAPER-ONLY) throughout.
+
 ## 3. Sustained soak command (flags verified against `--help` and `p2p-capacity.yml`)
 
 ```bash
