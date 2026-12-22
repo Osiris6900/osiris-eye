@@ -40,7 +40,10 @@ from .paper_event_bus import (
     stage_journal_event,
     take_pending,
 )
-from .paper_kill_switch import paper_kill_switch_explicitly_engaged
+from .paper_kill_switch import (
+    effective_paper_kill_switch,
+    paper_kill_switch_explicitly_engaged,
+)
 from .risk import RiskLimits, bind_paper_clock_gate, check_execution, reset_paper_clock_gate
 
 _INSTRUMENT_REASONS = frozenset({
@@ -1510,8 +1513,8 @@ def _fill_risk_reason(
     approved, reason, _evaluated, _inputs = _decide_pretrade(
         conn, account, side=order["side"], symbol=order["symbol"],
         qty=quantity, price=price, position=position, gross=gross, now=now,
-        kill_switch_active=bool(account["kill_switch"])
-        or paper_kill_switch_explicitly_engaged(),
+        kill_switch_active=effective_paper_kill_switch(
+            persisted=bool(account["kill_switch"])),
         market_data_fresh=market_data_fresh, risk_service_available=True,
         as_of=now if isinstance(now, str) else None,
     )
@@ -1836,8 +1839,8 @@ def authorize_paper_submission(
                 # An explicitly engaged operator switch blocks broker
                 # approval too, not only internal fills: approval here is
                 # what lets the paper broker submit (#348/T16).
-                kill = (bool(account["kill_switch"])
-                        or paper_kill_switch_explicitly_engaged())
+                kill = effective_paper_kill_switch(
+                    persisted=bool(account["kill_switch"]))
                 position, gross = _submission_exposures(
                     conn, account, side_name, normalized, quantity, price, now,
                 )
@@ -1906,9 +1909,9 @@ def _submit_new_order(
     venue: str = "",
 ) -> dict[str, Any]:
     account = conn.execute("SELECT * FROM paper_exec_meta WHERE id=1").fetchone()
-    effective_kill = (bool(account["kill_switch"])
-                      or paper_kill_switch_explicitly_engaged()
-                      or kill_switch_active is not False)
+    effective_kill = effective_paper_kill_switch(
+        persisted=bool(account["kill_switch"]),
+        caller_kill_claim=kill_switch_active)
     fresh = _fresh(account, observed_at, now)
     position_notional, gross = _submission_exposures(conn, account, side, symbol, qty, px, now)
     as_of = now if isinstance(now, str) else None
