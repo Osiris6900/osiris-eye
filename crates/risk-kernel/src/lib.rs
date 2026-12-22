@@ -1,4 +1,5 @@
 //! Deterministic risk gate. Does not submit or route orders.
+pub mod attestation;
 pub mod identity_session;
 pub mod network_recovery;
 pub mod platform;
