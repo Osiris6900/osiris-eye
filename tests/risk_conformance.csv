@@ -1,11 +1,40 @@
+# Shared Python/Rust conformance vectors for check_order. Expected is the
+# exact reason string both implementations must produce (Rust:
+# RejectReason::as_str, approval: APPROVED_REASON).
 # quantity,price,position,daily_pnl,max_order,max_position,max_daily_loss,expected
-2,100,0,0,1000,2000,100,approved
-20,100,0,0,1000,2000,100,order_limit
-2,100,1900,0,1000,2000,100,position_limit
-1,100,0,-100,1000,2000,100,daily_loss_limit
-0,100,0,0,1000,2000,100,invalid_order
-1,100,-1,0,1000,2000,100,invalid_order
-1,100,0,0,0,2000,100,invalid_order
-nan,100,0,0,1000,2000,100,non_finite_input
-1e308,1e308,0,0,1.7e308,1.7e308,100,non_finite_input
-1e308,1,1e308,0,1.7e308,1.7e308,100,non_finite_input
+2,100,0,0,1000,2000,100,approved_for_simulation_only
+10,100,0,0,1000,2000,100,approved_for_simulation_only
+1,100,1900,0,1000,2000,100,approved_for_simulation_only
+1,100,0,-99.99,1000,2000,100,approved_for_simulation_only
+1,100,0,0.01,1000,2000,0,approved_for_simulation_only
+0.001,0.01,0,0,1000,2000,100,approved_for_simulation_only
+1,100,0,1e308,1000,2000,100,approved_for_simulation_only
+20,100,0,0,1000,2000,100,max_order_notional_exceeded
+20,100,5000,0,1000,2000,100,max_order_notional_exceeded
+20,100,0,-1000,1000,2000,100,max_order_notional_exceeded
+2,100,1900,0,1000,2000,100,max_position_notional_exceeded
+2,100,1900,-1000,1000,2000,100,max_position_notional_exceeded
+1,100,0,-100,1000,2000,100,daily_loss_limit_reached
+1,100,0,0,1000,2000,0,daily_loss_limit_reached
+0,100,0,0,1000,2000,100,invalid_order_or_position
+-1,100,0,0,1000,2000,100,invalid_order_or_position
+1,0,0,0,1000,2000,100,invalid_order_or_position
+1,-100,0,0,1000,2000,100,invalid_order_or_position
+1,100,-1,0,1000,2000,100,invalid_order_or_position
+0,100,0,0,nan,2000,100,invalid_order_or_position
+nan,100,0,0,1000,2000,100,invalid_numeric_input
+inf,100,0,0,1000,2000,100,invalid_numeric_input
+1,inf,0,0,1000,2000,100,invalid_numeric_input
+1,100,inf,0,1000,2000,100,invalid_numeric_input
+1,100,0,nan,1000,2000,100,invalid_numeric_input
+1,100,0,-inf,1000,2000,100,invalid_numeric_input
+nan,100,0,0,nan,2000,100,invalid_numeric_input
+1e308,1e308,0,0,1.7e308,1.7e308,100,invalid_numeric_input
+1e308,1,1e308,0,1.7e308,1.7e308,100,invalid_numeric_input
+1,100,0,0,0,2000,100,invalid_risk_limits
+1,100,0,0,-1000,2000,100,invalid_risk_limits
+1,100,0,0,1000,0,100,invalid_risk_limits
+1,100,0,0,1000,2000,-1,invalid_risk_limits
+1,100,0,0,nan,2000,100,invalid_risk_limits
+1,100,0,0,1000,inf,100,invalid_risk_limits
+1,100,0,0,1000,2000,nan,invalid_risk_limits
