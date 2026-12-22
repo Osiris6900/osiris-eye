@@ -117,6 +117,7 @@ def test_controlled_measure_reply_is_what_the_gate_consumes():
     packet = bytearray(48)
     packet[0], packet[1] = 0x24, 1
     packet[24:32] = b"12345678"
+    packet[16:24] = ntp_stamp(1_700_000_000)
     packet[32:40] = ntp_stamp(1_700_000_000.010)
     packet[40:48] = ntp_stamp(1_700_000_000.012)
     measured = measure_reply(bytes(packet), b"12345678", 1_700_000_000, 1_700_000_000.02, 0.02)
@@ -140,6 +141,7 @@ def test_loopback_sntp_probe_stays_unauthenticated(tmp_path):
             packet = bytearray(48)
             packet[0], packet[1] = 0x24, 1
             packet[24:32] = request[40:48]
+            packet[16:24] = ntp_stamp(time.time())
             packet[32:40] = ntp_stamp(time.time())
             packet[40:48] = ntp_stamp(time.time())
             server.sendto(packet, address)

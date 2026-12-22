@@ -30,7 +30,7 @@ def _parse_time(value) -> Optional[datetime]:
 
 def evaluate(offset_ms: float, max_offset_ms: float = 250.0) -> Dict:
     offset, limit = _finite_number(offset_ms), _finite_number(max_offset_ms)
-    if offset is None or limit is None or limit <= 0:
+    if offset is None or limit is None or not 0 < limit <= 60_000:
         return {"status": "degraded", "offset_ms": offset_ms,
                 "orders_fail_closed": True, "reason": "invalid_input",
                 "live_trading_authorized": False}
@@ -63,12 +63,21 @@ def sequence_check(events) -> Dict:
         seqs.append(event.get("seq"))
     if any(b < a for a, b in zip(times, times[1:])):
         return {**fail("timestamp_regression"), "events": len(events)}
+    ids = [event.get("event_id") for event in events]
+    if any(event_id is not None for event_id in ids):
+        if any(not isinstance(i, str) or not i for i in ids):
+            return {**fail("invalid_event_id"), "events": len(events)}
+        if len(set(ids)) != len(ids):
+            return {**fail("duplicate_event_id"), "events": len(events)}
     if any(seq is not None for seq in seqs):
-        if any(isinstance(s, bool) or not isinstance(s, int) for s in seqs):
+        if any(isinstance(s, bool) or not isinstance(s, int) or s < 1
+               for s in seqs):
             return {**fail("invalid_seq"), "events": len(events)}
         if any(b <= a for a, b in zip(seqs, seqs[1:])):
             return {**fail("seq_regression_or_duplicate"),
                     "events": len(events)}
+        if any(b != a + 1 for a, b in zip(seqs, seqs[1:])):
+            return {**fail("seq_gap"), "events": len(events)}
     return {"ordered": True, "reason": "ok", "events": len(events),
             "orders_fail_closed": False, "live_trading_authorized": False}
 
@@ -82,7 +91,7 @@ def skew_gate(event_time: str, received_time: str,
     """Reject events stamped implausibly far from when they were received."""
     event, received = _parse_time(event_time), _parse_time(received_time)
     limit = _finite_number(max_skew_ms)
-    if event is None or received is None or limit is None or limit < 0:
+    if event is None or received is None or limit is None or not 0 <= limit <= 300_000:
         return {"accepted": False, "reason": "invalid_input",
                 "orders_fail_closed": True,
                 "live_trading_authorized": False}

@@ -11,11 +11,30 @@ system clock and still reports `time_source_authenticated: false`.
 ## Fail-closed rule
 
 The default absolute offset bound is 250 ms. A sample outside that bound, a
-missing sample, a stale sample, a sample timestamp ahead of the authority
-clock, or an authority clock that moves backward produces no admitted event.
-Monotonic per-origin sequence numbers start at 1. Gaps, regressions, reused
-event ids, and event timestamps outside the skew bound (default 1 second) are
-refused and the cursor does not move.
+missing sample, a stale sample (age counted from `sampled_at`, not from when
+the decision was recorded), an excessive round trip, a sample timestamp
+ahead of the authority clock, a sample older than the previous sample, or an
+authority clock that moves backward produces no admitted event.
+Monotonic per-origin sequence numbers start at 1. Gaps, regressions (including
+a duplicate seq behind a rewound cursor), reused event ids, per-origin event
+timestamps that move backward, and event timestamps outside the skew bound
+(default 1 second) are refused and the cursor does not move. A cursor that
+does not match its stored last event is corrupt and fails closed.
+
+`POST /control-plane/clock/measure` records its SNTP measurement in this
+gate and returns the sealed decision, so excessive drift can latch the
+drift-incident path instead of being measured and discarded. SNTP replies
+with a zero reference timestamp or root delay/dispersion over 1 second are
+rejected; the source remains unauthenticated. Host clock health with unknown
+uncertainty, an unsynchronised stratum/leap state, or an injected/env health
+claim whose own offset/uncertainty exceed the bound is degraded fail-closed.
+Timestamp provenance with offset or uncertainty over 250 ms is untrusted.
+
+`admit_mesh` preflight refusals admit on no gate, but separate databases are
+not atomic: if a clock moves between preflight and admission after some
+gates admitted, it raises `clock_mesh_partial_admission:<reason>` and records
+refusals on the remaining gates rather than claiming none admitted. Gates in
+a mesh must have distinct peer ids as well as distinct databases.
 
 A fresh sample inside the bound can admit later events. That recovery is
 automatic for this gate only. It is not an operator incident clearance; incident
@@ -47,7 +66,9 @@ An operator file can be scored without being treated as proof:
 python scripts/clock_drift_ordering_check.py --samples path/to/samples.json
 ```
 
-The file's `evidence_level` must be `operator_supplied_samples`. A file that
+Scoring `within_bound` requires at least two distinct, non-loopback hosts;
+a single-host or loopback bundle fails closed. The file's `evidence_level`
+must be `operator_supplied_samples`. A file that
 sets `independent_host_verified`, `release_gate_accepted`, or
 `live_trading_authorized` to true is rejected. The written report remains
 `status: BLOCKED`.
