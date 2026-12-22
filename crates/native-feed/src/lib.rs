@@ -129,4 +129,77 @@ mod tests {
         raw[8..16].copy_from_slice(&f64::NAN.to_le_bytes());
         assert!(TickView::parse(&raw).is_err());
     }
+
+    // #380 property slice: deterministic, dependency-free. Random frames
+    // are accepted iff every documented TickView invariant holds, and the
+    // bounded ring matches a VecDeque model under random push/pop mixes.
+    struct XorShift(u64);
+    impl XorShift {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+            self.0 = x; x
+        }
+    }
+
+    #[test]
+    fn tick_view_accepts_exactly_the_documented_invariants() {
+        let mut rng = XorShift(0x3805_eed4_2026_1222);
+        for _ in 0..20_000 {
+            let mut raw = [0u8; 28];
+            for chunk in raw.chunks_mut(8) {
+                let bytes = rng.next().to_le_bytes();
+                chunk.copy_from_slice(&bytes[..chunk.len()]);
+            }
+            // Bias half the frames toward plausible values so the accept
+            // path is exercised, not only rejection.
+            if rng.next() % 2 == 0 {
+                raw[..8].copy_from_slice(&(1 + rng.next() % 1_000_000).to_le_bytes());
+                raw[8..16].copy_from_slice(&((rng.next() % 100_000) as f64 / 100.0 + 0.01).to_le_bytes());
+                raw[16..24].copy_from_slice(&((rng.next() % 10_000) as f64 / 100.0 + 0.01).to_le_bytes());
+            }
+            let ts = u64::from_le_bytes(raw[0..8].try_into().unwrap());
+            let price = f64::from_le_bytes(raw[8..16].try_into().unwrap());
+            let size = f64::from_le_bytes(raw[16..24].try_into().unwrap());
+            let valid = ts != 0
+                && price.is_finite() && price > 0.0 && price <= 1e15
+                && size.is_finite() && size > 0.0 && size <= 1e15;
+            assert_eq!(TickView::parse(&raw).is_ok(), valid, "frame {raw:02x?}");
+            for len in [0usize, 1, 27, 29, 64] {
+                assert!(TickView::parse(&vec![0u8; len]).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn ring_matches_vecdeque_model_under_random_operations() {
+        use std::collections::VecDeque;
+        let mut rng = XorShift(0x3805_eed5_2026_1222);
+        for capacity in [2usize, 4, 16, 256] {
+            let (mut tx, mut rx) = channel::<u64>(capacity).unwrap();
+            let mut model: VecDeque<u64> = VecDeque::new();
+            let mut next_value = 0u64;
+            for _ in 0..20_000 {
+                if rng.next() % 2 == 0 {
+                    let result = tx.push(next_value);
+                    if model.len() == capacity {
+                        assert_eq!(result, Err(next_value), "full ring must reject, never overwrite");
+                    } else {
+                        assert_eq!(result, Ok(()));
+                        model.push_back(next_value);
+                    }
+                    next_value += 1;
+                } else {
+                    assert_eq!(rx.pop(), model.pop_front());
+                }
+            }
+            while let Some(expected) = model.pop_front() {
+                assert_eq!(rx.pop(), Some(expected));
+            }
+            assert_eq!(rx.pop(), None);
+        }
+        for bad in [0usize, 1, 3, 6, 1_048_577, usize::MAX] {
+            assert!(channel::<u64>(bad).is_err(), "capacity {bad} accepted");
+        }
+    }
 }

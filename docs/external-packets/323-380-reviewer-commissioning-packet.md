@@ -47,8 +47,11 @@ commit authorship ☐ report will be signed and reference the frozen SHA
 - Dependency audit rerun at frozen SHA: ☐ `python3 scripts/check_p2p_known_vulnerable_locks.py services/p2p-node/Cargo.lock`
   ☐ `python3 scripts/scan_dependency_advisories.py` (check `--help` first)
 - Pen-test surface (admin API / dashboard / P2P admission / relay): __________
-- `python3 scripts/security_audit_intake.py` only prints a scope-pack
-  summary; it is not intake evidence and must not be cited as such.
+- `python3 scripts/security_audit_intake.py` with no argument reports
+  NOT COMMISSIONED and exits 2; with an intake JSON it validates shape and
+  consistency only (fuzz campaign vs smoke, pen-test record, dependency
+  rerun, signed-report reference). It verifies no identity or signature
+  and is not intake evidence by itself.
 
 ## C. Deliverable acceptance (owner completes on receipt — blank until then)
 
