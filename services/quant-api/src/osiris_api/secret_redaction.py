@@ -19,6 +19,7 @@ import os
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any
+from urllib.parse import quote, quote_plus
 
 REDACTED = "[redacted]"
 _MIN_SECRET_LENGTH = 8
@@ -28,7 +29,8 @@ _MIN_SECRET_LENGTH = 8
 # are public keys (publishing those is the point).
 _SECRET_NAME = re.compile(
     r"(?i)(secret|token|password|passwd|credential|api[_-]?key|private[_-]?key"
-    r"|master[_-]?key|signing[_-]?key|key[_-]?ring|hmac|webhook[_-]?url|session)"
+    r"|master[_-]?key|signing[_-]?key|encryption[_-]?key|decryption[_-]?key"
+    r"|auth[_-]?key|totp|otp|mfa|key[_-]?ring|hmac|webhook[_-]?url|session)"
 )
 _NON_SECRET_SUFFIX = re.compile(
     r"(?i)(_file|_path|_id|_version|_epoch|public)"
@@ -38,30 +40,59 @@ _PEM_PRIVATE = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
     re.DOTALL,
 )
+# A truncated PEM (log rotation / size caps cut the END marker) is still key
+# material: redact from the header to the end of the text. A bare header
+# with no body is a mention, not material, and is left alone.
+_PEM_PRIVATE_TRUNCATED = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\sA-Za-z0-9+/=]{8,}.*",
+    re.DOTALL,
+)
 _BEARER = re.compile(r"(?i)\b(Bearer|Basic|Session)\s+\S+")
 _INLINE_SECRET = re.compile(
     r"(?i)[\"']?\b(api[_-]?key|x-api-key|access[_-]?token|auth[_-]?token"
     r"|refresh[_-]?token|token|password|passwd|secret(?:[_-]?key)?"
     r"|private[_-]?key|client[_-]?secret|authorization|credential"
-    r"|session(?:[_-]?id|[_-]?token)?|cookie)\b[\"']?(\s*[:=]\s*)"
+    r"|(?:master|signing|encryption|decryption|access|session|auth|hmac)"
+    r"[_-]?key|totp(?:[_-]?seed)?|mfa(?:[_-]?(?:code|seed|secret))?|otp"
+    r"|auth|bearer|session(?:[_-]?id|[_-]?token)?|cookie)\b[\"']?(\s*[:=]\s*)"
     # JSON literals are not secret values: "token":null (e.g. the RFC3161
     # stub in audit anchors) must not trip contains_secret artifact gates.
     # A value merely starting with those letters (token=nullabc) still
     # redacts, as does a quoted "null".
-    r"(?!(?:null|true|false)(?![\w-]))"
+    # An already-redacted value is not a secret either: without this,
+    # "token=[redacted]" re-redacts to "token=[redacted]]" and
+    # contains_secret flags its own output.
+    r"(?!(?:null|true|false)(?![\w-])|\"\[redacted\]\"|'\[redacted\]'|\[redacted\])"
     r"(?:\"[^\"]*\"|'[^']*'|[^\s,}\]]+)"
 )
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 # Well-known token prefixes; the value after the prefix is the secret.
+# Keep in step with scripts/scan_committed_secrets.py: a prefix the
+# committed-secret scanner would flag must not survive a log line either.
 _KNOWN_TOKEN = re.compile(
-    r"\b(ghp_|github_pat_|AKIA|xox[baprs]-|sk_live_|sk-proj-)[A-Za-z0-9_\-]{8,}"
+    r"\b(gh[pousr]_|github_pat_|AKIA|xox[baprs]-|xapp-|sk_live_|sk-proj-"
+    r"|sk-ant-|glpat-|hf_|npm_|pypi-|tskey-(?:api|auth|client)-"
+    r"|AGE-SECRET-KEY-|dop_v1_|AIza)[A-Za-z0-9_\-]{8,}"
+    r"|\bSG\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"
 )
 
 _SECRET_KEY_MARKERS = (
     "token", "secret", "password", "passwd", "private_key", "authorization",
     "credential", "api_key", "apikey", "session_token", "master_key",
+    "signing_key", "encryption_key", "decryption_key", "auth_key",
+    "hmac_key", "access_key", "totp", "cookie",
 )
+# Short names that are secret material only as a whole key or a key segment:
+# substring matching would redact "author"/"authenticated" (not secrets).
+_SECRET_KEY_SEGMENTS = frozenset({"auth", "otp", "seed", "bearer"})
+
+
+def _is_secret_key(key: object) -> bool:
+    normalized = str(key).lower().replace("-", "_")
+    if any(marker in normalized for marker in _SECRET_KEY_MARKERS):
+        return True
+    return bool(_SECRET_KEY_SEGMENTS.intersection(normalized.split("_")))
 
 
 def env_secret_values(environ: Mapping[str, str] | None = None) -> tuple[str, ...]:
@@ -125,6 +156,38 @@ def _extra_texts(extra: Iterable[str | bytes] | str | bytes | None) -> tuple[str
     return tuple(sorted(texts, key=len, reverse=True))
 
 
+def _encoded_variants(secret: str) -> tuple[str, ...]:
+    """Encoded renderings of a known secret that leak just as surely.
+
+    A configured secret URL-quoted into a query string, base64'd into a
+    header dump, hex-encoded, or JSON-escaped is the same credential; the
+    exact-match pass alone would leave it in the log. Only for secrets at
+    least ``_MIN_SECRET_LENGTH`` long, so short values cannot false-positive
+    on coincidental encodings.
+    """
+    if len(secret) < _MIN_SECRET_LENGTH:
+        return ()
+    raw = secret.encode("utf-8", errors="ignore")
+    if not raw:
+        return ()
+    encoded = base64.b64encode(raw).decode()
+    variants = {
+        quote(secret, safe=""),
+        quote_plus(secret, safe=""),
+        encoded,
+        encoded.rstrip("="),
+        base64.urlsafe_b64encode(raw).decode(),
+        raw.hex(),
+        raw.hex().upper(),
+        json.dumps(secret)[1:-1],
+    }
+    variants.discard(secret)
+    return tuple(sorted(
+        (v for v in variants if len(v) >= _MIN_SECRET_LENGTH),
+        key=len, reverse=True,
+    ))
+
+
 def redact_text(
     text: Any,
     extra: Iterable[str | bytes] | str | bytes | None = None,
@@ -135,14 +198,17 @@ def redact_text(
     if not isinstance(text, str):
         return REDACTED if text is not None else ""
     out = _PEM_PRIVATE.sub(REDACTED, text)
+    out = _PEM_PRIVATE_TRUNCATED.sub(REDACTED, out)
     for secret in (*_extra_texts(extra), *env_secret_values(environ)):
         if secret:
             out = out.replace(secret, REDACTED)
+            for variant in _encoded_variants(secret):
+                out = out.replace(variant, REDACTED)
     out = _JWT.sub(REDACTED, out)
     out = _BEARER.sub(lambda m: f"{m.group(1)} {REDACTED}", out)
     out = _INLINE_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", out)
     out = _URL_USERINFO.sub(lambda m: f"{m.group(1)}{REDACTED}@", out)
-    out = _KNOWN_TOKEN.sub(lambda m: f"{m.group(1)}{REDACTED}", out)
+    out = _KNOWN_TOKEN.sub(lambda m: f"{m.group(1) or ''}{REDACTED}", out)
     return out
 
 
@@ -166,8 +232,7 @@ def redact_obj(
     if isinstance(value, Mapping):
         result = {}
         for key, item in value.items():
-            lowered = str(key).lower()
-            if any(marker in lowered for marker in _SECRET_KEY_MARKERS):
+            if _is_secret_key(key):
                 result[key] = REDACTED
             else:
                 result[key] = redact_obj(item, extra, environ=environ)
