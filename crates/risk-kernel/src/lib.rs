@@ -16,6 +16,7 @@ pub mod attestation;
 pub mod audit_checkpoint;
 pub mod broker_gateway;
 pub mod exact_risk;
+pub mod feed_admission;
 pub mod identity_session;
 pub mod key_custody;
 pub mod kill_switch;

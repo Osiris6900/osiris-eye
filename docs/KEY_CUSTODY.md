@@ -55,11 +55,15 @@ Paper-only system. No live execution is enabled by anything in this document.
    Redaction is defence in depth, not a licence to log credentials: a
    secret that is neither configured nor credential-shaped cannot be
    recognised.
-5. **Client-side identity helpers are not server custody.**
+5. **No Python node private-key custody.**
    `p2p_identity.generate_node_identity` / `sign_enrollment_challenge` and
-   the `p2p_e2ee` helpers model the *client* side of enrollment/E2EE for
-   tests and local tooling. No API route generates, accepts, stores, or
+   the `p2p_e2ee` encrypt/decrypt/transport helpers are fail-closed stubs:
+   node identities, signing, and E2EE are performed by Rust p2p-node only.
+   Python keeps public-key enrollment verification, envelope screening,
+   and replay guards. No API route generates, accepts, stores, or
    returns a node private key; the registry stores public keys only.
+   (Test-only client fixtures under `services/quant-api/tests/` model a
+   peer client and are never imported by production code.)
 6. **Disposable fixtures** (`scripts/browser_platform20_fixture.py`)
    generate a fresh ephemeral TLS key per run, never read one back, and
    write key/token files `0600` from creation (temp file + atomic

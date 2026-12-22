@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from .feed_admission import FeedAdmissionRejection, admit_untrusted_feed_print
 from .instrument_master import InstrumentMasterStore
 from .keyless_connection import KEYLESS_PROVIDERS, provenance
 from .public_market_data import KrakenPublicMarketDataAdapter
@@ -367,6 +368,31 @@ class KeylessStreamValidator:
             provider, provider_symbol, event, price,
         )
         digest = _raw_digest(raw_payload)
+        # Rust trust-boundary vote on the raw print (strict bounds,
+        # freshness, keyless licensed=false) before the sequence
+        # cursor is consumed; disagreement/unavailable-required
+        # rejects without advancing the gate.
+        try:
+            admit_untrusted_feed_print(
+                provider=provider, instrument=mapping["instrument_id"],
+                price=float(Decimal(price)),
+                event_us=_epoch_us(event), available_us=_epoch_us(
+                    _aware(available_at, "available_at")),
+                sequence=sequence, now_us=_epoch_us(_aware(now, "now")),
+                max_age_us=int(self._max_age.total_seconds() * 1_000_000),
+                provenance="keyless", licensed_claim=False,
+                redistribution_claim=False,
+            )
+        except FeedAdmissionRejection as exc:
+            # Preserve the gate's established reason vocabulary for
+            # the freshness failures it used to report itself.
+            detail = str(exc)
+            if detail.startswith("feed_print_stale"):
+                detail = "stale observation: " + detail
+            elif detail.startswith(("feed_event_future_dated",
+                                    "feed_available_future_dated")):
+                detail = "future observation: " + detail
+            raise FeedRejected(detail) from exc
         tick = self._gate(provider, mapping["instrument_id"]).ingest(
             provider=provider, instrument_id=mapping["instrument_id"],
             price=price, event_time=event_time, available_at=available_at,
@@ -430,6 +456,10 @@ class KeylessStreamValidator:
             "transport_alive": status.transport_alive,
             "mapping_sha256": _mapping_digest(mapping),
         }
+
+
+def _epoch_us(value: datetime) -> int:
+    return (value - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(microseconds=1)
 
 
 def _aware(value: datetime, name: str) -> datetime:
