@@ -9,6 +9,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod header_hygiene;
+pub mod keyless_archive;
 pub mod seraphim_monitor;
 pub mod spec_events;
 pub mod spec_pipeline;

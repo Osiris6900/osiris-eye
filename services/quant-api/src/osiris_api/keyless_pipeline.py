@@ -32,6 +32,7 @@ from collections import deque
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from .keyless_archive_rust import rust_verify_keyless_archive
 from .keyless_connection import KEYLESS_PROVIDERS, provenance
 from .market_gateway import MarketDataGateway, MarketDataUnavailable
 
@@ -75,22 +76,45 @@ def _record_hash(record: dict) -> str:
     return hashlib.sha256(_canonical(sealed)).hexdigest()
 
 
+def _reject_duplicate_keys(pairs: list) -> dict:
+    """``json.loads`` last-wins would let two different byte strings
+    hash to the same record; duplicate keys are ambiguous, refuse."""
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise ValueError("duplicate_key")
+        record[key] = value
+    return record
+
+
+def _reject_constant(_name: str):
+    raise ValueError("non_finite_number")
+
+
 def read_archive(path: Path) -> list[dict]:
-    """Read and verify the whole chain; fail closed on any tampering."""
+    """Read and verify the whole chain; fail closed on any tampering.
+
+    Python parses and checks the chain; when the Rust verifier is
+    configured (``keyless_archive_rust``) it must independently agree
+    on the raw bytes, and when it is required but unconfigured the
+    archive is refused rather than verified Python-only.
+    """
     if path.is_symlink():
         raise ValueError("keyless_archive_symlink_refused")
     if not path.exists():
         return []
     if not path.is_file() or path.stat().st_size > MAX_ARCHIVE_BYTES:
         raise ValueError("invalid_keyless_archive_file")
+    raw = path.read_bytes()
     records, previous = [], GENESIS_HASH
-    for line in path.read_bytes().splitlines():
+    for line in raw.splitlines():
         if not line:
             continue
         if len(line) > MAX_RECORD_BYTES:
             raise ValueError("keyless_archive_record_too_large")
         try:
-            record = json.loads(line)
+            record = json.loads(line, object_pairs_hook=_reject_duplicate_keys,
+                                parse_constant=_reject_constant)
         except (ValueError, UnicodeError, RecursionError):
             raise ValueError("invalid_keyless_archive_record") from None
         if (not isinstance(record, dict) or record.get("schema") != SCHEMA
@@ -103,6 +127,11 @@ def read_archive(path: Path) -> list[dict]:
             raise ValueError("keyless_archive_chain_broken")
         records.append(record)
         previous = record["record_hash"]
+    ok, reason = rust_verify_keyless_archive(
+        raw, providers=tuple(KEYLESS_PROVIDERS),
+        expected_records=len(records), expected_head_hash=previous)
+    if not ok:
+        raise ValueError(reason)
     return records
 
 
