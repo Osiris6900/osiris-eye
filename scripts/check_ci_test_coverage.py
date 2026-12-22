@@ -116,6 +116,20 @@ PENDING_WORKFLOW_WIRING = {
         "docs/CI_WORKFLOW_WIRING_PENDING.md"
     ),
     "scripts/test_paper_demo.py": _PENDING_REASON,
+    "scripts/test_p2p_outbound_queue.py": (
+        "real-process definitely-unsent recovery exercise verified passing "
+        "locally 2026-12-23 and exercised by the verify_all.py engineering "
+        "profile (outbound-recovery check); direct workflow step pending "
+        ".github/workflows push permission"
+    ),
+    "scripts/test_p2p_soak_cleanup.py": (
+        "real-process soak cleanup exercise ported 2026-12-23; its agent "
+        "finish/reap contract passes locally but the full drained soak "
+        "currently fails locally with pre_outage_drain_timeout, reproduced "
+        "on unmodified main, so it is not yet a required check; workflow "
+        "wiring pending that baseline fix and .github/workflows push "
+        "permission"
+    ),
     "scripts/test_gate_ghost_keyless_evidence.py": (
         "offline suite verified passing 2026-12-23 and exercised by the "
         "verify_all.py engineering profile (gate-ghost-keyless check); "
