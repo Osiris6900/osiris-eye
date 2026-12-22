@@ -355,6 +355,29 @@ struct RevocationSyncResponder {
 const SYNC_RESPONSE_WINDOW: Duration = Duration::from_secs(60);
 const SYNC_RESPONSES_PER_PEER: u32 = 128;
 const SYNC_RESPONSES_GLOBAL: u32 = 256;
+/// Hard cap on tracked requester windows. Peer IDs are cheap to mint,
+/// so pruning only expired windows (the previous behaviour) still let
+/// a Sybil flood grow this map without bound inside one window: every
+/// fresh identity was inserted before the budget check denied it.
+/// At capacity, expired windows are pruned first; a genuinely new
+/// requester is then denied without being recorded, while requesters
+/// already tracked keep their per-peer budget.
+const MAX_SYNC_REQUESTER_WINDOWS: usize = 1024;
+/// Cap on the process-lifetime "binding accepted already logged" set.
+/// It only suppresses a duplicate log line, so at capacity new peers
+/// are simply not recorded and their acceptance line is suppressed
+/// too — never traded for unbounded memory or a log flood.
+const MAX_BINDING_ACCEPTED_LOGGED: usize = 4096;
+
+fn note_binding_accepted_logged(logged: &mut HashSet<PeerId>, peer: PeerId) -> bool {
+    if logged.contains(&peer) {
+        return false;
+    }
+    if logged.len() >= MAX_BINDING_ACCEPTED_LOGGED {
+        return false;
+    }
+    logged.insert(peer)
+}
 
 impl RevocationSyncResponder {
     fn new(now: Instant) -> Self {
@@ -365,10 +388,15 @@ impl RevocationSyncResponder {
         if now.saturating_duration_since(self.global_window.0) >= SYNC_RESPONSE_WINDOW {
             self.global_window = (now, 0);
         }
-        if self.peer_windows.len() > 1024 {
+        if self.peer_windows.len() >= MAX_SYNC_REQUESTER_WINDOWS
+            && !self.peer_windows.contains_key(peer)
+        {
             self.peer_windows.retain(|_, (started, _)| {
                 now.saturating_duration_since(*started) < SYNC_RESPONSE_WINDOW
             });
+            if self.peer_windows.len() >= MAX_SYNC_REQUESTER_WINDOWS {
+                return false;
+            }
         }
         let entry = self.peer_windows.entry(*peer).or_insert((now, 0));
         if now.saturating_duration_since(entry.0) >= SYNC_RESPONSE_WINDOW {
@@ -1367,6 +1395,41 @@ mod tests {
         assert_eq!(allowed, (super::SYNC_RESPONSES_GLOBAL / 16) as usize);
         // Window expiry restores service.
         assert!(responder.allow(&peer, 1, start + super::SYNC_RESPONSE_WINDOW));
+    }
+
+    #[test]
+    fn revocation_sync_responder_requester_map_is_sybil_bounded() {
+        // Fresh PeerIds are cheap: a flood inside one window must not
+        // grow the tracked-requester map past its cap, denied or not.
+        let start = Instant::now();
+        let mut responder = super::RevocationSyncResponder::new(start);
+        let first = PeerId::random();
+        assert!(responder.allow(&first, 1, start));
+        for _ in 0..(super::MAX_SYNC_REQUESTER_WINDOWS * 4) {
+            responder.allow(&PeerId::random(), 1, start);
+        }
+        assert!(responder.peer_windows.len() <= super::MAX_SYNC_REQUESTER_WINDOWS);
+        // An already-tracked requester is not evicted by the flood.
+        assert!(responder.peer_windows.contains_key(&first));
+        // After the window expires, pruning admits new requesters again.
+        let later = start + super::SYNC_RESPONSE_WINDOW;
+        assert!(responder.allow(&PeerId::random(), 1, later));
+        assert!(responder.peer_windows.len() <= super::MAX_SYNC_REQUESTER_WINDOWS);
+    }
+
+    #[test]
+    fn binding_accepted_logged_set_is_bounded_and_suppresses_at_capacity() {
+        let mut logged = std::collections::HashSet::new();
+        let peer = PeerId::random();
+        assert!(super::note_binding_accepted_logged(&mut logged, peer));
+        assert!(!super::note_binding_accepted_logged(&mut logged, peer));
+        for _ in 0..(super::MAX_BINDING_ACCEPTED_LOGGED * 2) {
+            super::note_binding_accepted_logged(&mut logged, PeerId::random());
+        }
+        assert_eq!(logged.len(), super::MAX_BINDING_ACCEPTED_LOGGED);
+        // At capacity a new peer neither grows the set nor logs.
+        assert!(!super::note_binding_accepted_logged(&mut logged, PeerId::random()));
+        assert_eq!(logged.len(), super::MAX_BINDING_ACCEPTED_LOGGED);
     }
 
     #[test]
@@ -3437,7 +3500,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                                             // not meaningfully extend validity:
                                             // no durable write; log acceptance
                                             // once per peer per process.
-                                            if binding_accepted_logged.insert(authenticated_source) {
+                                            if note_binding_accepted_logged(&mut binding_accepted_logged, authenticated_source) {
                                                 emit!("key_binding_accepted peer={authenticated_source} epoch={} durable=true", verified.key_epoch);
                                             }
                                             continue;
@@ -3446,7 +3509,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                                             Ok(()) => {
                                                 let outcome = peer_trust.note_verified_epoch(authenticated_source, verified.key_epoch);
                                                 record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
-                                                binding_accepted_logged.insert(authenticated_source);
+                                                note_binding_accepted_logged(&mut binding_accepted_logged, authenticated_source);
                                                 emit!("key_binding_accepted peer={authenticated_source} epoch={} durable=true", verified.key_epoch);
                                             }
                                             Err(error) => emit!("key_binding_rejected peer={authenticated_source} reason=durable_store_rejected error={error}"),
