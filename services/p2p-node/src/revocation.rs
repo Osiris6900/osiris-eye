@@ -327,6 +327,12 @@ impl RevocationRegistry {
         Ok(outcome)
     }
 
+    /// Configured authority public key (hex), for forwarding screens that
+    /// must verify records before amplifying them through the mesh.
+    pub fn authority_hex(&self) -> &str {
+        &self.authority_hex
+    }
+
     pub fn records(&self) -> Vec<SignedRevocationRecord> {
         self.records.values().cloned().collect()
     }

@@ -258,6 +258,7 @@ fn gossip_forwarding_disposition(
     e2ee_enabled: bool,
     max_observation_age: Option<u64>,
     now_secs: u64,
+    revocation_authority: Option<&str>,
 ) -> gossipsub::MessageAcceptance {
     use gossipsub::MessageAcceptance::{Accept, Reject};
     if !source_admitted {
@@ -285,7 +286,43 @@ fn gossip_forwarding_disposition(
             _ => Reject,
         },
         REVOCATION_TOPIC_NAME => {
-            if decode_sync_message_bytes(data).is_ok() { Accept } else { Reject }
+            // Decodability is not enough to amplify: a 2 MiB snapshot of
+            // forged records would be forwarded by every honest node and
+            // signature-checked by each, with no peer-score penalty
+            // because the disposition was Accept. Forward only V2-bound
+            // requests/responses and records that verify against the
+            // configured authority. Legacy unbound sync frames and
+            // frames on a node with no authority configured are still
+            // handled locally, never amplified.
+            let valid_request_id = |id: &str| {
+                id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            };
+            let valid_cursor = |cursor: &Option<String>| {
+                cursor.as_ref().is_none_or(|peer| peer.parse::<PeerId>().is_ok())
+            };
+            let records_verify = |records: &[SignedRevocationRecord]| {
+                revocation_authority.is_some_and(|authority| {
+                    records.iter().all(|record| record.verify(authority).is_ok())
+                })
+            };
+            match decode_sync_message_bytes(data) {
+                Ok(RevocationSyncMessage::SyncRequestPageV2 {
+                    request_id, requester_peer_id, after_peer_id,
+                }) if requester_peer_id == source
+                    && valid_request_id(&request_id)
+                    && valid_cursor(&after_peer_id) => Accept,
+                Ok(RevocationSyncMessage::Record(record))
+                    if records_verify(std::slice::from_ref(&record)) => Accept,
+                Ok(RevocationSyncMessage::SnapshotPageV2 {
+                    request_id, requester_peer_id, responder_peer_id, records, next_cursor,
+                }) if responder_peer_id == source
+                    && requester_peer_id.parse::<PeerId>().is_ok()
+                    && valid_request_id(&request_id)
+                    && valid_cursor(&next_cursor)
+                    && records.len() <= REVOCATION_SYNC_PAGE_SIZE
+                    && records_verify(&records) => Accept,
+                _ => Reject,
+            }
         }
         TOPIC_NAME => {
             if e2ee_enabled {
@@ -1151,14 +1188,16 @@ mod tests {
         let now = 1_800_000_000u64;
         let observation = serde_json::to_vec(&valid()).unwrap();
         let disposition = |topic: &str, data: &[u8], admitted: bool, e2ee: bool| {
-            super::gossip_forwarding_disposition(topic, data, &source, admitted, e2ee, None, now)
+            super::gossip_forwarding_disposition(topic, data, &source, admitted, e2ee, None, now, None)
         };
         assert_eq!(disposition(super::TOPIC_NAME, &observation, true, false), Accept);
         assert_eq!(disposition(super::TOPIC_NAME, &observation, false, false), Reject);
         assert_eq!(disposition(super::TOPIC_NAME, &observation, true, true), Reject);
         assert_eq!(disposition(super::TOPIC_NAME, b"garbage", true, false), Reject);
         assert_eq!(disposition("osiris/unknown/1", &observation, true, false), Reject);
-        assert_eq!(disposition(super::REVOCATION_TOPIC_NAME, br#"{"kind":"sync_request"}"#, true, false), Accept);
+        // Legacy unbound revocation frames are handled locally but
+        // never amplified through the mesh.
+        assert_eq!(disposition(super::REVOCATION_TOPIC_NAME, br#"{"kind":"sync_request"}"#, true, false), Reject);
         assert_eq!(disposition(super::REVOCATION_TOPIC_NAME, b"{}", true, false), Reject);
         assert_eq!(disposition(super::KEY_BINDING_TOPIC_NAME, b"{}", true, false), Reject);
         assert_eq!(disposition(super::ENCRYPTED_TOPIC_NAME, b"{}", true, false), Reject);
@@ -1177,12 +1216,12 @@ mod tests {
         let binding = create_key_binding(&sender, &transport.public_key, 1, now - 10, now + 3600).unwrap();
         let binding_bytes = serde_json::to_vec(&binding).unwrap();
         assert_eq!(
-            super::gossip_forwarding_disposition(super::KEY_BINDING_TOPIC_NAME, &binding_bytes, &sender_peer, true, true, None, now),
+            super::gossip_forwarding_disposition(super::KEY_BINDING_TOPIC_NAME, &binding_bytes, &sender_peer, true, true, None, now, None),
             Accept
         );
         // A binding published by someone else is not forwarded.
         assert_eq!(
-            super::gossip_forwarding_disposition(super::KEY_BINDING_TOPIC_NAME, &binding_bytes, &PeerId::random(), true, true, None, now),
+            super::gossip_forwarding_disposition(super::KEY_BINDING_TOPIC_NAME, &binding_bytes, &PeerId::random(), true, true, None, now, None),
             Reject
         );
         let recipient = identity::Keypair::generate_ed25519();
@@ -1195,7 +1234,7 @@ mod tests {
         let envelope_bytes = serde_json::to_vec(&envelope).unwrap();
         // Addressed to a third party: still forwarded through this node.
         assert_eq!(
-            super::gossip_forwarding_disposition(super::ENCRYPTED_TOPIC_NAME, &envelope_bytes, &sender_peer, true, true, None, now),
+            super::gossip_forwarding_disposition(super::ENCRYPTED_TOPIC_NAME, &envelope_bytes, &sender_peer, true, true, None, now, None),
             Accept
         );
         let receipt = create_receipt(
@@ -1206,13 +1245,78 @@ mod tests {
         ).unwrap();
         let receipt_bytes = serde_json::to_vec(&receipt).unwrap();
         assert_eq!(
-            super::gossip_forwarding_disposition(super::RECEIPT_TOPIC, &receipt_bytes, &recipient_peer, true, true, None, now),
+            super::gossip_forwarding_disposition(super::RECEIPT_TOPIC, &receipt_bytes, &recipient_peer, true, true, None, now, None),
             Accept
         );
         assert_eq!(
-            super::gossip_forwarding_disposition(super::RECEIPT_TOPIC, &receipt_bytes, &sender_peer, true, true, None, now),
+            super::gossip_forwarding_disposition(super::RECEIPT_TOPIC, &receipt_bytes, &sender_peer, true, true, None, now, None),
             Reject
         );
+    }
+
+
+    #[test]
+    fn forwarding_disposition_verifies_revocation_records_and_v2_binding() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use libp2p::gossipsub::MessageAcceptance::{Accept, Reject};
+        use osiris_p2p_node::revocation::{RevocationSyncMessage, SignedRevocationRecord};
+        let now = 1_800_000_000u64;
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let authority = SigningKey::from_bytes(&[7u8; 32]);
+        let authority_hex = hex(authority.verifying_key().as_bytes());
+        let revoked = PeerId::random();
+        let mut record = SignedRevocationRecord {
+            schema: "osiris.revocation.v1".into(),
+            authority_key: authority_hex.clone(),
+            peer_id: revoked.to_string(),
+            sequence: 1,
+            issued_at: now,
+            reason_code: "operator_compromise".into(),
+            signature: String::new(),
+        };
+        // Signing payload field order must match revocation::SigningPayload.
+        let payload = format!(
+            "{{\"schema\":\"{}\",\"authority_key\":\"{}\",\"peer_id\":\"{}\",\"sequence\":1,\"issued_at\":{now},\"reason_code\":\"operator_compromise\"}}",
+            record.schema, record.authority_key, record.peer_id
+        );
+        record.signature = hex(&authority.sign(payload.as_bytes()).to_bytes());
+        let source = PeerId::random();
+        let disposition = |data: &[u8], from: &PeerId, auth: Option<&str>| {
+            super::gossip_forwarding_disposition(
+                super::REVOCATION_TOPIC_NAME, data, from, true, false, None, now, auth,
+            )
+        };
+        let record_bytes = serde_json::to_vec(&RevocationSyncMessage::Record(record.clone())).unwrap();
+        assert_eq!(disposition(&record_bytes, &source, Some(&authority_hex)), Accept);
+        // No configured authority: cannot verify, do not amplify.
+        assert_eq!(disposition(&record_bytes, &source, None), Reject);
+        // Forged record (tampered after signing) is not amplified.
+        let mut forged = record.clone();
+        forged.sequence = 2;
+        let forged_bytes = serde_json::to_vec(&RevocationSyncMessage::Record(forged)).unwrap();
+        assert_eq!(disposition(&forged_bytes, &source, Some(&authority_hex)), Reject);
+        // Legacy snapshot of even valid records is unbound: no forwarding.
+        let snapshot = serde_json::to_vec(&RevocationSyncMessage::Snapshot(vec![record.clone()])).unwrap();
+        assert_eq!(disposition(&snapshot, &source, Some(&authority_hex)), Reject);
+        // V2 page bound to the authenticated responder forwards; the same
+        // page republished by a third party does not.
+        let page = serde_json::to_vec(&RevocationSyncMessage::SnapshotPageV2 {
+            request_id: "a".repeat(64),
+            requester_peer_id: PeerId::random().to_string(),
+            responder_peer_id: source.to_string(),
+            records: vec![record],
+            next_cursor: None,
+        }).unwrap();
+        assert_eq!(disposition(&page, &source, Some(&authority_hex)), Accept);
+        assert_eq!(disposition(&page, &PeerId::random(), Some(&authority_hex)), Reject);
+        // V2 request must be bound to its authenticated requester.
+        let request = serde_json::to_vec(&RevocationSyncMessage::SyncRequestPageV2 {
+            request_id: "b".repeat(64),
+            requester_peer_id: source.to_string(),
+            after_peer_id: None,
+        }).unwrap();
+        assert_eq!(disposition(&request, &source, None), Accept);
+        assert_eq!(disposition(&request, &PeerId::random(), None), Reject);
     }
 
     #[test]
@@ -3069,6 +3173,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         e2ee_enabled,
                         max_observation_age,
                         disposition_now,
+                        revocation_registry.as_ref().map(|registry| registry.authority_hex()),
                     );
                     swarm.behaviour_mut().gossipsub.report_message_validation_result(
                         &message_id, &propagation_source, disposition,
