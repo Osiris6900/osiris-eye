@@ -40,6 +40,7 @@ from python_lock import parse_hashed_lock  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_LOCKS = (
+    "apps/angel-desktop/Cargo.lock",
     "apps/web/package-lock.json",
     "crates/native-feed/Cargo.lock",
     "crates/risk-kernel/Cargo.lock",

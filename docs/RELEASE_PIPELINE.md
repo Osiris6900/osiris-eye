@@ -27,8 +27,8 @@ the release SBOM deliberately carries **no licenses** and says so in its
   after a human dispatches the workflow.
 - **SBOM completeness = lockfile-resolved only.** Artifact bytes are not
   re-fetched or re-verified; hashes are copied from the lockfiles.
-  Manifests without a lockfile (e.g. `apps/angel-desktop/Cargo.toml`,
-  vendored crates) are listed under `osiris:unresolved-manifests`, not
+  Manifests without a lockfile (e.g. vendored crates) are listed
+  under `osiris:unresolved-manifests`, not
   silently dropped. It is not a vulnerability scan.
 - **Reproducibility scope.** Source tarball, SBOM and manifest are
   byte-deterministic for a given commit. Compiled binaries are best-effort

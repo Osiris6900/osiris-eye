@@ -33,12 +33,10 @@ USER_AGENT = "osiris-eye-dependency-sbom (https://github.com/Osiris6900/osiris-e
 # Locked/manifest roots this SBOM does NOT cover. Declared in the SBOM
 # itself so a consumer never mistakes it for a complete inventory:
 # the fuzz graph is advisory-scanned but its 52 fuzz-only crates have
-# no license-cache entries yet, and angel-desktop has no Cargo.lock
-# at all (held eframe slice). Remove an entry only by actually
+# no license-cache entries yet. Remove an entry only by actually
 # including that root's locked graph.
 KNOWN_EXCLUDED_ROOTS = (
     "services/p2p-node/fuzz/Cargo.lock",
-    "apps/angel-desktop/Cargo.toml (no Cargo.lock)",
 )
 
 
@@ -497,6 +495,7 @@ def main() -> None:
             args.python_lock,
             pypi_license_map(args.license_evidence, args.python_lock),
             additional_cargo_locks={
+                "apps/angel-desktop/Cargo.lock": root / "apps/angel-desktop/Cargo.lock",
                 "crates/native-feed/Cargo.lock": root / "crates/native-feed/Cargo.lock",
                 "crates/risk-kernel/Cargo.lock": root / "crates/risk-kernel/Cargo.lock",
             },

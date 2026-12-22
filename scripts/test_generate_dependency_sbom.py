@@ -313,7 +313,7 @@ checksum = "{'cd' * 32}"
         root = Path(__file__).resolve().parents[1]
         cache = empty_cache()
         for relative in ("services/p2p-node/Cargo.lock", "crates/native-feed/Cargo.lock",
-                         "crates/risk-kernel/Cargo.lock"):
+                         "crates/risk-kernel/Cargo.lock", "apps/angel-desktop/Cargo.lock"):
             for package in tomllib.loads((root / relative).read_text())["package"]:
                 if package.get("source") == CARGO_REGISTRY:
                     cache["crates"][package["name"] + "@" + package["version"]] = {
@@ -329,14 +329,14 @@ checksum = "{'cd' * 32}"
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         sbom = json.loads(output.read_text())
-        for name in ("osiris-native-feed", "osiris-risk-kernel", "memmap2"):
+        for name in ("osiris-native-feed", "osiris-risk-kernel", "osiris-angel-desktop", "memmap2"):
             self.assertIn(name, [item["name"] for item in sbom["components"]])
         metadata = {p["name"]: p["value"] for p in sbom["metadata"]["component"]["properties"]}
         self.assertEqual(metadata["osiris:input-sha256:crates/native-feed/Cargo.lock"],
                          hashlib.sha256((root / "crates/native-feed/Cargo.lock").read_bytes()).hexdigest())
         record = json.loads(provenance.read_text())
         self.assertEqual(record["sbom_sha256"], hashlib.sha256(output.read_bytes()).hexdigest())
-        self.assertEqual(len(record["input_sha256"]), 6)
+        self.assertEqual(len(record["input_sha256"]), 7)
         self.assertEqual(record["component_count"], len(sbom["components"]))
         self.assertIs(record["signature_verified"], False)
         self.assertIs(record["release_gate_accepted"], False)

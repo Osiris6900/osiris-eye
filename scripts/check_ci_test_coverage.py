@@ -91,9 +91,11 @@ PENDING_WORKFLOW_WIRING = {
 # Cargo manifests not built/tested by any workflow.
 MANIFEST_ALLOWLIST = {
     "apps/angel-desktop/Cargo.toml": (
-        "GUI desktop wrapper (eframe/x11/wayland) with no committed "
-        "Cargo.lock; needs system GUI libraries absent from CI runners. "
-        "Its bin source lives in services/p2p-node/src/angel_desktop.rs."
+        "GUI desktop wrapper (eframe/x11/wayland); its committed "
+        "Cargo.lock is inventoried, advisory-scanned and in the SBOM, "
+        "but building it needs system GUI libraries absent from CI "
+        "runners. Its bin source lives in "
+        "services/p2p-node/src/angel_desktop.rs."
     ),
     "services/p2p-node/fuzz/Cargo.toml": (
         "libFuzzer harnesses (cargo-fuzz/nightly, not a completed fuzz "

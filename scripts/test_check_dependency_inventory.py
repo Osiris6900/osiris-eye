@@ -77,14 +77,14 @@ class DependencyInventoryTests(unittest.TestCase):
             self.assertTrue(any("integrity" in e for e in validate(root)))
 
     def test_uninventoried_lockfile_fails(self):
-        # A new lock (e.g. apps/angel-desktop) must not land silently.
+        # A new lock must not land silently.
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             write_inventory(root)
-            extra = root / "apps/angel-desktop/Cargo.lock"
+            extra = root / "apps/uninventoried-desktop/Cargo.lock"
             extra.parent.mkdir(parents=True)
             extra.write_text('version = 4\n\n[[package]]\nname = "x"\nversion = "1.0.0"\n')
-            self.assertTrue(any("angel-desktop" in e for e in validate(root)))
+            self.assertTrue(any("uninventoried-desktop" in e for e in validate(root)))
 
     def test_registry_cargo_package_without_checksum_fails(self):
         with tempfile.TemporaryDirectory() as root:
