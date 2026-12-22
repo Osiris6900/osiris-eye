@@ -6,6 +6,7 @@ from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from .env_policy import is_development_env, is_weak_token
 from .integration_gate import router as verified_paper_gate_router
 from .data_store import ResearchStore
 from .data_intelligence import audit_observations
@@ -116,7 +117,7 @@ async def require_api_token(request: Request, call_next):
         return await call_next(request)
 
     configured_token = os.getenv("OSIRIS_API_TOKEN", "")
-    production = os.getenv("OSIRIS_ENV", "development").lower() in {"production", "prod"}
+    production = not is_development_env()
     if not configured_token:
         if production:
             return JSONResponse(
@@ -125,6 +126,8 @@ async def require_api_token(request: Request, call_next):
             )
         return await call_next(request)
 
+    if is_weak_token(configured_token):
+        return JSONResponse(status_code=503, content={"detail": "API unavailable: OSIRIS_API_TOKEN is weak or a placeholder"})
     supplied = request.headers.get("authorization", "")
     expected = f"Bearer {configured_token}"
     # compare_digest rejects non-ASCII strings. Compare bytes so malformed
