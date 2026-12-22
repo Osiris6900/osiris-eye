@@ -6,3 +6,8 @@ license="UNLICENSED"
 [lib]
 name="osiris_risk_kernel"
 path="src/lib.rs"
+
+[dependencies]
+# Per-actor Ed25519 attestation (key_custody). Already used by
+# services/p2p-node; never hand-roll Ed25519.
+ed25519-dalek = "3"
