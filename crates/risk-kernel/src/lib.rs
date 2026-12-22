@@ -8,6 +8,10 @@
 //! conformance vectors in `tests/risk_conformance.csv` and
 //! `tests/risk_execution_conformance.csv`; a semantic change must update
 //! both implementations and the vectors together.
+//!
+//! Production code in this crate must fail closed with errors/sentinels,
+//! never panic on untrusted input: unwrap/expect are denied outside tests.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 pub mod attestation;
 pub mod identity_session;
 pub mod network_recovery;
