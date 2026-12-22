@@ -13,8 +13,11 @@ from .provider_bootstrap import provider_readiness
 from .provider_router import MultiProviderMarketDataRouter
 from .universal_aggregator import UniversalMarketDataAggregator
 from .public_market_data import (
-    BinancePublicMarketDataAdapter, CoinbasePublicMarketDataAdapter,
-    KrakenPublicMarketDataAdapter, StooqDailyMarketDataAdapter,
+    BinancePublicMarketDataAdapter, BitstampPublicMarketDataAdapter,
+    BybitPublicMarketDataAdapter, CoinbasePublicMarketDataAdapter,
+    FrankfurterEcbDailyMarketDataAdapter, GeminiPublicMarketDataAdapter,
+    KrakenPublicMarketDataAdapter, OkxPublicMarketDataAdapter,
+    StooqDailyMarketDataAdapter,
 )
 
 router = APIRouter(tags=["market-data"])
@@ -52,6 +55,29 @@ if os.getenv("OSIRIS_PUBLIC_KRAKEN_ENABLED", "true").strip().lower() in {"1", "t
         supported_asset_classes=["crypto"],
         entitlement_reference="public-data:kraken-usd-spot",
     )
+
+
+# Additional keyless ghost sources: explicit provider selection only.
+# Default symbol routing below is unchanged; USDT pairs are never
+# substituted for USD pairs, and ECB reference rates are not tradable.
+for _provider, _adapter, _assets, _reference, _env in (
+    ("bitstamp-public", BitstampPublicMarketDataAdapter, ["crypto"],
+     "public-data:bitstamp-spot", "OSIRIS_PUBLIC_BITSTAMP_ENABLED"),
+    ("gemini-public", GeminiPublicMarketDataAdapter, ["crypto"],
+     "public-data:gemini-spot", "OSIRIS_PUBLIC_GEMINI_ENABLED"),
+    ("bybit-public", BybitPublicMarketDataAdapter, ["crypto"],
+     "public-data:bybit-spot", "OSIRIS_PUBLIC_BYBIT_ENABLED"),
+    ("okx-public", OkxPublicMarketDataAdapter, ["crypto"],
+     "public-data:okx-spot", "OSIRIS_PUBLIC_OKX_ENABLED"),
+    ("frankfurter-ecb", FrankfurterEcbDailyMarketDataAdapter, ["fx"],
+     "public-data:frankfurter-ecb-daily", "OSIRIS_PUBLIC_FRANKFURTER_ENABLED"),
+):
+    if os.getenv(_env, "true").strip().lower() in {"1", "true", "yes"}:
+        market_data_gateway.register_adapter(
+            _provider, _adapter(), supported_asset_classes=_assets,
+            entitlement_reference=_reference,
+        )
+del _provider, _adapter, _assets, _reference, _env
 
 
 def _register_ibkr_paper_adapter() -> None:
@@ -149,6 +175,11 @@ def market_data_global_coverage():
             {"provider": "binance-public", "asset_classes": ["crypto"], "granularity": os.getenv("OSIRIS_PUBLIC_BINANCE_INTERVAL", "1m"), "coverage": "Binance Spot listed pairs"},
             {"provider": "kraken-public", "asset_classes": ["crypto"], "granularity": "1m closed candles", "coverage": "BTC-USD and ETH-USD only; explicit provider selection"},
             {"provider": "stooq-daily", "asset_classes": ["equity"], "granularity": "daily", "coverage": "Stooq-supported symbols with market suffix; verify symbol coverage per listing"},
+            {"provider": "bitstamp-public", "asset_classes": ["crypto"], "granularity": "1m candles", "coverage": "Bitstamp spot pairs as BASE-QUOTE; explicit provider selection"},
+            {"provider": "gemini-public", "asset_classes": ["crypto"], "granularity": "1m candles, recent window only", "coverage": "Gemini spot pairs as BASE-QUOTE; explicit provider selection"},
+            {"provider": "bybit-public", "asset_classes": ["crypto"], "granularity": "1m klines", "coverage": "Bybit spot pairs as BASEQUOTE (USDT stays USDT); geo-blocked regions fail closed; explicit provider selection"},
+            {"provider": "okx-public", "asset_classes": ["crypto"], "granularity": "1m confirmed candles", "coverage": "OKX spot pairs as BASE-QUOTE (USDT stays USDT); explicit provider selection"},
+            {"provider": "frankfurter-ecb", "asset_classes": ["fx"], "granularity": "daily reference rate", "coverage": "ECB daily reference rates via Frankfurter as BASE-QUOTE; not tradable quotes; explicit provider selection"},
             {"provider": "interactive_brokers", "asset_classes": ["equity", "fx", "future", "option", "index"], "granularity": "broker entitlement dependent", "coverage": "only when paper adapter is explicitly configured"},
         ],
         "registered_provider_status": providers,

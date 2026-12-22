@@ -47,9 +47,21 @@ _AUDIT_SYMBOLS = (
     ("kraken-public", "ETH-USD"),
     ("binance-public", "BTCUSDT"),
     ("stooq-daily", "SPY.US"),
+    ("bitstamp-public", "BTC-USD"),
+    ("gemini-public", "BTC-USD"),
+    ("bybit-public", "BTCUSDT"),
+    ("okx-public", "BTC-USDT"),
+    ("frankfurter-ecb", "EUR-USD"),
 )
-# Binance concatenates base+quote; longest quote first so USDT wins over USD.
+# Binance/Bybit concatenate base+quote; longest quote first so USDT wins
+# over USD and a USDT pair is never read as a USD pair.
 _BINANCE_QUOTES = ("USDT", "USDC", "FDUSD", "BUSD", "USD", "BTC", "ETH", "BNB")
+_PAIR_PROVIDERS = frozenset({
+    "coinbase-public", "bitstamp-public", "gemini-public", "okx-public",
+    "frankfurter-ecb",
+})
+# Daily reference/daily-bar providers are not streams.
+_DAILY_PROVIDERS = frozenset({"stooq-daily", "frankfurter-ecb"})
 _PAIR = re.compile(r"([A-Z0-9]{2,15})-([A-Z0-9]{2,15})")
 _STOOQ = re.compile(r"([A-Z0-9.^_-]{1,20})\.([A-Z]{2})")
 
@@ -74,7 +86,7 @@ def parse_keyless_symbol(provider: str, provider_symbol: str) -> ParsedKeylessSy
     if not isinstance(provider_symbol, str) or provider_symbol != provider_symbol.strip():
         raise ValueError("invalid_provider_symbol")
     asset_class = KEYLESS_PROVIDERS[provider][2]
-    if provider == "coinbase-public":
+    if provider in _PAIR_PROVIDERS:
         match = _PAIR.fullmatch(provider_symbol)
         if match is None:
             raise ValueError("invalid_provider_symbol")
@@ -83,7 +95,7 @@ def parse_keyless_symbol(provider: str, provider_symbol: str) -> ParsedKeylessSy
         if provider_symbol not in KrakenPublicMarketDataAdapter.PRODUCTS:
             raise ValueError("unsupported_kraken_usd_product")
         base, quote = provider_symbol.split("-", 1)
-    elif provider == "binance-public":
+    elif provider in ("binance-public", "bybit-public"):
         base = quote = None
         for candidate in _BINANCE_QUOTES:
             if provider_symbol.endswith(candidate) and len(provider_symbol) > len(candidate):
@@ -213,6 +225,16 @@ def seed_keyless_mappings(store: InstrumentMasterStore, *, effective_at: str) ->
              "reason": "usdt_quote_is_not_usd_no_canonical_instrument"},
             {"provider": "stooq-daily", "provider_symbol": "SPY.US",
              "reason": "daily_symbol_proves_neither_venue_nor_currency"},
+            {"provider": "bitstamp-public", "provider_symbol": "BTC-USD",
+             "reason": "no_seeded_canonical_mapping_for_provider"},
+            {"provider": "gemini-public", "provider_symbol": "BTC-USD",
+             "reason": "no_seeded_canonical_mapping_for_provider"},
+            {"provider": "bybit-public", "provider_symbol": "BTCUSDT",
+             "reason": "usdt_quote_is_not_usd_no_canonical_instrument"},
+            {"provider": "okx-public", "provider_symbol": "BTC-USDT",
+             "reason": "usdt_quote_is_not_usd_no_canonical_instrument"},
+            {"provider": "frankfurter-ecb", "provider_symbol": "EUR-USD",
+             "reason": "daily_reference_rate_not_streaming"},
         ],
         "licensed": False,
         "redistribution_authorized": False,
@@ -318,7 +340,7 @@ class KeylessStreamValidator:
                                     dict[str, Any], dict[str, Any]]:
         if provider not in KEYLESS_PROVIDERS:
             raise FeedRejected("unsupported_keyless_provider")
-        if provider == "stooq-daily":
+        if provider in _DAILY_PROVIDERS:
             raise FeedRejected("daily_provider_not_streaming")
         try:
             parsed = parse_keyless_symbol(provider, provider_symbol)

@@ -172,9 +172,9 @@ function Signals({ data }: { data: Dashboard }) {
 
 function MarketBars({ authorization, providers, diagnostic = false, defaultProvider = 'coinbase-public' }: { authorization: string; providers: Provider[]; diagnostic?: boolean; defaultProvider?: string }) {
   const [provider, setProvider] = useState(defaultProvider);
-  const [symbol, setSymbol] = useState(defaultProvider === 'stooq-daily' ? 'AAPL.US' : defaultProvider === 'binance-public' ? 'BTCUSDT' : 'BTC-USD');
-  const [assetClass, setAssetClass] = useState(defaultProvider === 'stooq-daily' ? 'equity' : 'crypto');
-  const [windowHours, setWindowHours] = useState(defaultProvider === 'stooq-daily' ? '720' : '1');
+  const [symbol, setSymbol] = useState(defaultProvider === 'stooq-daily' ? 'AAPL.US' : defaultProvider === 'frankfurter-ecb' ? 'EUR-USD' : defaultProvider === 'okx-public' ? 'BTC-USDT' : ['binance-public', 'bybit-public'].includes(defaultProvider) ? 'BTCUSDT' : 'BTC-USD');
+  const [assetClass, setAssetClass] = useState(defaultProvider === 'stooq-daily' ? 'equity' : defaultProvider === 'frankfurter-ecb' ? 'fx' : 'crypto');
+  const [windowHours, setWindowHours] = useState(['stooq-daily', 'frankfurter-ecb'].includes(defaultProvider) ? '720' : '1');
   const [data, setData] = useState<Bars | null>(null);
   const [regime, setRegime] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState('');
