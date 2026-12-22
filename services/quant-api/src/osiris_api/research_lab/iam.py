@@ -69,7 +69,7 @@ def session_valid(role: str, *, issued_at: float, now: float,
         if isinstance(value, bool) or not isinstance(value, (int, float)) \
                 or not math.isfinite(value):
             return deny("invalid_timestamp")
-    if max_age_seconds <= 0:
+    if max_age_seconds <= 0 or max_age_seconds > 3600:
         return deny("invalid_max_age")
     if now < issued_at:
         return deny("session_from_future")

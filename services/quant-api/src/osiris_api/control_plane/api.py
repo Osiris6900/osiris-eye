@@ -8,10 +8,11 @@ import json
 import os
 import sqlite3
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 
 from ..admin_centre import AdminAuth
+from ..env_policy import is_development_env
 from .agents import ResearchAgents
 from .coordination import Coordinator
 from .connections import Connections
@@ -80,6 +81,30 @@ def principal(
     if scope not in SCOPES.get(actor["role"], set()):
         raise HTTPException(403, "permission_denied")
     return actor
+
+
+def _require_authenticated(request: Request) -> None:
+    """Reject unauthenticated calls before query/body validation (#373).
+
+    Every control-plane route already calls ``principal`` for its scope;
+    without this dependency FastAPI answered 422 (validation) to
+    unauthenticated callers on routes with required query parameters,
+    leaking the parameter contract and breaking deny-by-default status
+    semantics.  Scope/MFA checks remain in ``principal``.
+
+    Errors raised here bypass handlers that set ``Cache-Control: no-store``
+    themselves (e.g. the incident-record routes), so the dependency carries
+    that header on its own rejections instead of dropping it.
+    """
+    try:
+        principal(request, database())
+    except HTTPException as exc:
+        headers = dict(exc.headers or {})
+        headers.setdefault("Cache-Control", "no-store")
+        raise HTTPException(exc.status_code, exc.detail, headers=headers) from None
+
+
+router.dependencies.append(Depends(_require_authenticated))
 
 
 def run(function, *args, **kwargs):
@@ -356,8 +381,8 @@ def enroll(request: Request, response: Response):
     actor = principal(request, db, bootstrap=True)
     response.headers["Cache-Control"] = "no-store"
     if request.url.scheme != "https" and (
-        os.getenv("OSIRIS_ENV", "").lower() in {"production", "prod"}
-        or request.client.host not in {"127.0.0.1", "::1", "testclient"}
+        not is_development_env()
+        or request.client is None or request.client.host not in {"127.0.0.1", "::1", "testclient"}
     ):
         raise HTTPException(400, "tls_required_for_mfa")
     seed = run(identities(db).enroll, actor["actor"], roles=[actor["role"]])
@@ -403,8 +428,8 @@ def login(request: Request, response: Response, payload: dict = Body(...)):
     actor = principal(request, db, bootstrap=True)
     response.headers["Cache-Control"] = "no-store"
     if request.url.scheme != "https" and (
-        os.getenv("OSIRIS_ENV", "").lower() in {"production", "prod"}
-        or request.client.host not in {"127.0.0.1", "::1", "testclient"}
+        not is_development_env()
+        or request.client is None or request.client.host not in {"127.0.0.1", "::1", "testclient"}
     ):
         raise HTTPException(400, "tls_required_for_sessions")
     # A body role is a request. The stored enrollment grant is the authority.
@@ -427,6 +452,17 @@ def logout(request: Request):
         raise HTTPException(401, "session_required")
     run(identities(db).logout, header[8:], actor["config_digest"])
     return {"revoked": True}
+
+
+@router.post("/auth/logout-all")
+def logout_all(request: Request):
+    db = database()
+    actor = principal(request, db)
+    header = request.headers.get("authorization", "")
+    if not header.startswith("Session "):
+        raise HTTPException(401, "session_required")
+    revoked = run(identities(db).revoke_all, header[8:], actor["config_digest"])
+    return {"revoked": True, "sessions_revoked": revoked}
 
 
 @router.post("/agents/requests")
@@ -963,8 +999,8 @@ def set_secret(name: str, request: Request, payload: dict = Body(...)):
     if name.startswith("totp:"):
         raise HTTPException(403, "protected_identity_secret")
     if request.url.scheme != "https" and (
-        os.getenv("OSIRIS_ENV", "").lower() in {"production", "prod"}
-        or request.client.host not in {"127.0.0.1", "::1", "testclient"}
+        not is_development_env()
+        or request.client is None or request.client.host not in {"127.0.0.1", "::1", "testclient"}
     ):
         raise HTTPException(400, "tls_required_for_credentials")
     service = identities(db).secrets

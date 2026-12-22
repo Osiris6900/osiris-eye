@@ -313,6 +313,30 @@ class IdentityService:
             raise ValueError("invalid_session")
         return item
 
+    def revoke_all(self, token: str, config_digest: str) -> int:
+        """Revoke every session for the caller's actor (compromise response)."""
+        actor = self.session(token, config_digest)["actor"]
+        revoked = 0
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                "SELECT id,version,body FROM cp_documents WHERE collection='sessions'"
+            ).fetchall()
+            for row in rows:
+                try:
+                    value = json.loads(row["body"])
+                except (TypeError, ValueError):
+                    continue
+                if (isinstance(value, dict) and value.get("actor") == actor
+                        and value.get("revoked") is False):
+                    conn.execute(
+                        "UPDATE cp_documents SET version=version+1,body=? "
+                        "WHERE collection='sessions' AND id=? AND version=?",
+                        (canonical({**value, "revoked": True}).decode(),
+                         row["id"], row["version"]),
+                    )
+                    revoked += 1
+        return revoked
+
     def logout(self, token: str, config_digest: str) -> None:
         self.session(token, config_digest)
         key = hashlib.sha256(token.encode()).hexdigest()
