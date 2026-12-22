@@ -22,6 +22,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import paper_execution as execution
+from .keyless_connection import provenance as keyless_provenance
 from .market_gateway import MarketDataGateway, MarketDataUnavailable, parse_market_time
 from .paper_pipeline_status import record_pipeline_run
 from .paper_execution_realism import assumption_floor_check
@@ -264,6 +265,11 @@ def run_paper_pipeline(
             "price": price, "bars_sha256": bars_hash, "bars": candles,
             "max_age_seconds": context["max_market_age_seconds"],
             "source_mode": "public",
+            # #412: keyless public candles are NOT licensed data. Carry
+            # the honest provenance (licensed=False, peer relay not
+            # authorized) on the result itself so the dashboard data
+            # path can never present this feed as entitled/licensed.
+            "feed_provenance": keyless_provenance(f"{provider}-public"),
             "execution_price": execution_price,
             "slippage_bps": str(slippage.normalize()),
             "fill_assumption": (
