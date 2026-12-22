@@ -257,6 +257,9 @@ checksum = "{'cd' * 32}"
             self.assertEqual(properties["osiris:input-sha256:" + relative],
                              hashlib.sha256(path.read_bytes()).hexdigest())
         self.assertEqual(sbom, self.build_multiple(dict(reversed(list(locks.items())))))
+        excluded = [p["value"] for p in sbom["metadata"]["component"]["properties"]
+                    if p["name"] == "osiris:excluded-dependency-root"]
+        self.assertIn("services/p2p-node/fuzz/Cargo.lock", excluded)
 
     def test_shared_crate_with_conflicting_checksums_fails_closed(self):
         locks = self.additional_locks()

@@ -30,6 +30,16 @@ CARGO_REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 CACHE_SCHEMA = "osiris.crate-license-cache.v1"
 PYPI_LICENSE_SCHEMA = "osiris.python-license-provenance.v1"
 USER_AGENT = "osiris-eye-dependency-sbom (https://github.com/Osiris6900/osiris-eye)"
+# Locked/manifest roots this SBOM does NOT cover. Declared in the SBOM
+# itself so a consumer never mistakes it for a complete inventory:
+# the fuzz graph is advisory-scanned but its 52 fuzz-only crates have
+# no license-cache entries yet, and angel-desktop has no Cargo.lock
+# at all (held eframe slice). Remove an entry only by actually
+# including that root's locked graph.
+KNOWN_EXCLUDED_ROOTS = (
+    "services/p2p-node/fuzz/Cargo.lock",
+    "apps/angel-desktop/Cargo.toml (no Cargo.lock)",
+)
 
 
 def sha256_file(path: Path) -> str:
@@ -447,7 +457,10 @@ def build_sbom(
             "component": application("generic", "osiris-eye", None, [
                 {"name": f"osiris:input-sha256:{key}", "value": value}
                 for key, value in sorted(lock_hashes.items())
-            ] + [{"name": "osiris:python-deployment-resolution", "value": python_resolution}]),
+            ] + [{"name": "osiris:python-deployment-resolution", "value": python_resolution}]
+            + [{"name": "osiris:excluded-dependency-root", "value": excluded}
+               for excluded in KNOWN_EXCLUDED_ROOTS
+               if excluded.split(" ")[0] not in lock_hashes]),
         },
         "components": components,
     }
