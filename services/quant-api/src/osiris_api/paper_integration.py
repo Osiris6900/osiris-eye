@@ -39,6 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .integration_gate import paper_kill_switch_engaged
 from .risk import check_order
+from .rust_trust_boundary import rust_verify_paper_signal, rust_verifier_status
 
 router = APIRouter(prefix="/integration", tags=["paper-integration"])
 
@@ -250,6 +251,14 @@ def evaluate_paper_signal(request: PaperSignalRequest):
     now = int(time.time())
     if not is_fresh(request.observed_at, now):
         return _response(False, "stale_or_future_observation")
+    # Rust trust boundary: when the digest-pinned Rust verifier is
+    # configured (or required), its verdict must agree before the
+    # single-use claim, so a disagreement never burns the signature.
+    rust_ok, rust_reason = rust_verify_paper_signal(
+        request.model_dump(by_alias=True), now=now)
+    if not rust_ok:
+        return _response(False, rust_reason,
+                         rust_verifier=rust_verifier_status())
     # Claimed before the risk checks on purpose: a risk-rejected signal
     # is still consumed, so it cannot be resubmitted until it expires.
     if not _claim_signature(
