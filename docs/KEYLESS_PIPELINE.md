@@ -19,6 +19,29 @@ Live public ingest → local archive → dashboard, paper-only.
   failed provider/symbols named; every provider down →
   `keyless_pipeline_unavailable` and nothing is written. A missing archive
   summarizes as `available: false`, never as invented data.
+- **Continuous/scheduled ingest**:
+  `python scripts/run_keyless_pipeline.py loop [--interval-seconds 60]
+  [--max-backoff-seconds 900] [--max-iterations 0] [--hours 1]` repeats the
+  bounded ingest. `--max-iterations 0` runs until interrupted (systemd/
+  service); a positive count suits cron. After a clean ingest the delay is
+  the interval; after a degraded/failed ingest it doubles per consecutive
+  failure (`interval × 2, ×4, …`), capped at `--max-backoff-seconds`, and
+  resets on the next clean ingest. Total outages are counted and backed
+  off, never written or faked. Example cron (bounded, every minute):
+  `* * * * * cd /path/to/osiris-eye && python3 scripts/run_keyless_pipeline.py loop --max-iterations 1`
+- **Freshness (fail-closed)**: `GET /connections/keyless-freshness`
+  (research-read), `python scripts/run_keyless_pipeline.py freshness`
+  (exit 0 fresh / 2 otherwise), and the `freshness_status` /
+  `signals_allowed` / `stale_series` fields of `GET /dashboard`'s
+  `keyless_archive` and `GET /connections/keyless-archive`. Bars are
+  1-minute; a series is fresh only if its latest bar is ≤300s old (and not
+  future-dated). If any expected Coinbase/Kraken BTC-USD/ETH-USD series is
+  missing, stale, future-dated or the chain is broken:
+  `signals_allowed=false`, stale series withhold `usable_close` (the
+  labelled-stale `latest_close` is diagnosis only), and signal code must
+  gate on `require_fresh_keyless()` which raises `keyless_data_stale` /
+  `keyless_data_unavailable`. No existing signal path consumes the archive
+  yet; this gate is the contract for any that does. Fresh ≠ licensed.
 
 Keyless is **not licensed**: every record and response carries
 `licensed=false`, `vendor_rights_verified=false`,

@@ -105,9 +105,16 @@ def test_tampered_archive_breaks_verification(tmp_path):
 
 
 def test_missing_archive_summary_is_honest_empty(tmp_path):
-    summary = archive_summary(path=tmp_path / "none.jsonl")
+    summary = archive_summary(path=tmp_path / "none.jsonl", clock=lambda: NOW)
     assert summary["available"] is False and summary["records"] == 0
-    assert summary["series"] == [] and summary["licensed"] is False
+    # Expected series are named as missing/stale, never invented as data.
+    assert len(summary["series"]) == 4
+    assert all(s["bars"] == 0 and s["latest_close"] is None
+               and s["usable_close"] is None and s["stale"]
+               for s in summary["series"])
+    assert summary["freshness_status"] == "unavailable"
+    assert summary["signals_allowed"] is False
+    assert summary["licensed"] is False
 
 
 def test_invalid_requests_refused(tmp_path):
