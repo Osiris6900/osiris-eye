@@ -1,0 +1,35 @@
+# Shared Python/Rust conformance vectors for the operator paper kill
+# switch (paper_kill_switch.py / crates/risk-kernel kill_switch.rs).
+# Pipe-delimited because values contain spaces. Escapes in the value
+# field: \t tab, \n newline, \r carriage return, \s space, \\ backslash.
+# present|value|approval_engaged|execution_engaged
+0||1|0
+1||1|0
+1|\s\s\s|1|0
+1|\t\n|1|0
+1|disengaged|0|0
+1|DISENGAGED|0|0
+1|\sDisengaged\s|0|0
+1|off|0|0
+1|OFF|0|0
+1|\tOff\r\n|0|0
+1|false|0|0
+1|False|0|0
+1|0|0|0
+1|\s0\s|0|0
+1|engaged|1|1
+1|ENGAGED|1|1
+1|on|1|1
+1|true|1|1
+1|1|1|1
+1|yes|1|1
+1|no|1|1
+1|garbage|1|1
+1|offf|1|1
+1|of|1|1
+1|00|1|1
+1|-0|1|1
+1|disengage|1|1
+1|off\snow|1|1
+1|\sengaged\s|1|1
+1|kill|1|1
