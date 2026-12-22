@@ -59,8 +59,10 @@ class SandboxSession:
                 "allowed": allowed, "fail_closed": not allowed, **LIVE}
 
     def connect(self, snapshot_seq) -> Dict:
-        _num("snapshot_seq", snapshot_seq, lo=0)
-        self.state, self._next_seq = "connected", int(snapshot_seq) + 1
+        if isinstance(snapshot_seq, bool) \
+                or not isinstance(snapshot_seq, int) or snapshot_seq < 0:
+            raise ValueError("snapshot_seq must be a non-negative integer")
+        self.state, self._next_seq = "connected", snapshot_seq + 1
         self._log("connect", True, "snapshot_applied")
         return {"pass": True, "state": self.state, **LIVE}
 
@@ -70,13 +72,14 @@ class SandboxSession:
         return {"pass": True, "state": self.state, **LIVE}
 
     def apply_message(self, seq) -> Dict:
-        _num("seq", seq, lo=0)
+        if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
+            raise ValueError("seq must be a non-negative integer")
         if self.state != "connected":
             self._log("message", False, "not_connected")
             return {"pass": False, "reason": "not_connected",
                     "fail_closed": True, **LIVE}
-        if int(seq) != self._next_seq:
-            reason = "duplicate_seq" if int(seq) < self._next_seq \
+        if seq != self._next_seq:
+            reason = "duplicate_seq" if seq < self._next_seq \
                 else "seq_gap_requires_resync"
             self.state = "resync_required"
             self._log("message", False, reason)
@@ -104,12 +107,12 @@ def futures_margin(qty, price, multiplier, initial_rate,
             "maintenance_margin": maintenance,
             "excess_equity": equity - initial,
             "margin_call": equity < maintenance,
-            "may_open": equity >= initial, "paper_only": True, **LIVE}
+            "may_open": qty != 0 and initial > 0 and equity >= initial, "paper_only": True, **LIVE}
 
 
 def expiry_settlement(qty, entry_price, settlement_price, multiplier,
                       *, expired: bool) -> Dict:
-    if not expired:
+    if expired is not True:
         return {"pass": False, "reason": "not_expired",
                 "fail_closed": True, **LIVE}
     qty = _num("qty", qty)
@@ -135,7 +138,7 @@ def arbitrage_research(buy, sell, *, fx_rate=1.0, fee_bps=0.0,
         _num(f"{name}.ts", leg.get("ts"), lo=0)
         _num(f"{name}.depth", leg.get("depth"), lo=0)
     fx = _num("fx_rate", fx_rate, lo=0, strict_lo=True)
-    fee = _num("fee_bps", fee_bps, lo=0) / 10000.0
+    fee = _num("fee_bps", fee_bps, lo=0, hi=10000) / 10000.0
     qty = _num("qty", qty, lo=0, strict_lo=True)
     skew = abs(buy["ts"] - sell["ts"])
     if skew > _num("max_skew_s", max_skew_s, lo=0):
@@ -157,10 +160,13 @@ def alt_data_admit(record, *, entitled_sources, as_of) -> Dict:
         raise ValueError("record must be an object")
     _num("as_of", as_of, lo=0)
     source = record.get("source")
-    if source not in (entitled_sources or []):
+    if not isinstance(entitled_sources, (list, tuple, set, frozenset)) \
+            or not isinstance(source, str) \
+            or source not in entitled_sources:
         return {"pass": False, "reason": "source_not_entitled",
                 "fail_closed": True, **LIVE}
-    if not record.get("provenance"):
+    if not isinstance(record.get("provenance"), str) \
+            or not record["provenance"].strip():
         return {"pass": False, "reason": "provenance_missing",
                 "fail_closed": True, **LIVE}
     avail = _num("available_at", record.get("available_at"), lo=0)
@@ -179,6 +185,11 @@ def regime_label(returns, *, vol_volatile=0.02, vol_crisis=0.05,
                  trend_threshold=0.01) -> Dict:
     if not isinstance(returns, (list, tuple)) or len(returns) < 5:
         raise ValueError("at least 5 returns required")
+    vol_volatile = _num("vol_volatile", vol_volatile, lo=0, strict_lo=True)
+    vol_crisis = _num("vol_crisis", vol_crisis, lo=0, strict_lo=True)
+    trend_threshold = _num("trend_threshold", trend_threshold, lo=0)
+    if vol_crisis < vol_volatile:
+        raise ValueError("vol_crisis must be >= vol_volatile")
     rs = [_num("return", r) for r in returns]
     mean = sum(rs) / len(rs)
     vol = math.sqrt(sum((r - mean) ** 2 for r in rs) / len(rs))
@@ -227,6 +238,11 @@ def simulate_execution(side, qty, limit_price, *, book, queue_ahead=0.0,
     qty = _num("qty", qty, lo=0, strict_lo=True)
     limit = _num("limit_price", limit_price, lo=0, strict_lo=True)
     ahead = _num("queue_ahead", queue_ahead, lo=0)
+    impact_rate = _num("impact_bps_per_unit", impact_bps_per_unit, lo=0)
+    if impact_rate * qty > 10000:
+        raise ValueError("cumulative impact would exceed 100% of price")
+    if not isinstance(cancel_before_fill, bool):
+        raise ValueError("cancel_before_fill must be a boolean")
     if cancel_before_fill:
         return {"filled": 0.0, "remaining": qty, "cancelled": True,
                 "avg_price": None, "paper_only": True, **LIVE}
@@ -234,6 +250,8 @@ def simulate_execution(side, qty, limit_price, *, book, queue_ahead=0.0,
         raise ValueError("book must be a list of levels")
     levels = []
     for lvl in book:
+        if not isinstance(lvl, dict):
+            raise ValueError("book levels must be objects")
         p = _num("book.price", lvl.get("price"), lo=0, strict_lo=True)
         q = _num("book.qty", lvl.get("qty"), lo=0)
         if (side == "buy" and p <= limit) or (side == "sell" and p >= limit):
@@ -244,8 +262,7 @@ def simulate_execution(side, qty, limit_price, *, book, queue_ahead=0.0,
         usable = max(avail - ahead, 0.0)
         ahead = max(ahead - avail, 0.0)
         take = min(usable, remaining)
-        impact = price * _num("impact", impact_bps_per_unit, lo=0) \
-            / 10000.0 * take
+        impact = price * impact_rate / 10000.0 * take
         cost += take * price + (impact if side == "buy" else -impact)
         filled += take
         remaining -= take
@@ -272,8 +289,12 @@ class PaperTreasury:
             return {"pass": False, "reason": "unknown_account",
                     "fail_closed": True, **LIVE}
         amount = _num("amount", amount)
-        if not ref or any(e["ref"] == ref for e in self.entries):
+        if not isinstance(ref, str) or not ref.strip() \
+                or any(e["ref"] == ref for e in self.entries):
             return {"pass": False, "reason": "duplicate_or_missing_ref",
+                    "fail_closed": True, **LIVE}
+        if self.balances[account] + amount < 0:
+            return {"pass": False, "reason": "insufficient_paper_balance",
                     "fail_closed": True, **LIVE}
         self.balances[account] += amount
         self.entries.append({"account": account, "amount": amount,
@@ -281,7 +302,10 @@ class PaperTreasury:
         return {"pass": True, "balance": self.balances[account], **LIVE}
 
     def reconcile(self, expected: Dict) -> Dict:
-        mismatches = {}
+        if not isinstance(expected, dict):
+            raise ValueError("expected must be an object")
+        mismatches = {a: {"expected": expected[a], "actual": None}
+                      for a in expected if a not in self.ACCOUNTS}
         for account in self.ACCOUNTS:
             exp = _num(f"expected.{account}", expected.get(account, 0.0))
             if abs(exp - self.balances[account]) > 1e-9:
@@ -299,7 +323,8 @@ def key_rotation_due(keys, *, now, max_age_s) -> Dict:
     for k in keys or []:
         created = k.get("created_at") if isinstance(k, dict) else None
         if not isinstance(created, (int, float)) \
-                or isinstance(created, bool) or not math.isfinite(created):
+                or isinstance(created, bool) or not math.isfinite(created) \
+                or created < 0 or created > now:
             unknown.append(k.get("id") if isinstance(k, dict) else None)
         elif now - created > max_age_s or k.get("compromised"):
             due.append(k.get("id"))
@@ -309,12 +334,18 @@ def key_rotation_due(keys, *, now, max_age_s) -> Dict:
 
 def privileged_access_review(grants, *, now, stale_after_s) -> Dict:
     _num("now", now, lo=0)
+    _num("stale_after_s", stale_after_s, lo=0, strict_lo=True)
     stale, unreviewed = [], []
     for g in grants or []:
+        if not isinstance(g, dict):
+            stale.append(None)
+            unreviewed.append(None)
+            continue
         if not g.get("privileged"):
             continue
         last = g.get("last_used_at")
         if not isinstance(last, (int, float)) or isinstance(last, bool) \
+                or not math.isfinite(last) or last < 0 or last > now \
                 or now - last > stale_after_s:
             stale.append(g.get("subject"))
         if not g.get("reviewed_by"):
@@ -331,9 +362,11 @@ def retention_report(records, *, now, retention_s) -> Dict:
     for r in records or []:
         created = r.get("created_at") if isinstance(r, dict) else None
         if not isinstance(created, (int, float)) \
-                or isinstance(created, bool) or not math.isfinite(created):
+                or isinstance(created, bool) or not math.isfinite(created) \
+                or created < 0 or created > now:
             missing_ts.append(r.get("id") if isinstance(r, dict) else None)
-        elif now - created > retention_s and not r.get("legal_hold"):
+        elif now - created > retention_s \
+                and r.get("legal_hold") is not True:
             overdue.append(r.get("id"))
     return {"past_retention": overdue, "missing_timestamp": missing_ts,
             "legal_determination": False,
@@ -346,7 +379,7 @@ def rollout_gate(*, current_pct, error_rate, max_error_rate,
     current = _num("current_pct", current_pct, lo=0, hi=100)
     err = _num("error_rate", error_rate, lo=0, hi=1)
     cap = _num("max_error_rate", max_error_rate, lo=0, hi=1)
-    if not signed_artifact:
+    if signed_artifact is not True:
         return {"action": "hold", "reason": "unsigned_artifact",
                 "fail_closed": True, **LIVE}
     if err > cap:
@@ -367,7 +400,9 @@ def verify_artifact_manifest(files: Dict[str, bytes], manifest: Dict) -> Dict:
     bad = []
     for name, digest in manifest.items():
         data = files.get(name)
-        if data is None or hashlib.sha256(data).hexdigest() != digest:
+        if not isinstance(data, (bytes, bytearray)) \
+                or not isinstance(digest, str) \
+                or hashlib.sha256(bytes(data)).hexdigest() != digest:
             bad.append(name)
     extra = sorted(set(files) - set(manifest))
     return {"pass": not bad and not extra, "mismatched_or_missing": bad,
@@ -380,13 +415,13 @@ def model_governance_gate(*, oos_passed: bool, leakage_checked: bool,
                           max_psi=0.25) -> Dict:
     psi = _num("drift_psi", drift_psi, lo=0)
     blockers = []
-    if not oos_passed:
+    if oos_passed is not True:
         blockers.append("oos_not_passed")
-    if not leakage_checked:
+    if leakage_checked is not True:
         blockers.append("leakage_not_checked")
     if psi > _num("max_psi", max_psi, lo=0):
         blockers.append("drift_exceeded")
-    if not independent_approval:
+    if independent_approval is not True:
         blockers.append("independent_approval_missing")
     return {"approved": not blockers, "blockers": blockers,
             "safe_disable": bool(blockers), "fail_closed": bool(blockers),
