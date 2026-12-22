@@ -1,0 +1,81 @@
+"""Shared fail-closed validation for systems 13/15/20/26/28/29/30.
+
+Paper/research only: ``live_trading_authorized`` is always False and no
+helper here routes an order, deploys a model, or grants a licence.
+Booleans are rejected wherever a number is expected (``bool`` is an
+``int`` subclass in Python, so it must be excluded explicitly), as are
+NaN and infinities.
+"""
+from __future__ import annotations
+
+import math
+from typing import Any
+
+PAPER_ONLY = {"paper_only": True, "live_trading_authorized": False}
+
+
+def finite(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number")
+    out = float(value)
+    if not math.isfinite(out):
+        raise ValueError(f"{name} must be a finite number")
+    return out
+
+
+def integer(value: Any, name: str, *, minimum: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer")
+    if minimum is not None and value < minimum:
+        raise ValueError(f"{name} must be >= {minimum}")
+    return value
+
+
+def name(value: Any, field: str, *, max_len: int = 128) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > max_len:
+        raise ValueError(f"{field} must be a non-empty string")
+    return value.strip()
+
+
+def series(value: Any, field: str, *, min_len: int = 1) -> list[float]:
+    if not isinstance(value, (list, tuple)) or len(value) < min_len:
+        raise ValueError(f"{field} must be a list of at least {min_len} numbers")
+    return [finite(v, f"{field}[{i}]") for i, v in enumerate(value)]
+
+
+def mapping(value: Any, field: str) -> dict[str, Any]:
+    if not isinstance(value, dict) or not value:
+        raise ValueError(f"{field} must be a non-empty object")
+    return {name(k, f"{field} key"): v for k, v in value.items()}
+
+
+def aligned_series(value: Any, field: str, *, min_len: int = 3) -> dict[str, list[float]]:
+    raw = mapping(value, field)
+    out = {k: series(v, f"{field}.{k}", min_len=min_len) for k, v in raw.items()}
+    lengths = {len(v) for v in out.values()}
+    if len(lengths) != 1:
+        raise ValueError(f"{field} series must all have the same length")
+    return out
+
+
+def mean(values: list[float]) -> float:
+    return sum(values) / len(values)
+
+
+def variance(values: list[float], *, sample: bool = True) -> float:
+    if len(values) < 2:
+        return 0.0
+    m = mean(values)
+    denom = len(values) - 1 if sample else len(values)
+    return sum((v - m) ** 2 for v in values) / denom
+
+
+def correlation(xs: list[float], ys: list[float]) -> float:
+    if len(xs) != len(ys) or len(xs) < 2:
+        raise ValueError("correlation needs two aligned series of length >= 2")
+    mx, my = mean(xs), mean(ys)
+    num = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    den = math.sqrt(sum((x - mx) ** 2 for x in xs) * sum((y - my) ** 2 for y in ys))
+    if den == 0.0:
+        raise ValueError("correlation undefined for a constant series")
+    return num / den

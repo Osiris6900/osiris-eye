@@ -5,8 +5,8 @@
   "live_trading_authorized": false,
   "total_systems": 70,
   "status_counts": {
-    "implemented": 12,
-    "partial": 58,
+    "implemented": 19,
+    "partial": 51,
     "gap": 0
   },
   "status_definitions": {
@@ -211,17 +211,21 @@
     {
       "id": 13,
       "name": "Portfolio Construction & Optimization",
-      "status": "partial",
+      "status": "implemented",
       "code_paths": [
+        "services/quant-api/src/osiris_api/portfolio_optimization.py",
         "services/quant-api/src/osiris_api/portfolio_construction.py",
         "services/quant-api/src/osiris_api/platform_modules.py",
-        "scripts/portfolio_proposal_contract.py"
+        "scripts/portfolio_proposal_contract.py",
+        "services/quant-api/src/osiris_api/systems_a_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_portfolio_construction.py",
-        "services/quant-api/tests/test_platform_modules.py"
+        "services/quant-api/tests/test_platform_modules.py",
+        "services/quant-api/tests/test_portfolio_optimization_13.py",
+        "services/quant-api/tests/test_systems_a_routes.py"
       ],
-      "notes": "Baseline optimizer; covariance/constraints/costs incomplete.",
+      "notes": "Dedicated optimizer: shrinkage covariance, box+fully-invested constraints, transaction-cost-aware turnover penalty, gated RBAC endpoint. Estimates uncalibrated (estimates_calibrated=false without evidence ref); paper proposal only.",
       "paper_only": true
     },
     {
@@ -243,16 +247,20 @@
     {
       "id": 15,
       "name": "Stress Testing",
-      "status": "partial",
+      "status": "implemented",
       "code_paths": [
+        "services/quant-api/src/osiris_api/stress_testing.py",
         "services/quant-api/src/osiris_api/paper_stress.py",
-        "services/quant-api/src/osiris_api/prod_services/stress_service.py"
+        "services/quant-api/src/osiris_api/prod_services/stress_service.py",
+        "services/quant-api/src/osiris_api/systems_a_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_r5_388_stress.py",
-        "services/quant-api/tests/test_paper_stress_416.py"
+        "services/quant-api/tests/test_paper_stress_416.py",
+        "services/quant-api/tests/test_stress_testing_15.py",
+        "services/quant-api/tests/test_systems_a_routes.py"
       ],
-      "notes": "Scenario stress present; calibrated joint scenarios partial.",
+      "notes": "Dedicated stress engine: empirical joint tail scenarios calibrated to supplied history (dependence preserved), worst/expected-shortfall, loss-limit breach, gated RBAC endpoint. Not a validated forecast; caller shocks labelled uncalibrated.",
       "paper_only": true
     },
     {
@@ -320,17 +328,21 @@
     {
       "id": 20,
       "name": "Factor & Alpha Research",
-      "status": "partial",
+      "status": "implemented",
       "code_paths": [
+        "services/quant-api/src/osiris_api/factor_alpha_research.py",
         "services/quant-api/src/osiris_api/advanced_intelligence.py",
         "services/quant-api/src/osiris_api/ridge_oos_costs.py",
-        "services/quant-api/src/osiris_api/module_registry.py"
+        "services/quant-api/src/osiris_api/module_registry.py",
+        "services/quant-api/src/osiris_api/systems_a_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_advanced_intelligence.py",
-        "services/quant-api/tests/test_ridge_oos_costs.py"
+        "services/quant-api/tests/test_ridge_oos_costs.py",
+        "services/quant-api/tests/test_factor_alpha_research_20.py",
+        "services/quant-api/tests/test_systems_a_routes.py"
       ],
-      "notes": "No dedicated factor module file; registry/research foundations only.",
+      "notes": "Dedicated factor-analysis module: OLS alpha/betas/t-stats/R2, IC + rank-IC, cost-aware quintile long-short, gated RBAC endpoint. In-sample only; validated_alpha=false.",
       "paper_only": true
     },
     {
@@ -414,16 +426,20 @@
     {
       "id": 26,
       "name": "Multi-Agent AI Research Team",
-      "status": "partial",
+      "status": "implemented",
       "code_paths": [
+        "services/quant-api/src/osiris_api/research_agent_runtime.py",
         "services/quant-api/src/osiris_api/control_plane/agents.py",
         "services/quant-api/src/osiris_api/control_plane/agent_worker.py",
-        "services/quant-api/src/osiris_api/research_lab/research_agent.py"
+        "services/quant-api/src/osiris_api/research_lab/research_agent.py",
+        "services/quant-api/src/osiris_api/systems_a_routes.py"
       ],
       "tests": [
-        "services/quant-api/tests/test_control_plane_coordination.py"
+        "services/quant-api/tests/test_control_plane_coordination.py",
+        "services/quant-api/tests/test_research_agent_runtime_26.py",
+        "services/quant-api/tests/test_systems_a_routes.py"
       ],
-      "notes": "Approval-gated typed contracts; autonomous runtime partial.",
+      "notes": "Dedicated research-agent runtime: DAG tasks, tool allow-lists, enforced step/cost budgets, approval-gated tools, hash-chained trace, execution tools refused, gated RBAC endpoint. No LLM/external autonomous actions.",
       "paper_only": true
     },
     {
@@ -443,49 +459,61 @@
     {
       "id": 28,
       "name": "Feature Store & Lineage",
-      "status": "partial",
+      "status": "implemented",
       "code_paths": [
+        "services/quant-api/src/osiris_api/feature_store_online.py",
         "services/quant-api/src/osiris_api/model_feature_lineage.py",
         "services/quant-api/src/osiris_api/control_plane/features.py",
-        "services/quant-api/src/osiris_api/prod_services/lineage_service.py"
+        "services/quant-api/src/osiris_api/prod_services/lineage_service.py",
+        "services/quant-api/src/osiris_api/systems_a_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_r5_feature_store_392.py",
-        "services/quant-api/tests/test_model_feature_lineage.py"
+        "services/quant-api/tests/test_model_feature_lineage.py",
+        "services/quant-api/tests/test_feature_store_online_28.py",
+        "services/quant-api/tests/test_systems_a_routes.py"
       ],
-      "notes": "Lineage present (#392); full online feature store partial.",
+      "notes": "Dedicated online feature store: bitemporal PIT-safe reads (event+ingestion <= as_of), event-time as-of joins, TTL/staleness, lineage hashes, optional SQLite durability, gated RBAC endpoint. Single-node, not distributed serving.",
       "paper_only": true
     },
     {
       "id": 29,
       "name": "Model Drift Monitor",
-      "status": "partial",
+      "status": "implemented",
       "code_paths": [
+        "services/quant-api/src/osiris_api/model_drift_monitor.py",
         "services/quant-api/src/osiris_api/control_plane/drift.py",
         "services/quant-api/src/osiris_api/prod_services/drift_service.py",
-        "services/quant-api/src/osiris_api/research_lab/drift.py"
+        "services/quant-api/src/osiris_api/research_lab/drift.py",
+        "services/quant-api/src/osiris_api/systems_a_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_model_drift.py",
-        "services/quant-api/tests/test_team2_ai_sweep_400_394_393_392_391_369.py"
+        "services/quant-api/tests/test_team2_ai_sweep_400_394_393_392_391_369.py",
+        "services/quant-api/tests/test_model_drift_monitor_29.py",
+        "services/quant-api/tests/test_systems_a_routes.py"
       ],
-      "notes": "Drift diagnostics (#393); production monitoring partial.",
+      "notes": "Dedicated drift monitor: PSI/KS/mean-shift + performance drift, stateful production monitor with sticky quarantine and explicit release, serving gate fail-closed, gated RBAC endpoint. Thresholds uncalibrated without evidence ref.",
       "paper_only": true
     },
     {
       "id": 30,
       "name": "Experiment Registry & Reproducibility",
-      "status": "partial",
+      "status": "implemented",
       "code_paths": [
+        "services/quant-api/src/osiris_api/experiment_registry_durable.py",
         "services/quant-api/src/osiris_api/prod_services/experiment_service.py",
         "services/quant-api/src/osiris_api/control_plane/experiments.py",
-        "scripts/research_experiment_lineage.py"
+        "scripts/research_experiment_lineage.py",
+        "services/quant-api/src/osiris_api/systems_a_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_experiment_registry.py",
-        "services/quant-api/tests/test_r5_issue400_registry.py"
+        "services/quant-api/tests/test_r5_issue400_registry.py",
+        "services/quant-api/tests/test_experiment_registry_durable_30.py",
+        "services/quant-api/tests/test_systems_a_routes.py"
       ],
-      "notes": "Registry/lineage (#400); durable research storage partial.",
+      "notes": "Dedicated durable registry: SQLite storage, content-hash immutability/idempotency, parent lineage, reproducibility verification (params/dataset/code/seed exact, metrics within tolerance), gated RBAC endpoint.",
       "paper_only": true
     },
     {
