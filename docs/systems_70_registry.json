@@ -633,12 +633,15 @@
       "status": "partial",
       "code_paths": [
         "services/quant-api/src/osiris_api/point_in_time_provenance.py",
-        "services/quant-api/src/osiris_api/data_store.py"
+        "services/quant-api/src/osiris_api/data_store.py",
+        "services/quant-api/src/osiris_api/pit_store.py",
+        "services/quant-api/src/osiris_api/dedicated_systems_routes.py"
       ],
       "tests": [
-        "services/quant-api/tests/test_point_in_time_provenance.py"
+        "services/quant-api/tests/test_point_in_time_provenance.py",
+        "services/quant-api/tests/test_dedicated_systems_b.py"
       ],
-      "notes": "Provenance checks; full PIT store partial.",
+      "notes": "Dedicated bitemporal PIT store (pit_store.py): append-only revisions, as-of queries gated on available_at AND ingested_at, backfill detection (late_ingestion/behind_watermark/restatement), hash chain; RBAC-gated endpoint. Vendor rights still unverified; partial.",
       "paper_only": true
     },
     {
@@ -812,13 +815,16 @@
       "code_paths": [
         "services/quant-api/src/osiris_api/event_correlation.py",
         "services/quant-api/src/osiris_api/advanced_systems.py",
-        "services/quant-api/src/osiris_api/event_market_impact.py"
+        "services/quant-api/src/osiris_api/event_market_impact.py",
+        "services/quant-api/src/osiris_api/knowledge_graph.py",
+        "services/quant-api/src/osiris_api/dedicated_systems_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_event_correlation.py",
-        "services/quant-api/tests/test_aligned_event_impact.py"
+        "services/quant-api/tests/test_aligned_event_impact.py",
+        "services/quant-api/tests/test_dedicated_systems_b.py"
       ],
-      "notes": "Integrity/correlation diagnostics; full graph store partial.",
+      "notes": "Dedicated knowledge-graph store + relationship engine (knowledge_graph.py): typed weighted provenance edges, strongest-path/reachability/correlation candidates, integrity report; RBAC-gated endpoint. Caller-supplied data only; partial.",
       "paper_only": true
     },
     {
@@ -923,12 +929,15 @@
       "status": "partial",
       "code_paths": [
         "services/quant-api/src/osiris_api/research_lab/federated.py",
-        "services/quant-api/src/osiris_api/research_lab/distributed_training.py"
+        "services/quant-api/src/osiris_api/research_lab/distributed_training.py",
+        "services/quant-api/src/osiris_api/distributed_ai_runtime.py",
+        "services/quant-api/src/osiris_api/dedicated_systems_routes.py"
       ],
       "tests": [
-        "services/quant-api/tests/test_epic_federated_415.py"
+        "services/quant-api/tests/test_epic_federated_415.py",
+        "services/quant-api/tests/test_dedicated_systems_b.py"
       ],
-      "notes": "Research foundations (#415); distributed runtime partial.",
+      "notes": "Local training runtime (distributed_ai_runtime.py): sharded worker threads, FedAvg-style averaging, checkpoint hash chain, failure recovery under restart budget; honestly labelled local_single_host_threads, distributed=false, no multi-host evidence; partial.",
       "paper_only": true
     },
     {
@@ -952,12 +961,15 @@
       "status": "partial",
       "code_paths": [
         "services/quant-api/src/osiris_api/research_lab/invariants.py",
-        "services/quant-api/src/osiris_api/research_lab/hardware_parity.py"
+        "services/quant-api/src/osiris_api/research_lab/hardware_parity.py",
+        "services/quant-api/src/osiris_api/formal_verification.py",
+        "services/quant-api/src/osiris_api/dedicated_systems_routes.py"
       ],
       "tests": [
-        "services/quant-api/tests/test_epic_invariants_415.py"
+        "services/quant-api/tests/test_epic_invariants_415.py",
+        "services/quant-api/tests/test_dedicated_systems_b.py"
       ],
-      "notes": "Invariant checks; full formal verification partial.",
+      "notes": "Stronger verification (formal_verification.py): bounded model checking with transition invariants + counterexample paths for risk/kill-switch machine, property checks over real check_order/pretrade_gate/kill-switch composition. Bounded, not unbounded proof/certification; partial.",
       "paper_only": true
     },
     {
@@ -995,13 +1007,16 @@
       "code_paths": [
         "services/quant-api/src/osiris_api/model_release_gate.py",
         "services/quant-api/src/osiris_api/model_risk_governance.py",
-        "services/quant-api/src/osiris_api/control_plane/deployment.py"
+        "services/quant-api/src/osiris_api/control_plane/deployment.py",
+        "services/quant-api/src/osiris_api/model_rollback.py",
+        "services/quant-api/src/osiris_api/dedicated_systems_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_model_release_gate.py",
-        "services/quant-api/tests/test_deployment_control_384.py"
+        "services/quant-api/tests/test_deployment_control_384.py",
+        "services/quant-api/tests/test_dedicated_systems_b.py"
       ],
-      "notes": "Release gate present; no dedicated rollback module found (filename search) \u2014 explicit rollback is the gap.",
+      "notes": "Explicit rollback module (model_rollback.py): shadow compare gate, paper activation, auto-rollback on sustained error/degradation/latency breach, manual rollback, hash-chained audit. Paper-only, production never authorized; partial.",
       "paper_only": true
     },
     {
@@ -1030,13 +1045,16 @@
         "services/quant-api/src/osiris_api/market_connectivity.py",
         "services/quant-api/src/osiris_api/provider_router.py",
         "services/p2p-node/src/peer_metrics.rs",
-        "services/p2p-node/src/net_guard.rs"
+        "services/p2p-node/src/net_guard.rs",
+        "services/quant-api/src/osiris_api/venue_intelligence.py",
+        "services/quant-api/src/osiris_api/dedicated_systems_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_market_connectivity.py",
-        "services/quant-api/tests/test_p2p_local_peer_metrics.py"
+        "services/quant-api/tests/test_p2p_local_peer_metrics.py",
+        "services/quant-api/tests/test_dedicated_systems_b.py"
       ],
-      "notes": "Path/peer metrics present; no dedicated venue-intelligence module (filename search).",
+      "notes": "Dedicated venue-intelligence module (venue_intelligence.py): latency p50/p95, maker/taker fees, depth-aware slippage, fill-quality scoring, fail-closed eligibility, effective-cost ranking; routed=false always. Partial.",
       "paper_only": true
     },
     {
