@@ -25,6 +25,11 @@ from fastapi import APIRouter, Body, HTTPException
 
 from .decimal_safety import bounded_decimal
 from .paper_kill_switch import paper_kill_switch_explicitly_engaged
+from .paper_ledger_writer_lease import (
+    acquire_writer_lease,
+    assert_fencing_token,
+    release_writer_lease,
+)
 from .paper_ledger_paths import (
     CANONICAL_TABLES,
     LEGACY_TABLES,
@@ -90,8 +95,17 @@ def _connect() -> sqlite3.Connection:
 def initialize_account(initial_cash: Any) -> dict:
     cash = _number(initial_cash, positive=True)
     _assert_not_frozen()
+    lease = acquire_writer_lease(_database())
+    try:
+        return _initialize_account_locked(cash, lease)
+    finally:
+        release_writer_lease(_database(), lease)
+
+
+def _initialize_account_locked(cash, lease) -> dict:
     with _lock, _connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        assert_fencing_token(conn, lease)
         if conn.execute("SELECT 1 FROM paper_account WHERE id=1").fetchone():
             raise ValueError("account_already_initialized")
         conn.execute("INSERT INTO paper_account VALUES (1, ?, '0')", (str(cash),))
@@ -123,8 +137,20 @@ def synthetic_fill(key: str, symbol: str, side: str, quantity: Any, price: Any,
     if not symbol.isascii() or any(ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-" for ch in symbol):
         raise ValueError("invalid_symbol")
     _assert_not_frozen()
+    # Single-writer authority: exactly one process holds the lease; a
+    # concurrent writer is refused and a stale (expired/taken-over)
+    # writer is fenced inside the write transaction below.
+    lease = acquire_writer_lease(_database())
+    try:
+        return _synthetic_fill_locked(key, symbol, side, qty, px, cost, lease)
+    finally:
+        release_writer_lease(_database(), lease)
+
+
+def _synthetic_fill_locked(key, symbol, side, qty, px, cost, lease) -> dict:
     with _lock, _connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        assert_fencing_token(conn, lease)
         prior = conn.execute("SELECT * FROM paper_fills WHERE key=?", (key,)).fetchone()
         if prior:
             if (prior["symbol"], prior["side"], prior["quantity"], prior["price"], prior["fee"]) != (
