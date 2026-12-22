@@ -1,0 +1,763 @@
+PR #626 (mt2/r5g-ci-complete) -- WORKFLOW PATCH NOTE, DO NOT MERGE THIS FILE
+==========================================================================
+Regenerated 2026-12-22 against main e06c00c34d1aac998ecb19bde58e3097c50891d1
+plus this branch's pending-wiring registry commit (7b64989). Most of #626's
+checker hardening already landed on main via #629/#666; what remains cannot
+be pushed by the Muse GitHub App (no workflows permission):
+
+1. 19 workflow files: persist-credentials:false on checkouts, read-only
+   ghost-sniffer lock refresh (contents:write removed, refreshed lock kept
+   as artifact), ci.yml step wiring every PENDING_WORKFLOW_WIRING suite
+   (42 suites, incl. test_check_second_host_evidence,
+   test_master_integration_preflight, test_verify_paper_service_dr_artifacts,
+   test_check_second_host_matrix_evidence, test_check_workflow_guardrails,
+   test_token_rotation) plus vendored netlink-packet-core cargo test,
+   --locked p2p builds, path-trigger widening.
+2. Companion script changes that must land in the SAME commit:
+   check_action_pinning WRITE_EXCEPTIONS emptied (no write permissions
+   allowlisted), PENDING_WORKFLOW_WIRING emptied, netlink manifest
+   allowlist entry removed.
+3. Release-gate inventory bump pinned_action_uses 119 -> 120 (ghost
+   workflow gains an upload-artifact uses:).
+
+Hayat (or anyone with workflows permission): apply the diff below with
+"git apply" on top of mt2/r5g-ci-complete, then delete this note file in
+the same commit and push. Order is load-bearing: the script changes
+without the workflow changes fail check_action_pinning (ghost still
+contents:write) and check_ci_test_coverage (suites unwired); the workflow
+changes without the script changes fail the coverage/pinning ratchets
+(stale pending entries, stale write exception).
+
+Verified locally 2026-12-22 in a scratch copy of this branch tip with the
+patch applied: check_action_pinning OK; check_ci_test_coverage OK
+(0 pending); check_p2p_workflows OK (19 YAML, 154 shell blocks);
+check_release_gate_status passed; scan_committed_secrets none;
+test_check_action_pinning 9 OK; test_check_ci_test_coverage 13 OK;
+test_check_p2p_workflows 12 OK; test_check_workflow_guardrails 18 OK;
+test_check_release* 36 OK. Checker not weakened.
+PAPER-ONLY / live_trading_authorized=false.
+==========================================================================
+diff --git a/.github/workflows/179-evidence-contract.yml b/.github/workflows/179-evidence-contract.yml
+index c73daca..3a24f79 100644
+--- a/.github/workflows/179-evidence-contract.yml
++++ b/.github/workflows/179-evidence-contract.yml
+@@ -28,6 +28,7 @@ jobs:
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+         with:
++          persist-credentials: false
+           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+         with:
+diff --git a/.github/workflows/182-evidence-contract.yml b/.github/workflows/182-evidence-contract.yml
+index ccf2dd6..2c2e3e0 100644
+--- a/.github/workflows/182-evidence-contract.yml
++++ b/.github/workflows/182-evidence-contract.yml
+@@ -18,6 +18,8 @@ jobs:
+     timeout-minutes: 10
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+         with:
+           python-version: "3.11"
+diff --git a/.github/workflows/action-pin-ratchet.yml b/.github/workflows/action-pin-ratchet.yml
+index 98d2471..5fa334e 100644
+--- a/.github/workflows/action-pin-ratchet.yml
++++ b/.github/workflows/action-pin-ratchet.yml
+@@ -4,12 +4,14 @@ on:
+   pull_request:
+     paths:
+       - ".github/workflows/**"
++      - ".github/actions/**"
+       - "scripts/check_action_pins.py"
+       - "scripts/test_check_action_pins.py"
+   push:
+     branches: [main]
+     paths:
+       - ".github/workflows/**"
++      - ".github/actions/**"
+       - "scripts/check_action_pins.py"
+       - "scripts/test_check_action_pins.py"
+   workflow_dispatch:
+@@ -23,6 +25,8 @@ jobs:
+     timeout-minutes: 10
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+         with:
+           python-version: "3.11"
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 5901d43..6ebc6f5 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -20,6 +20,8 @@ jobs:
+     timeout-minutes: 10
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - name: Reject committed private keys, tokens, and dotenv files
+         run: python scripts/scan_committed_secrets.py
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+@@ -31,6 +33,51 @@ jobs:
+         run: |
+           python -m pip install --upgrade 'pip>=26.2'
+           pip install -e "services/quant-api[dev]" 'PyYAML>=6,<7'
++      - name: Run script tests not exercised elsewhere and the coverage ratchet
++        run: |
++          PYTHONPATH=. python scripts/test_admin_disclosure_negative_180.py
++          PYTHONPATH=. python scripts/test_audit_ci_action_pins.py
++          PYTHONPATH=. python scripts/test_backtest_cost_gate.py
++          PYTHONPATH=. python scripts/test_check_ci_test_coverage.py
++          PYTHONPATH=. python scripts/test_check_ghost_keyless_consistency.py
++          PYTHONPATH=. python scripts/test_check_integrated_paper_release.py
++          PYTHONPATH=. python scripts/test_check_license_provenance.py
++          PYTHONPATH=. python scripts/test_check_market_data_contract.py
++          PYTHONPATH=. python scripts/test_check_master_integration.py
++          PYTHONPATH=. python scripts/test_check_operator_permissions.py
++          PYTHONPATH=. python scripts/test_check_p2p_release_evidence.py
++          PYTHONPATH=. python scripts/test_check_p2p_self_heal_health.py
++          PYTHONPATH=. python scripts/test_check_paper_ledger.py
++          PYTHONPATH=. python scripts/test_check_python_lock.py
++          PYTHONPATH=. python scripts/test_check_second_host_evidence.py
++          PYTHONPATH=. python scripts/test_check_second_host_matrix_evidence.py
++          PYTHONPATH=. python scripts/test_check_staging_config.py
++          PYTHONPATH=. python scripts/test_check_workflow_guardrails.py
++          PYTHONPATH=. python scripts/test_independent_paper_risk.py
++          PYTHONPATH=. python scripts/test_master_integration_preflight.py
++          PYTHONPATH=. python scripts/test_model_risk_review_pack.py
++          PYTHONPATH=. python scripts/test_p2p_benchmark.py
++          PYTHONPATH=. python scripts/test_p2p_fault_injection.py
++          PYTHONPATH=. python scripts/test_p2p_multihost_classification.py
++          PYTHONPATH=. python scripts/test_p2p_rejection_diagnostics.py
++          PYTHONPATH=. python scripts/test_p2p_soak_acceptance_176.py
++          PYTHONPATH=. python scripts/test_paper_e2e_integration.py
++          PYTHONPATH=. python scripts/test_paper_order_idempotency.py
++          PYTHONPATH=. python scripts/test_paper_order_journal.py
++          PYTHONPATH=. python scripts/test_paper_order_ledger.py
++          PYTHONPATH=. python scripts/test_run_p2p_wire_fuzz_smoke.py
++          PYTHONPATH=. python scripts/test_scan_committed_secrets.py
++          PYTHONPATH=. python scripts/test_soak_measurement_class_regression.py
++          PYTHONPATH=. python scripts/test_token_rotation.py
++          PYTHONPATH=. python scripts/test_summarize_p2p_soak_evidence.py
++          PYTHONPATH=. python scripts/test_validate_event_provenance.py
++          PYTHONPATH=. python scripts/test_validate_market_ticks.py
++          PYTHONPATH=. python scripts/test_validate_p2p_release_evidence.py
++          PYTHONPATH=. python scripts/test_verify_paper_service_dr_artifacts.py
++          PYTHONPATH=. python -m pytest -q scripts/test_workstream_status_evidence.py
++          PYTHONPATH=. python tests/test_p2p_health_history_gates.py
++          PYTHONPATH=. python tests/test_paper_ledger_accounting_gates.py
++          python scripts/check_ci_test_coverage.py
+       - name: Verify immutable GitHub Actions references
+         run: |
+           python scripts/check_action_pinning.py
+@@ -122,6 +169,8 @@ jobs:
+     timeout-minutes: 30
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - name: Test Rust risk kernel
+         run: cargo test --locked --manifest-path crates/risk-kernel/Cargo.toml
+@@ -132,6 +181,10 @@ jobs:
+           OSIRIS_NATIVE_TEST_BINARY="$PWD/crates/native-feed/target/debug/osiris-native-feed" python scripts/test_native_feed_process.py
+       - name: Test decentralized P2P node
+         run: cargo test --locked --manifest-path services/p2p-node/Cargo.toml --all-targets
++      - name: Test vendored netlink-packet-core (pastey replacement)
++        # No committed lockfile by design (see vendor VENDOR.md); the
++        # dev-dependency is retained so upstream unit tests/doctests run.
++        run: cargo test --manifest-path services/p2p-node/vendor/netlink-packet-core/Cargo.toml
+       - name: Verify Rust receipt events persist in the Python ledger
+         run: python scripts/test_verified_receipt_rust_bridge.py
+       - name: Build P2P node for process-level tests
+@@ -208,13 +261,15 @@ jobs:
+           name: core-relay-e2ee-${{ github.run_id }}-${{ github.run_attempt }}
+           path: ${{ runner.temp }}/core-relay-e2ee.json
+           if-no-files-found: ignore
+-          retention-days: 7
++          retention-days: 14
+ 
+   web:
+     runs-on: ubuntu-latest
+     timeout-minutes: 10
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+         with:
+           node-version: "24"
+diff --git a/.github/workflows/dependency-security.yml b/.github/workflows/dependency-security.yml
+index 4e132d4..b00743c 100644
+--- a/.github/workflows/dependency-security.yml
++++ b/.github/workflows/dependency-security.yml
+@@ -17,6 +17,7 @@ jobs:
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+         with:
++          persist-credentials: false
+           fetch-depth: 0 # Retained advisory inputs must resolve at their recorded commit.
+       - name: Validate lockfile inputs
+         run: |
+@@ -61,6 +62,8 @@ jobs:
+     timeout-minutes: 15
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+         with:
+           python-version: "3.11"
+@@ -76,6 +79,8 @@ jobs:
+     timeout-minutes: 15
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+         with:
+           node-version: "24"
+@@ -88,10 +93,14 @@ jobs:
+     timeout-minutes: 25
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - name: Install cargo-audit
+         run: cargo install cargo-audit --locked
+       - name: Audit Rust lockfile
+         run: |
+           cargo audit --file services/p2p-node/Cargo.lock
++          cargo audit --file services/p2p-node/fuzz/Cargo.lock
+           cargo audit --file crates/native-feed/Cargo.lock
++          cargo audit --file crates/risk-kernel/Cargo.lock
+diff --git a/.github/workflows/deploy-recovery-dry-run.yml b/.github/workflows/deploy-recovery-dry-run.yml
+index 0ae6a4c..7587476 100644
+--- a/.github/workflows/deploy-recovery-dry-run.yml
++++ b/.github/workflows/deploy-recovery-dry-run.yml
+@@ -49,6 +49,8 @@ jobs:
+     timeout-minutes: 10
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+         with:
+           python-version: "3.11"
+@@ -66,6 +68,8 @@ jobs:
+     timeout-minutes: 15
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+         with:
+           python-version: "3.11"
+@@ -97,6 +101,8 @@ jobs:
+     timeout-minutes: 15
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+         with:
+           python-version: "3.11"
+diff --git a/.github/workflows/ghost-sniffer-lock-refresh.yml b/.github/workflows/ghost-sniffer-lock-refresh.yml
+index 1869616..bfd79b5 100644
+--- a/.github/workflows/ghost-sniffer-lock-refresh.yml
++++ b/.github/workflows/ghost-sniffer-lock-refresh.yml
+@@ -5,8 +5,11 @@ on:
+       - 'services/p2p-node/Cargo.toml'
+       - 'services/p2p-node/src/ghost_sniffer.rs'
+       - '.github/workflows/ghost-sniffer-lock-refresh.yml'
++# Read-only: this job executes PR-branch code (cargo test build scripts),
++# so it must never hold a write token or persisted checkout credentials.
++# The refreshed lockfile is retained as an artifact for a human to commit.
+ permissions:
+-  contents: write
++  contents: read
+ jobs:
+   refresh:
+     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/ghost-sniffer-public-feed-20261109'
+@@ -16,18 +19,16 @@ jobs:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+         with:
+           ref: feat/ghost-sniffer-public-feed-20261109
+-          persist-credentials: true
++          persist-credentials: false
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - name: Update lockfile and check Rust binary
+         run: |
+           cargo generate-lockfile --manifest-path services/p2p-node/Cargo.toml
+           cargo test --locked --manifest-path services/p2p-node/Cargo.toml --bin ghost_sniffer
+-      - name: Commit updated lockfile only
+-        run: |
+-          if ! git diff --quiet -- services/p2p-node/Cargo.lock; then
+-            git config user.name "github-actions[bot]"
+-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+-            git add services/p2p-node/Cargo.lock
+-            git commit -m "build(feed): refresh Rust lockfile for ghost sniffer"
+-            git push origin HEAD:feat/ghost-sniffer-public-feed-20261109
+-          fi
++      - name: Retain refreshed lockfile for manual commit
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
++        with:
++          name: ghost-sniffer-cargo-lock-${{ github.run_id }}-${{ github.run_attempt }}
++          path: services/p2p-node/Cargo.lock
++          if-no-files-found: error
++          retention-days: 14
+diff --git a/.github/workflows/model-research-evidence.yml b/.github/workflows/model-research-evidence.yml
+index 1b66bbe..d1fdc82 100644
+--- a/.github/workflows/model-research-evidence.yml
++++ b/.github/workflows/model-research-evidence.yml
+@@ -29,6 +29,7 @@ jobs:
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+         with:
++          persist-credentials: false
+           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+         with:
+diff --git a/.github/workflows/new-platform-modules-tests.yml b/.github/workflows/new-platform-modules-tests.yml
+index d206206..70f3478 100644
+--- a/.github/workflows/new-platform-modules-tests.yml
++++ b/.github/workflows/new-platform-modules-tests.yml
+@@ -21,6 +21,8 @@ jobs:
+     timeout-minutes: 10
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+         with:
+           python-version: "3.11"
+diff --git a/.github/workflows/p2p-capacity.yml b/.github/workflows/p2p-capacity.yml
+index a8471b1..522b610 100644
+--- a/.github/workflows/p2p-capacity.yml
++++ b/.github/workflows/p2p-capacity.yml
+@@ -53,6 +53,8 @@ jobs:
+             exit 1
+           fi
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - name: Connect to private test overlay
+         uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
+@@ -210,6 +212,8 @@ jobs:
+     timeout-minutes: 65
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
+         with:
+@@ -262,6 +266,8 @@ jobs:
+     timeout-minutes: 65
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
+         with:
+diff --git a/.github/workflows/p2p-real-cross-host-e2ee.yml b/.github/workflows/p2p-real-cross-host-e2ee.yml
+index 92dbb85..eec1ca5 100644
+--- a/.github/workflows/p2p-real-cross-host-e2ee.yml
++++ b/.github/workflows/p2p-real-cross-host-e2ee.yml
+@@ -28,6 +28,8 @@ jobs:
+     timeout-minutes: 45
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - name: Connect Host A to Tailscale
+         uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
+@@ -180,6 +182,8 @@ jobs:
+     timeout-minutes: 45
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - name: Connect Host B to Tailscale
+         uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
+diff --git a/.github/workflows/p2p-tailscale-cross-host.yml b/.github/workflows/p2p-tailscale-cross-host.yml
+index 8609a4e..cfb0c90 100644
+--- a/.github/workflows/p2p-tailscale-cross-host.yml
++++ b/.github/workflows/p2p-tailscale-cross-host.yml
+@@ -35,6 +35,7 @@ jobs:
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+         with:
++          persist-credentials: false
+           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - name: Connect runner to Tailscale
+@@ -45,7 +46,7 @@ jobs:
+       - name: Build P2P node
+         env:
+           CARGO_TARGET_DIR: ${{ github.workspace }}/target
+-        run: cargo build --release --manifest-path services/p2p-node/Cargo.toml
++        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
+       - name: Start listener and publish endpoint for Host B
+         env:
+           RUNNER_TEMP: ${{ runner.temp }}
+@@ -161,6 +162,7 @@ jobs:
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+         with:
++          persist-credentials: false
+           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - name: Connect runner to Tailscale
+@@ -171,7 +173,7 @@ jobs:
+       - name: Build P2P node
+         env:
+           CARGO_TARGET_DIR: ${{ github.workspace }}/target
+-        run: cargo build --release --manifest-path services/p2p-node/Cargo.toml
++        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
+       - name: Wait until Host A uploads its endpoint
+         env:
+           GH_TOKEN: ${{ github.token }}
+diff --git a/.github/workflows/p2p-three-host-e2ee.yml b/.github/workflows/p2p-three-host-e2ee.yml
+index 962e452..d789121 100644
+--- a/.github/workflows/p2p-three-host-e2ee.yml
++++ b/.github/workflows/p2p-three-host-e2ee.yml
+@@ -22,6 +22,8 @@ jobs:
+     timeout-minutes: 25
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - name: Connect to private test overlay
+         uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
+@@ -29,7 +31,7 @@ jobs:
+           authkey: ${{ secrets.TS_AUTHKEY }}
+           tags: tag:ci-p2p
+       - name: Build P2P binary
+-        run: cargo build --release --manifest-path services/p2p-node/Cargo.toml
++        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
+       - name: Create ephemeral SSH key and Host A endpoint
+         run: |
+           set -euo pipefail
+@@ -121,13 +123,15 @@ jobs:
+     timeout-minutes: 25
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
+         with:
+           authkey: ${{ secrets.TS_AUTHKEY }}
+           tags: tag:ci-p2p
+       - name: Build receiver
+-        run: cargo build --release --manifest-path services/p2p-node/Cargo.toml
++        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
+       - name: Wait for sender SSH key
+         env:
+           GH_TOKEN: ${{ github.token }}
+@@ -175,13 +179,15 @@ jobs:
+     timeout-minutes: 25
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
+         with:
+           authkey: ${{ secrets.TS_AUTHKEY }}
+           tags: tag:ci-p2p
+       - name: Build observer
+-        run: cargo build --release --manifest-path services/p2p-node/Cargo.toml
++        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
+       - name: Wait for sender SSH key
+         env:
+           GH_TOKEN: ${{ github.token }}
+diff --git a/.github/workflows/p2p-three-peer-mesh.yml b/.github/workflows/p2p-three-peer-mesh.yml
+index e2d6225..ed7d95e 100644
+--- a/.github/workflows/p2p-three-peer-mesh.yml
++++ b/.github/workflows/p2p-three-peer-mesh.yml
+@@ -24,9 +24,11 @@ jobs:
+     timeout-minutes: 15
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - name: Build P2P node
+-        run: cargo build --release --manifest-path services/p2p-node/Cargo.toml
++        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
+       - name: Verify three-peer gossip propagation and bootstrap recovery
+         shell: bash
+         run: |
+diff --git a/.github/workflows/quant-api-ci.yml b/.github/workflows/quant-api-ci.yml
+index ca0c0f4..492e607 100644
+--- a/.github/workflows/quant-api-ci.yml
++++ b/.github/workflows/quant-api-ci.yml
+@@ -4,11 +4,13 @@ on:
+   pull_request:
+     paths:
+       - "services/quant-api/**"
++      - "scripts/scan_committed_secrets.py"
+       - ".github/workflows/quant-api-ci.yml"
+   push:
+     branches: [main]
+     paths:
+       - "services/quant-api/**"
++      - "scripts/scan_committed_secrets.py"
+       - ".github/workflows/quant-api-ci.yml"
+ 
+ permissions:
+@@ -17,11 +19,14 @@ permissions:
+ jobs:
+   test:
+     runs-on: ubuntu-latest
++    timeout-minutes: 10
+     defaults:
+       run:
+         working-directory: services/quant-api
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+         with:
+           python-version: "3.11"
+diff --git a/.github/workflows/release-gate-inventory.yml b/.github/workflows/release-gate-inventory.yml
+index 7780d25..9569920 100644
+--- a/.github/workflows/release-gate-inventory.yml
++++ b/.github/workflows/release-gate-inventory.yml
+@@ -28,6 +28,7 @@ jobs:
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+         with:
++          persist-credentials: false
+           fetch-depth: 0
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+         with:
+@@ -44,6 +45,7 @@ jobs:
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+         with:
++          persist-credentials: false
+           fetch-depth: 0
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+         with:
+diff --git a/.github/workflows/staging-deployment-readiness.yml b/.github/workflows/staging-deployment-readiness.yml
+index 17b589e..6648c32 100644
+--- a/.github/workflows/staging-deployment-readiness.yml
++++ b/.github/workflows/staging-deployment-readiness.yml
+@@ -26,6 +26,8 @@ jobs:
+     timeout-minutes: 40
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+         with:
+diff --git a/.github/workflows/unified-bridge-node-e2e.yml b/.github/workflows/unified-bridge-node-e2e.yml
+index 60db4cc..9868541 100644
+--- a/.github/workflows/unified-bridge-node-e2e.yml
++++ b/.github/workflows/unified-bridge-node-e2e.yml
+@@ -12,6 +12,9 @@ on:
+       - "services/quant-api/tests/test_unified_outbox_policy.py"
+       - "services/quant-api/tests/test_atomic_observation_outbox.py"
+       - "services/quant-api/tests/test_research_store_transactions.py"
++      - "services/p2p-node/src/**"
++      - "services/p2p-node/Cargo.toml"
++      - "services/p2p-node/Cargo.lock"
+       - ".github/workflows/unified-bridge-node-e2e.yml"
+   workflow_dispatch:
+ 
+@@ -24,6 +27,8 @@ jobs:
+     timeout-minutes: 20
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+         with:
+@@ -33,6 +38,6 @@ jobs:
+           python -m pip install --upgrade 'pip>=26.2'
+           python -m pip install -e services/quant-api
+       - name: Build P2P node
+-        run: cargo build --release --manifest-path services/p2p-node/Cargo.toml
++        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
+       - name: Verify validated bridge to separate real node
+         run: python scripts/test_p2p_unified_bridge_two_process.py
+diff --git a/.github/workflows/unified-bridge-three-node-e2e.yml b/.github/workflows/unified-bridge-three-node-e2e.yml
+index 304797b..76b931b 100644
+--- a/.github/workflows/unified-bridge-three-node-e2e.yml
++++ b/.github/workflows/unified-bridge-three-node-e2e.yml
+@@ -12,6 +12,9 @@ on:
+       - "services/quant-api/tests/test_unified_outbox_policy.py"
+       - "services/quant-api/tests/test_atomic_observation_outbox.py"
+       - "services/quant-api/tests/test_research_store_transactions.py"
++      - "services/p2p-node/src/**"
++      - "services/p2p-node/Cargo.toml"
++      - "services/p2p-node/Cargo.lock"
+       - ".github/workflows/unified-bridge-three-node-e2e.yml"
+   workflow_dispatch:
+ 
+@@ -24,6 +27,8 @@ jobs:
+     timeout-minutes: 20
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
+       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+         with:
+@@ -33,6 +38,6 @@ jobs:
+           python -m pip install --upgrade 'pip>=26.2'
+           python -m pip install -e services/quant-api
+       - name: Build P2P node
+-        run: cargo build --release --manifest-path services/p2p-node/Cargo.toml
++        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
+       - name: Verify three sources across three real P2P nodes
+         run: python scripts/test_p2p_unified_bridge_three_process.py
+diff --git a/docs/INTEGRATED_DELIVERY_GATES_2026_11_08.md b/docs/INTEGRATED_DELIVERY_GATES_2026_11_08.md
+index f317cfd..c100b69 100644
+--- a/docs/INTEGRATED_DELIVERY_GATES_2026_11_08.md
++++ b/docs/INTEGRATED_DELIVERY_GATES_2026_11_08.md
+@@ -27,7 +27,7 @@ obtaining a signed report.
+ 
+ Audited at main `dd818e43b9051ace09234f6a697c6887d14d0837` (PR #553,
+ 2026-12-19). The inventory facts in `docs/release-gate-status.json`
+-(19 workflow files, 119 pinned / 0 mutable action uses, advisory inputs
++(19 workflow files, 120 pinned / 0 mutable action uses, advisory inputs
+ matching the worktree, `live_trading_authorized=false`) still match this
+ tree, and `python scripts/check_release_gate_status.py` passes. Counts are
+ unchanged: **3 Implemented with evidence / 14 Partial / 3 Remaining**; no
+diff --git a/docs/release-gate-status.json b/docs/release-gate-status.json
+index 353f9ae..845c14f 100644
+--- a/docs/release-gate-status.json
++++ b/docs/release-gate-status.json
+@@ -4,7 +4,7 @@
+   "live_trading_authorized": false,
+   "facts": {
+     "mutable_action_uses": 0,
+-    "pinned_action_uses": 119,
++    "pinned_action_uses": 120,
+     "workflow_files": 19,
+     "advisory_inputs_match_worktree": true,
+     "advisory_source_commit": "33f07a287a93b0847c9b95e8627676d784fc6319",
+diff --git a/scripts/check_action_pinning.py b/scripts/check_action_pinning.py
+index 200c7e0..9a11bff 100644
+--- a/scripts/check_action_pinning.py
++++ b/scripts/check_action_pinning.py
+@@ -5,8 +5,8 @@ decoded) and scans every ``uses:`` (job-level reusable workflows and step
+ actions), every ``container:``/``services:`` image, and local composite
+ actions under ``.github/actions/``. Explicit top-level ``permissions:``
+ are required, ``write-all`` is rejected at any level, and no permission
+-may be ``write`` except the one documented legacy exception below -- a
+-job must not silently escalate beyond the read-only top level.
++may be ``write`` (no exceptions) -- a job must not silently escalate
++beyond the read-only top level.
+ This does not establish that pinned commits have been independently audited.
+ """
+ import argparse
+@@ -18,13 +18,11 @@ import yaml
+ SHA = re.compile(r"^[0-9a-fA-F]{40}$")
+ DIGEST = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
+ 
+-# Legacy exception: the temporary ghost-sniffer lock-refresh workflow
+-# pushes a refreshed Cargo.lock to its feature branch. It is the only
+-# write permission in the tree; removing that workflow (or its push step)
+-# must remove this entry in the same change.
+-WRITE_EXCEPTIONS = {
+-    ("ghost-sniffer-lock-refresh.yml", "contents"),
+-}
++# No write permissions are allowlisted anywhere: the ghost-sniffer
++# lock-refresh workflow is read-only (refreshed lockfile is retained as
++# an artifact for manual commit), so the former contents:write exception
++# was removed in the same change that made it read-only.
++WRITE_EXCEPTIONS = set()
+ 
+ 
+ class _UniqueKeyLoader(yaml.SafeLoader):
+diff --git a/scripts/check_ci_test_coverage.py b/scripts/check_ci_test_coverage.py
+index cfda06a..236fdb2 100644
+--- a/scripts/check_ci_test_coverage.py
++++ b/scripts/check_ci_test_coverage.py
+@@ -76,50 +76,7 @@ _PENDING_REASON = (
+     "offline suite verified passing 2026-12-22; workflow wiring "
+     "pending .github/workflows push permission"
+ )
+-PENDING_WORKFLOW_WIRING = {
+-    "scripts/test_admin_disclosure_negative_180.py": _PENDING_REASON,
+-    "scripts/test_audit_ci_action_pins.py": _PENDING_REASON,
+-    "scripts/test_backtest_cost_gate.py": _PENDING_REASON,
+-    "scripts/test_check_ci_test_coverage.py": _PENDING_REASON,
+-    "scripts/test_check_ghost_keyless_consistency.py": _PENDING_REASON,
+-    "scripts/test_check_integrated_paper_release.py": _PENDING_REASON,
+-    "scripts/test_check_license_provenance.py": _PENDING_REASON,
+-    "scripts/test_check_market_data_contract.py": _PENDING_REASON,
+-    "scripts/test_check_master_integration.py": _PENDING_REASON,
+-    "scripts/test_check_operator_permissions.py": _PENDING_REASON,
+-    "scripts/test_check_p2p_release_evidence.py": _PENDING_REASON,
+-    "scripts/test_check_p2p_self_heal_health.py": _PENDING_REASON,
+-    "scripts/test_check_paper_ledger.py": _PENDING_REASON,
+-    "scripts/test_check_python_lock.py": _PENDING_REASON,
+-    "scripts/test_check_second_host_evidence.py": _PENDING_REASON,
+-    "scripts/test_check_second_host_matrix_evidence.py": _PENDING_REASON,
+-    "scripts/test_check_staging_config.py": _PENDING_REASON,
+-    "scripts/test_check_workflow_guardrails.py": _PENDING_REASON,
+-    "scripts/test_independent_paper_risk.py": _PENDING_REASON,
+-    "scripts/test_master_integration_preflight.py": _PENDING_REASON,
+-    "scripts/test_model_risk_review_pack.py": _PENDING_REASON,
+-    "scripts/test_p2p_benchmark.py": _PENDING_REASON,
+-    "scripts/test_p2p_fault_injection.py": _PENDING_REASON,
+-    "scripts/test_p2p_multihost_classification.py": _PENDING_REASON,
+-    "scripts/test_p2p_rejection_diagnostics.py": _PENDING_REASON,
+-    "scripts/test_p2p_soak_acceptance_176.py": _PENDING_REASON,
+-    "scripts/test_paper_e2e_integration.py": _PENDING_REASON,
+-    "scripts/test_paper_order_idempotency.py": _PENDING_REASON,
+-    "scripts/test_paper_order_journal.py": _PENDING_REASON,
+-    "scripts/test_paper_order_ledger.py": _PENDING_REASON,
+-    "scripts/test_run_p2p_wire_fuzz_smoke.py": _PENDING_REASON,
+-    "scripts/test_scan_committed_secrets.py": _PENDING_REASON,
+-    "scripts/test_soak_measurement_class_regression.py": _PENDING_REASON,
+-    "scripts/test_token_rotation.py": _PENDING_REASON,
+-    "scripts/test_summarize_p2p_soak_evidence.py": _PENDING_REASON,
+-    "scripts/test_validate_event_provenance.py": _PENDING_REASON,
+-    "scripts/test_validate_market_ticks.py": _PENDING_REASON,
+-    "scripts/test_validate_p2p_release_evidence.py": _PENDING_REASON,
+-    "scripts/test_verify_paper_service_dr_artifacts.py": _PENDING_REASON,
+-    "scripts/test_workstream_status_evidence.py": _PENDING_REASON,
+-    "tests/test_p2p_health_history_gates.py": _PENDING_REASON,
+-    "tests/test_paper_ledger_accounting_gates.py": _PENDING_REASON,
+-}
++PENDING_WORKFLOW_WIRING = {}
+ 
+ # Cargo manifests not built/tested by any workflow.
+ MANIFEST_ALLOWLIST = {
+@@ -128,12 +85,9 @@ MANIFEST_ALLOWLIST = {
+         "Cargo.lock; needs system GUI libraries absent from CI runners. "
+         "Its bin source lives in services/p2p-node/src/angel_desktop.rs."
+     ),
+-    "services/p2p-node/vendor/netlink-packet-core/Cargo.toml": (
+-        "vendored dependency (see vendor/netlink-packet-core/VENDOR.md); "
+-        "built and tested as a path dependency of services/p2p-node, "
+-        "whose manifest is exercised by ci.yml. It has no standalone "
+-        "CI job and must not be built outside the p2p-node lockfile."
+-    ),
++    # services/p2p-node/vendor/netlink-packet-core/Cargo.toml is no longer
++    # allowlisted: ci.yml cargo-tests it directly so the vendored pastey
++    # replacement runs its upstream unit tests/doctests.
+     "services/p2p-node/fuzz/Cargo.toml": (
+         "libFuzzer harnesses (cargo-fuzz/nightly, not a completed fuzz "
+         "campaign); decoder behaviour is exercised offline by "
