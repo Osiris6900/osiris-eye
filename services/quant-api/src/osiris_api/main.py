@@ -297,7 +297,8 @@ def phase7_offline_rl(p: dict[str, Any] = Body(...)):
 @app.post("/surveillance/trades/analyze")
 def phase7_trade_surveillance(p: dict[str, Any] = Body(...)):
     return guarded(trade_surveillance, p.get("events", []),
-                   p.get("cancel_ratio_threshold", 0.8), p.get("burst_window_seconds", 1.0))
+                   p.get("cancel_ratio_threshold", 0.8), p.get("burst_window_seconds", 1.0),
+                   jurisdiction=p.get("jurisdiction"))
 
 @app.post("/platform/data/lineage-audit")
 def phase8_lineage(p: dict[str, Any] = Body(...)):

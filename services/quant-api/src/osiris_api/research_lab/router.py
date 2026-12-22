@@ -357,6 +357,7 @@ def r_comp(p: dict[str, Any] = Body(...)):
     _require(p, "events")
     return compliance.review(p["events"], p.get("cancel_ratio_threshold", 0.8),
                              p.get("burst_window_s", 1.0),
+                             p.get("burst_min_events", 5),
                              jurisdiction=p.get("jurisdiction"))
 
 

@@ -6,7 +6,17 @@ namespaced per tenant and cannot be forged across tenants or escaped
 with path tricks, and quota consumption fails closed for unknown
 tenants/resources or amounts that would exceed the limit.  Every
 decision is appended to an audit log the caller can retain.
+
+#383 access-log slice: every decision -- allowed or denied, including
+failed registrations and key operations -- is appended to a hash-chained
+access log (monotonic ``seq``, ``prev_hash``, ``entry_hash``) so a
+retained log can be re-verified and silent edits, deletions or
+reordering of retained entries are detectable.  This is tamper-evidence
+for an in-process log, not immutable/WORM storage: durable retention
+remains a deployment/legal gate.
 """
+import hashlib
+import json
 import math
 import re
 from typing import Dict
@@ -22,28 +32,79 @@ class TenantGuard:
         self._quotas: Dict[str, Dict[str, float]] = {}
         self._usage: Dict[str, Dict[str, float]] = {}
         self.audit_log = []
+        self._audit_seq = 0
+        self._audit_head = "GENESIS"
+
+    @staticmethod
+    def _entry_hash(entry) -> str:
+        canonical = json.dumps(
+            {k: entry[k] for k in
+             ("seq", "tenant", "action", "allowed", "reason", "prev_hash")},
+            sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     def _log(self, tenant, action, allowed, reason):
-        self.audit_log.append({"tenant": tenant, "action": action,
-                               "allowed": allowed, "reason": reason})
+        # Log fields are coerced to bounded strings: an unhashable or
+        # oversized caller value must neither crash the guard nor bloat
+        # the retained log, and the denial must still be recorded.
+        self._audit_seq += 1
+        entry = {"seq": self._audit_seq,
+                 "tenant": str(tenant)[:128],
+                 "action": str(action)[:128],
+                 "allowed": bool(allowed), "reason": str(reason),
+                 "prev_hash": self._audit_head}
+        entry["entry_hash"] = self._entry_hash(entry)
+        self._audit_head = entry["entry_hash"]
+        self.audit_log.append(entry)
+
+    def verify_audit_log(self, entries=None) -> Dict:
+        """Re-verify the hash chain; truncation is reported, not hidden."""
+        rows = self.audit_log if entries is None else entries
+        if not isinstance(rows, (list, tuple)):
+            return {"pass": False, "reason": "invalid_log", "entries": 0,
+                    "truncated": False, "live_trading_authorized": False}
+        prev_hash, prev_seq = None, None
+        for row in rows:
+            if not isinstance(row, dict) or not all(
+                    k in row for k in ("seq", "tenant", "action", "allowed",
+                                       "reason", "prev_hash", "entry_hash")):
+                return {"pass": False, "reason": "malformed_entry",
+                        "entries": len(rows), "truncated": False,
+                        "live_trading_authorized": False}
+            if self._entry_hash(row) != row["entry_hash"]:
+                return {"pass": False, "reason": "entry_hash_mismatch",
+                        "entries": len(rows), "truncated": False,
+                        "live_trading_authorized": False}
+            if prev_hash is not None and (row["prev_hash"] != prev_hash
+                                          or row["seq"] != prev_seq + 1):
+                return {"pass": False, "reason": "chain_break",
+                        "entries": len(rows), "truncated": False,
+                        "live_trading_authorized": False}
+            prev_hash, prev_seq = row["entry_hash"], row["seq"]
+        truncated = bool(rows) and (rows[0]["seq"] != 1
+                                    or rows[0]["prev_hash"] != "GENESIS")
+        return {"pass": True, "reason": "ok", "entries": len(rows),
+                "truncated": truncated,
+                "head": prev_hash, "live_trading_authorized": False}
 
     def register(self, tenant: str, quotas: Dict[str, float]) -> Dict:
+        def deny(reason):
+            self._log(tenant, "register", False, reason)
+            return {"pass": False, "reason": reason,
+                    "live_trading_authorized": False}
+
         if not isinstance(tenant, str) or not _TENANT_RE.match(tenant):
-            return {"pass": False, "reason": "invalid_tenant_id",
-                    "live_trading_authorized": False}
+            return deny("invalid_tenant_id")
         if tenant in self._quotas:
-            return {"pass": False, "reason": "tenant_exists",
-                    "live_trading_authorized": False}
+            return deny("tenant_exists")
         if not isinstance(quotas, dict) or not quotas:
-            return {"pass": False, "reason": "quotas_required",
-                    "live_trading_authorized": False}
+            return deny("quotas_required")
         for resource, limit in quotas.items():
             if not isinstance(resource, str) or not resource.strip() \
                     or isinstance(limit, bool) \
                     or not isinstance(limit, (int, float)) \
                     or not math.isfinite(limit) or limit < 0:
-                return {"pass": False, "reason": "invalid_quota",
-                        "live_trading_authorized": False}
+                return deny("invalid_quota")
         self._quotas[tenant] = {r: float(v) for r, v in quotas.items()}
         self._usage[tenant] = {r: 0.0 for r in quotas}
         self._log(tenant, "register", True, "ok")
@@ -52,7 +113,7 @@ class TenantGuard:
 
     def authorize(self, tenant, resource_owner, action="access") -> Dict:
         """Cross-tenant access is denied; unknown tenants are denied."""
-        if tenant not in self._quotas:
+        if not isinstance(tenant, str) or tenant not in self._quotas:
             allowed, reason = False, "unknown_tenant"
         elif resource_owner != tenant:
             allowed, reason = False, "cross_tenant_denied"
@@ -72,9 +133,10 @@ class TenantGuard:
                     "live_execution": False,
                     "live_trading_authorized": False}
 
-        if tenant not in self._quotas:
+        if not isinstance(tenant, str) or tenant not in self._quotas:
             return deny("unknown_tenant")
-        if resource not in self._quotas[tenant]:
+        if not isinstance(resource, str) \
+                or resource not in self._quotas[tenant]:
             return deny("unknown_resource")
         if isinstance(amount, bool) \
                 or not isinstance(amount, (int, float)) \
@@ -94,17 +156,21 @@ class TenantGuard:
 
     def scoped_key(self, tenant, key) -> str:
         """Namespace a storage key; rejects escapes and forged prefixes."""
-        if tenant not in self._quotas:
+        if not isinstance(tenant, str) or tenant not in self._quotas:
+            self._log(tenant, "scoped_key", False, "unknown_tenant")
             raise ValueError("unknown tenant")
         if not isinstance(key, str) or not _KEY_RE.match(key) \
                 or ".." in key.split("/") or "//" in key \
                 or key.startswith("/") or ":" in key:
+            self._log(tenant, "scoped_key", False, "invalid_key")
             raise ValueError("invalid key")
+        self._log(tenant, "scoped_key", True, "ok")
         return f"{tenant}:{key}"
 
     def parse_scoped_key(self, tenant, scoped) -> Dict:
         """Verify a scoped key really belongs to ``tenant`` before use."""
-        if tenant not in self._quotas:
+        if not isinstance(tenant, str) or tenant not in self._quotas:
+            self._log(tenant, "parse_scoped_key", False, "unknown_tenant")
             return {"allowed": False, "reason": "unknown_tenant",
                     "fail_closed": True, "live_trading_authorized": False}
         prefix = f"{tenant}:"
@@ -114,10 +180,11 @@ class TenantGuard:
             return {"allowed": False, "reason": "foreign_or_unscoped_key",
                     "fail_closed": True, "live_trading_authorized": False}
         key = scoped[len(prefix):]
-        try:
-            self.scoped_key(tenant, key)
-        except ValueError:
+        if not _KEY_RE.match(key) or ".." in key.split("/") \
+                or "//" in key or key.startswith("/") or ":" in key:
+            self._log(tenant, "parse_scoped_key", False, "invalid_key")
             return {"allowed": False, "reason": "invalid_key",
                     "fail_closed": True, "live_trading_authorized": False}
+        self._log(tenant, "parse_scoped_key", True, "ok")
         return {"allowed": True, "reason": "ok", "key": key,
                 "fail_closed": False, "live_trading_authorized": False}
