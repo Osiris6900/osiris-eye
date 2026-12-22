@@ -22,6 +22,7 @@ from generate_dependency_sbom import build_sbom, load_cache, pypi_license_map
 ROOT = Path(__file__).resolve().parents[1]
 FILES = {"dependency-sbom.json", "dependency-sbom.json.sha256", "dependency-sbom-provenance.json"}
 INPUTS = (
+    "apps/angel-desktop/Cargo.lock",
     "apps/web/package-lock.json", "crates/native-feed/Cargo.lock",
     "crates/risk-kernel/Cargo.lock", "services/p2p-node/Cargo.lock",
     "services/quant-api/pyproject.toml", "services/quant-api/requirements-lock.txt",
@@ -131,7 +132,7 @@ def verify(files: dict[str, bytes], repository: Path, commit: str, candidate: st
     sidecar = (expected["sbom_sha256"] + "  dependency-sbom.json\n").encode()
     if files["dependency-sbom.json.sha256"] != sidecar:
         raise ValueError("SBOM digest sidecar mismatch")
-    # Recompute from Git objects, including all three Rust roots. A tampered
+    # Recompute from Git objects, including every Rust root. A tampered
     # SBOM with a newly computed self-consistent hash must still be rejected.
     with tempfile.TemporaryDirectory(prefix="osiris-sbom-source-") as temporary:
         root = Path(temporary)
@@ -144,7 +145,8 @@ def verify(files: dict[str, bytes], repository: Path, commit: str, candidate: st
             root / "services/p2p-node/Cargo.lock", root / "apps/web/package-lock.json",
             root / "services/quant-api/pyproject.toml", load_cache(root / CRATE_METADATA), True,
             lock, pypi_license_map(root / PYTHON_METADATA, lock),
-            additional_cargo_locks={name: root / name for name in INPUTS if name.startswith("crates/")},
+            additional_cargo_locks={name: root / name for name in INPUTS
+                                    if name.endswith("Cargo.lock") and name != "services/p2p-node/Cargo.lock"},
         )
     serialized = (json.dumps(reproduced, indent=2, sort_keys=True) + "\n").encode()
     if files["dependency-sbom.json"] != serialized or sbom != reproduced:

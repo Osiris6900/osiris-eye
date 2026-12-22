@@ -34,7 +34,8 @@ class RetainedSbomTests(unittest.TestCase):
             sbom = build_sbom(root / "services/p2p-node/Cargo.lock", root / "apps/web/package-lock.json",
                 root / "services/quant-api/pyproject.toml", load_cache(root / verifier.CRATE_METADATA), True,
                 lock, pypi_license_map(root / verifier.PYTHON_METADATA, lock),
-                additional_cargo_locks={name: root / name for name in verifier.INPUTS if name.startswith("crates/")})
+                additional_cargo_locks={name: root / name for name in verifier.INPUTS
+                                    if name.endswith("Cargo.lock") and name != "services/p2p-node/Cargo.lock"})
         cls.sbom = sbom
         serialized = (json.dumps(sbom, indent=2, sort_keys=True) + "\n").encode()
         metadata = (json.dumps(json.loads(source[verifier.CRATE_METADATA]), indent=2, sort_keys=True) + "\n").encode()

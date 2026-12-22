@@ -29,9 +29,9 @@ mod desktop {
     }
     struct AngelApp { state: Arc<Mutex<MarketState>> }
     impl eframe::App for AngelApp {
-        fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
             let state = self.state.lock().map(|s| s.clone()).unwrap_or_default();
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.heading(egui::RichText::new("OSIRIS EYE · ANGEL INTERFACE").color(egui::Color32::LIGHT_BLUE));
                     ui.add_space(24.0);
@@ -46,7 +46,7 @@ mod desktop {
                 ui.separator();
                 ui.small("Read-only public feed · no orders · no P2P peer telemetry");
             });
-            ctx.request_repaint_after(Duration::from_millis(200));
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
         }
     }
     async fn stream(state: Arc<Mutex<MarketState>>) {
@@ -86,7 +86,7 @@ mod desktop {
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         let task = runtime.spawn(stream(state.clone()));
         let result = eframe::run_native("Osiris Eye · Angel", eframe::NativeOptions::default(),
-            Box::new(move |_cc| Box::new(AngelApp { state: state.clone() })));
+            Box::new(move |_cc| Ok(Box::new(AngelApp { state: state.clone() }))));
         task.abort();
         result.map_err(|e| e.into())
     }

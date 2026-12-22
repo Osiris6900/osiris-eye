@@ -7,7 +7,7 @@
     "pinned_action_uses": 136,
     "workflow_files": 21,
     "advisory_inputs_match_worktree": true,
-    "advisory_source_commit": "8a917487c54d83ac9e5ebb2880bf73adb884c338",
+    "advisory_source_commit": "79c1a7142ff005d1d14c924c07ed8f2e7262ac41",
     "sbom_marks_python_unresolved": false,
     "python_lock_schema": "osiris.python-deployment-lock.v1",
     "cargo_versions": {
@@ -23,6 +23,7 @@
       "paste": []
     },
     "cargo_lockfiles": [
+      "apps/angel-desktop/Cargo.lock",
       "crates/native-feed/Cargo.lock",
       "crates/risk-kernel/Cargo.lock",
       "services/p2p-node/Cargo.lock",
