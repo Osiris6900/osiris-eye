@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -18,7 +19,9 @@ from urllib.parse import urlsplit
 
 REQUIRED = ("staging", "production")
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
-EVIDENCE_FIELDS = ("evidence_url", "commit_sha", "host_class", "recovered_healthy")
+EVIDENCE_FIELDS = ("evidence_url", "commit_sha", "host_class", "recovered_healthy",
+                   "evidence_sha256", "candidate_commit", "measured_rto_seconds",
+                   "measured_rpo_seconds", "independent_host", "host_fingerprint")
 
 
 def _valid_evidence_url(value: object) -> bool:
@@ -73,6 +76,20 @@ def validate(plan: dict) -> list[str]:
                     errors.append(f"{name} passed drill requires a host_class")
                 if env.get("recovered_healthy") is not True:
                     errors.append(f"{name} passed drill requires recovered_healthy true")
+                # #371: a URL alone is not a recovery measurement.
+                if not isinstance(env.get("evidence_sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", env["evidence_sha256"]):
+                    errors.append(f"{name} passed drill requires evidence_sha256 of downloaded bytes")
+                if not isinstance(env.get("candidate_commit"), str) or not re.fullmatch(r"[0-9a-f]{40}", env["candidate_commit"]):
+                    errors.append(f"{name} passed drill requires candidate_commit")
+                for key in ("measured_rto_seconds", "measured_rpo_seconds"):
+                    value = env.get(key)
+                    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                        errors.append(f"{name} passed drill requires finite {key}")
+                if env.get("independent_host") is not True:
+                    errors.append(f"{name} passed drill requires independent_host=true")
+                fingerprint = env.get("host_fingerprint")
+                if not isinstance(fingerprint, str) or len(fingerprint.strip()) < 8:
+                    errors.append(f"{name} passed drill requires host_fingerprint")
             else:
                 stale = [field for field in EVIDENCE_FIELDS if field in env]
                 if stale:

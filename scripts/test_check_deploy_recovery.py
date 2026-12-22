@@ -45,12 +45,38 @@ class DeployRecoveryTests(unittest.TestCase):
             "commit_sha": "a" * 40,
             "host_class": "github-hosted-ubuntu",
             "recovered_healthy": True,
+            "evidence_sha256": "b" * 64, "candidate_commit": "a" * 40,
+            "measured_rto_seconds": 120, "measured_rpo_seconds": 10,
+            "independent_host": True, "host_fingerprint": "host-fingerprint-1",
         }
 
     def test_passed_drill_accepts_fully_bound_evidence_reference_only(self):
         plan = self.plan()
         plan["environments"]["staging"].update(self.passed_env())
         self.assertEqual(validate(plan), [])
+
+    def passed(self):
+        plan = self.plan()
+        plan["environments"]["staging"].update(self.passed_env())
+        return plan
+
+    def test_passed_drill_accepts_measured_independent_evidence(self):
+        self.assertEqual(validate(self.passed()), [])
+
+    def test_passed_drill_url_alone_is_not_recovery_evidence(self):
+        plan = self.plan()
+        plan["environments"]["staging"].update(
+            drill_status="passed", evidence_url="https://github.com/example/repo/actions/runs/123")
+        errors = validate(plan)
+        for needle in ("evidence_sha256", "candidate_commit", "measured_rto_seconds",
+                       "measured_rpo_seconds", "independent_host", "host_fingerprint"):
+            self.assertTrue(any(needle in e for e in errors), needle)
+
+    def test_passed_drill_rejects_same_host_and_bad_measurements(self):
+        for key, bad in (("independent_host", False), ("measured_rto_seconds", -1),
+                         ("measured_rpo_seconds", float("inf")), ("evidence_sha256", "xyz")):
+            plan = self.passed(); plan["environments"]["staging"][key] = bad
+            self.assertTrue(validate(plan), (key, bad))
 
     def test_passed_drill_requires_commit_host_and_healthy_recovery(self):
         for field in ("commit_sha", "host_class", "recovered_healthy"):
