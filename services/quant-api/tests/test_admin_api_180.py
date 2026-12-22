@@ -394,11 +394,8 @@ def test_network_message_status_counts_and_hides_raw_rejection_text(client, tmp_
 def test_enrolled_registry_is_read_only_and_hides_key_material(client, tmp_path, monkeypatch):
     import sqlite3
 
-    from osiris_api.p2p_identity import (
-        P2PIdentityRegistry,
-        generate_node_identity,
-        sign_enrollment_challenge,
-    )
+    from osiris_api.p2p_identity import P2PIdentityRegistry
+    from p2p_client_fixture import generate_node_identity, sign_enrollment_challenge
 
     path = tmp_path / "nodes.sqlite3"
     trusted = generate_node_identity()
@@ -736,7 +733,8 @@ def test_operations_reports_node_version_and_paper_loss_gate(client, monkeypatch
     from decimal import Decimal
 
     from osiris_api.paper_execution import initialize_paper_account, set_kill_switch, submit_paper_order
-    from osiris_api.p2p_identity import P2PIdentityRegistry, generate_node_identity, sign_enrollment_challenge
+    from osiris_api.p2p_identity import P2PIdentityRegistry
+    from p2p_client_fixture import generate_node_identity, sign_enrollment_challenge
     from osiris_api.risk import RiskLimits
 
     path = tmp_path / "nodes.sqlite3"

@@ -6,6 +6,7 @@ from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from .auth_floor import shared_token_misconfiguration
 from .env_policy import is_development_env, is_weak_token
 from .integration_gate import router as verified_paper_gate_router
 from .data_store import ResearchStore
@@ -138,6 +139,8 @@ async def require_api_token(request: Request, call_next):
 
     if is_weak_token(configured_token):
         return JSONResponse(status_code=503, content={"detail": "API unavailable: OSIRIS_API_TOKEN is weak or a placeholder"})
+    if shared_token_misconfiguration(os.environ):
+        return JSONResponse(status_code=503, content={"detail": "API unavailable: OSIRIS_API_TOKEN must not be shared with an admin role token"})
     supplied = request.headers.get("authorization", "")
     expected = f"Bearer {configured_token}"
     # compare_digest rejects non-ASCII strings. Compare bytes so malformed

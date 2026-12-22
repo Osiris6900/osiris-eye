@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 import osiris_api.p2p_identity as identity
 import osiris_api.p2p_routes as routes
+from p2p_client_fixture import generate_node_identity, sign_enrollment_challenge
 
 
 @pytest.fixture
@@ -18,11 +19,11 @@ def registry_client(tmp_path, monkeypatch):
 
 
 def enrollment_payload(client):
-    node = identity.generate_node_identity()
+    node = generate_node_identity()
     challenge = client.post("/p2p/challenge").json()
     return {
         "public_key": node["public_key"],
-        "signature": identity.sign_enrollment_challenge(
+        "signature": sign_enrollment_challenge(
             node["private_key"], challenge["challenge_id"], challenge["nonce"], node["node_id"]
         ),
         "challenge_id": challenge["challenge_id"],
