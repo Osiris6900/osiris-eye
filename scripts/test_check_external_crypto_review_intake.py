@@ -1,12 +1,33 @@
 """Offline negative tests for T06 independent security review intake."""
 from __future__ import annotations
 
-import copy
+import datetime
 import unittest
 from check_external_crypto_review_intake import check
 
+SCOPE = {
+    "p2p_e2ee": True,
+    "identity_key_lifecycle": True,
+    "relay_bootstrap": True,
+    "replay_protection": True,
+    "threat_model": True,
+    "operational_security": True,
+    "paper_risk_boundary": True,
+    "supply_chain_ci_provenance": True,
+    "incident_handling": True,
+    "negative_tests": True,
+}
+
+
+def finding(fid="A-1", severity="high", status="open",
+            remediation_commit=None, retest_passed=False):
+    return {"id": fid, "severity": severity, "status": status,
+            "remediation_commit": remediation_commit,
+            "retest_passed": retest_passed}
+
 
 def sample():
+    """The honest not-commissioned template: example values, pending."""
     return {
         "schema": "osiris.external_crypto_review_intake.v1",
         "candidate_commit": "a" * 40,
@@ -16,13 +37,13 @@ def sample():
             "independence_attested": False,
             "conflicts_disclosed": False,
         },
-        "scope": {
-            "p2p_e2ee": True,
-            "identity_key_lifecycle": True,
-            "relay_bootstrap": True,
-            "replay_protection": True,
-            "threat_model": True,
+        "review": {
+            "review_date": None,
+            "methodology": None,
+            "exclusions": None,
+            "signature_verification": None,
         },
+        "scope": dict(SCOPE),
         "artifacts": [
             {"url": "https://example.invalid/not-a-real-audit.pdf",
              "sha256": "b" * 64, "kind": "signed_report"}
@@ -31,6 +52,32 @@ def sample():
         "decision": "pending",
         "paper_only": True,
     }
+
+
+def approval_sample(decision="approved"):
+    """Shape-complete approval declarations (still not verification)."""
+    data = sample()
+    data["candidate_commit"] = "0123456789abcdef0123456789abcdef01234567"
+    data["reviewer"] = {
+        "organization": "Independent Review LLP",
+        "lead": "Named Lead",
+        "independence_attested": True,
+        "conflicts_disclosed": True,
+    }
+    data["review"] = {
+        "review_date": (datetime.date.today() - datetime.timedelta(days=2)).isoformat(),
+        "methodology": "manual code review plus negative tests at frozen SHA",
+        "exclusions": "none",
+        "signature_verification": "operator verified detached signature out of band",
+    }
+    data["artifacts"] = [
+        {"url": "https://reports.reviewer-llp.co.uk/report.pdf",
+         "sha256": "0123456789abcdef" * 4, "kind": "signed_report"},
+        {"url": "https://reports.reviewer-llp.co.uk/findings.json",
+         "sha256": "fedcba9876543210" * 4, "kind": "finding_register"},
+    ]
+    data["decision"] = decision
+    return data
 
 
 class AuditIntakeTests(unittest.TestCase):
@@ -50,7 +97,7 @@ class AuditIntakeTests(unittest.TestCase):
 
     def test_valid_shape_never_grants_signoff(self):
         result = check(sample())
-        self.assertTrue(result["intake_valid"])
+        self.assertTrue(result["intake_valid"], result)
         self.assertFalse(result["independent_review_verified"])
         self.assertFalse(result["signed_report_cryptographically_verified"])
         self.assertFalse(result["t06_accepted"])
@@ -64,17 +111,26 @@ class AuditIntakeTests(unittest.TestCase):
             ("artifacts", []),
             ("scope", {}),
             ("reviewer", {}),
+            ("review", {}),
             ("findings", [{"id": "A", "severity": "critical", "status": "closed"}]),
+            ("findings", [finding(status="closed")]),
+            ("findings", [finding(remediation_commit="short")]),
+            ("findings", [finding(retest_passed="yes")]),
         ):
-            with self.subTest(field=field):
+            with self.subTest(field=field, value=value):
                 data = sample()
                 data[field] = value
                 self.assertFalse(check(data)["intake_valid"])
 
     def test_missing_scope_and_unsafe_urls_fail(self):
+        for field in SCOPE:
+            with self.subTest(scope=field):
+                data = sample()
+                data["scope"][field] = False
+                self.assertIn("incomplete_scope", check(data)["failures"])
         data = sample()
-        data["scope"]["replay_protection"] = False
-        self.assertFalse(check(data)["intake_valid"])
+        del data["scope"]["paper_risk_boundary"]
+        self.assertIn("invalid_scope", check(data)["failures"])
         data = sample()
         data["artifacts"][0]["url"] = "http://example.invalid"
         self.assertFalse(check(data)["intake_valid"])
@@ -82,57 +138,122 @@ class AuditIntakeTests(unittest.TestCase):
         data["artifacts"][0]["sha256"] = "bad"
         self.assertFalse(check(data)["intake_valid"])
 
-    def test_approved_claim_still_cannot_certify_independence(self):
+    def test_duplicate_findings_and_artifacts_fail(self):
         data = sample()
-        data["decision"] = "approved"
-        data["reviewer"]["independence_attested"] = True
-        data["reviewer"]["conflicts_disclosed"] = True
-        result = check(data)
-        self.assertTrue(result["intake_valid"])
+        data["findings"] = [finding(), finding(severity="low")]
+        self.assertIn("duplicate_finding_id", check(data)["failures"])
+        data = approval_sample()
+        data["artifacts"][1]["url"] = data["artifacts"][0]["url"]
+        self.assertIn("duplicate_artifact_url", check(data)["failures"])
+        data = approval_sample()
+        data["artifacts"][1]["sha256"] = data["artifacts"][0]["sha256"]
+        self.assertIn("duplicate_artifact_digest", check(data)["failures"])
+
+    def test_approved_claim_still_cannot_certify_independence(self):
+        result = check(approval_sample())
+        self.assertTrue(result["intake_valid"], result)
         self.assertFalse(result["t06_accepted"])
         self.assertFalse(result["independent_review_verified"])
+        self.assertFalse(result["signed_report_cryptographically_verified"])
+        self.assertFalse(result["live_trading_authorized"])
+
+    def test_template_placeholders_cannot_ride_an_approval(self):
+        # The exact pre-hardening hole: flip the blank template to approved
+        # with attestation booleans and it used to validate.
+        for decision in ("approved", "approved_with_remediation"):
+            with self.subTest(decision=decision):
+                data = sample()
+                data["decision"] = decision
+                data["reviewer"].update(
+                    independence_attested=True, conflicts_disclosed=True)
+                result = check(data)
+                self.assertFalse(result["intake_valid"])
+                for failure in (
+                    "approval_rejects_placeholder_reviewer",
+                    "approval_rejects_placeholder_candidate_commit",
+                    "approval_rejects_placeholder_artifact",
+                    "approval_requires_finding_register",
+                    "approval_requires_valid_review_date",
+                    "approval_requires_methodology",
+                    "approval_requires_exclusions",
+                    "approval_requires_signature_verification",
+                ):
+                    self.assertIn(failure, result["failures"])
+
+    def test_approval_requires_dated_review_record(self):
+        for field, value, failure in (
+            ("review_date", "20 Dec 2026", "approval_requires_valid_review_date"),
+            ("review_date", "2999-01-01", "approval_requires_valid_review_date"),
+            ("review_date", None, "approval_requires_valid_review_date"),
+            ("methodology", "  ", "approval_requires_methodology"),
+            ("methodology", "TBD", "approval_requires_methodology"),
+            ("exclusions", None, "approval_requires_exclusions"),
+            ("signature_verification", "placeholder",
+             "approval_requires_signature_verification"),
+        ):
+            with self.subTest(field=field, value=value):
+                data = approval_sample()
+                data["review"][field] = value
+                self.assertIn(failure, check(data)["failures"])
 
     def test_approval_declarations_require_independence_and_disclosure(self):
         for decision in ("approved", "approved_with_remediation"):
             for field in ("independence_attested", "conflicts_disclosed"):
                 with self.subTest(decision=decision, field=field):
-                    data = sample()
-                    data["decision"] = decision
-                    data["reviewer"].update(independence_attested=True, conflicts_disclosed=True)
+                    data = approval_sample(decision)
                     data["reviewer"][field] = False
                     result = check(data)
                     self.assertFalse(result["intake_valid"])
                     self.assertIn("approval_requires_" + field, result["failures"])
 
-    def test_approval_declarations_require_signed_report(self):
+    def test_approval_declarations_require_signed_report_and_register(self):
         for decision in ("approved", "approved_with_remediation"):
             with self.subTest(decision=decision):
-                data = sample()
-                data["decision"] = decision
-                data["reviewer"].update(independence_attested=True, conflicts_disclosed=True)
-                data["artifacts"][0]["kind"] = "finding_register"
-                result = check(data)
-                self.assertFalse(result["intake_valid"])
-                self.assertIn("approval_requires_signed_report", result["failures"])
+                data = approval_sample(decision)
+                data["artifacts"] = [data["artifacts"][1]]
+                self.assertIn("approval_requires_signed_report",
+                              check(data)["failures"])
+                data = approval_sample(decision)
+                data["artifacts"] = [data["artifacts"][0]]
+                self.assertIn("approval_requires_finding_register",
+                              check(data)["failures"])
 
-    def test_unconditional_approval_rejects_open_critical_high_findings(self):
+    def test_unconditional_approval_rejects_unresolved_critical_high(self):
         for severity in ("critical", "high"):
-            with self.subTest(severity=severity):
-                data = sample()
-                data["decision"] = "approved"
-                data["reviewer"].update(independence_attested=True, conflicts_disclosed=True)
-                data["findings"] = [{"id": "A-1", "severity": severity, "status": "open"}]
-                result = check(data)
-                self.assertFalse(result["intake_valid"])
-                self.assertIn("approved_with_open_critical_high_findings", result["failures"])
+            for status in ("open", "accepted"):
+                with self.subTest(severity=severity, status=status):
+                    data = approval_sample()
+                    data["findings"] = [finding(severity=severity, status=status)]
+                    result = check(data)
+                    self.assertFalse(result["intake_valid"])
+                    self.assertIn("approved_with_open_critical_high_findings",
+                                  result["failures"])
+
+    def test_mitigated_critical_high_requires_fix_commit_and_retest(self):
+        for remediation, retest in (
+            (None, True), ("a" * 40, True),
+            ("0123456789abcdef0123456789abcdef01234567", False),
+        ):
+            with self.subTest(remediation=remediation, retest=retest):
+                data = approval_sample()
+                data["findings"] = [finding(
+                    status="mitigated", remediation_commit=remediation,
+                    retest_passed=retest)]
+                self.assertIn(
+                    "mitigated_critical_high_requires_remediation_and_retest",
+                    check(data)["failures"])
+        data = approval_sample()
+        data["findings"] = [finding(
+            status="mitigated",
+            remediation_commit="0123456789abcdef0123456789abcdef01234567",
+            retest_passed=True)]
+        self.assertTrue(check(data)["intake_valid"], check(data))
 
     def test_conditional_review_preserves_honest_open_findings_without_acceptance(self):
-        data = sample()
-        data["decision"] = "approved_with_remediation"
-        data["reviewer"].update(independence_attested=True, conflicts_disclosed=True)
-        data["findings"] = [{"id": "A-1", "severity": "high", "status": "open"}]
+        data = approval_sample("approved_with_remediation")
+        data["findings"] = [finding()]
         result = check(data)
-        self.assertTrue(result["intake_valid"])
+        self.assertTrue(result["intake_valid"], result)
         self.assertFalse(result["t06_accepted"])
         self.assertFalse(result["independent_review_verified"])
         self.assertFalse(result["signed_report_cryptographically_verified"])

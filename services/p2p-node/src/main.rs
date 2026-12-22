@@ -1485,13 +1485,16 @@ fn load_or_create_transport_key() -> Result<TransportKeyPair, Box<dyn Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(".osiris-transport-key"));
     if path.exists() {
-        let bytes = read_private_file(&path)?;
-        let key: [u8; 32] = bytes.try_into()
+        // read_private_file refuses group/other-readable key files;
+        // Zeroizing scrubs the buffer on drop (#323).
+        let bytes = zeroize::Zeroizing::new(read_private_file(&path)?);
+        let key: [u8; 32] = bytes.as_slice().try_into()
             .map_err(|_| "transport key file must contain exactly 32 bytes")?;
-        return Ok(TransportKeyPair::from_private_bytes(key));
+        return Ok(TransportKeyPair::from_private_bytes(zeroize::Zeroizing::new(key)));
     }
     let key = TransportKeyPair::generate();
-    write_new_private_file(&path, &key.private_bytes())?;
+    // write_new_private_file creates with mode 0600 from the first byte.
+    write_new_private_file(&path, &*key.private_bytes())?;
     Ok(key)
 }
 
