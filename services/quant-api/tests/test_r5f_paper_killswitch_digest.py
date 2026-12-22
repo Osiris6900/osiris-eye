@@ -253,7 +253,11 @@ def test_missing_or_separator_instrument_rejected(gate_env):
     del payload["observation"]["instrument"]
     assert gate_env.post("/platform/integration/paper-gate",
                          json=payload).status_code == 422
-    payload = _gate_request(obs_instrument="BTC|USD",
+    # Dummy artifacts: the hash helpers themselves now reject
+    # separator instruments; parse must 422 before any artifact check.
+    payload = _gate_request(obs_artifact="c" * 64,
+                            intent_artifact="d" * 64,
+                            obs_instrument="BTC|USD",
                             intent_instrument="BTC|USD")
     assert gate_env.post("/platform/integration/paper-gate",
                          json=payload).status_code == 422
