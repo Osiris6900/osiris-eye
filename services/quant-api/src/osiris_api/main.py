@@ -80,6 +80,8 @@ async def _redacted_unhandled_exception(request: Request, exc: Exception):
 app.include_router(verified_paper_gate_router)
 app.include_router(signed_paper_signal_router)
 app.include_router(intelligence_router)
+from .systems_status_routes import router as systems_status_router
+app.include_router(systems_status_router)
 from .control_plane.api import router as control_plane_router
 app.include_router(control_plane_router)
 
