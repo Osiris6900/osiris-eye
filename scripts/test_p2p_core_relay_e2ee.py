@@ -301,6 +301,31 @@ def run(binary_dir: Path | None, timeout: float, evidence: dict) -> None:
             stop_all(processes)
 
 
+def run_sustained_relay_receipts(binary_dir: Path | None) -> None:
+    """Transitive CI wiring for the sustained relay receipts harness (#725).
+
+    The harness (scripts/test_p2p_sustained_relay_receipts.py) has no direct
+    ci.yml step yet because the automation GitHub App cannot push
+    .github/workflows changes; the direct step is prepared in
+    docs/CI_WORKFLOW_WIRING_PENDING.md for an owner push. Until then this
+    already-gating suite executes it as a subprocess so a regression in
+    sustained receipt delivery or relay failure/recovery fails CI. Scope
+    stays same-host multi-process loopback only; no gate is promoted.
+    """
+    command = [sys.executable,
+               str(ROOT / "scripts" / "test_p2p_sustained_relay_receipts.py")]
+    if binary_dir is not None:
+        command += ["--binary-dir", str(binary_dir)]
+    completed = subprocess.run(
+        command, cwd=ROOT, capture_output=True, text=True, timeout=900)
+    sys.stdout.write(completed.stdout)
+    sys.stderr.write(completed.stderr)
+    if completed.returncode != 0:
+        raise RuntimeError(
+            "sustained relay receipts harness failed with exit code "
+            f"{completed.returncode}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary-dir", type=Path)
@@ -321,7 +346,11 @@ def main() -> int:
     exit_code = 0
     try:
         run(args.binary_dir, args.timeout, evidence)
-    except (OSError, RuntimeError, TimeoutError, AssertionError) as error:
+        run_sustained_relay_receipts(args.binary_dir)
+        evidence["sustained_relay_receipts"] = "passed_transitive_ci_wiring"
+    except (OSError, RuntimeError, TimeoutError, AssertionError,
+            subprocess.SubprocessError) as error:
+        evidence["status"] = "failed"
         evidence["error"] = str(error)
         print(f"FAIL: {error}", file=sys.stderr, flush=True)
         exit_code = 1
