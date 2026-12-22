@@ -65,6 +65,7 @@ ENGINEERING_CHECKS = [
     ("vendor-intake", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_vendor_entitlement_evidence.py"], None),
     ("issue-close-readiness", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_issue_close_readiness.py"], None),
     ("network-bootstrap", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_network_bootstrap.py"], None),
+    ("gate-ghost-keyless", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_gate_ghost_keyless_evidence.py"], None),
     ("frontend-typecheck", ["npm", "run", "typecheck"], "apps/web"),
     ("frontend-tests", ["npm", "test"], "apps/web"),
     ("frontend-build", ["npm", "run", "build"], "apps/web"),

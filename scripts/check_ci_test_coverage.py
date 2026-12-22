@@ -116,6 +116,12 @@ PENDING_WORKFLOW_WIRING = {
         "docs/CI_WORKFLOW_WIRING_PENDING.md"
     ),
     "scripts/test_paper_demo.py": _PENDING_REASON,
+    "scripts/test_gate_ghost_keyless_evidence.py": (
+        "offline suite verified passing 2026-12-23 and exercised by the "
+        "verify_all.py engineering profile (gate-ghost-keyless check); "
+        "direct workflow step pending .github/workflows push permission, "
+        "see docs/GATE_GHOST_KEYLESS.md"
+    ),
 }
 
 # Cargo manifests not built/tested by any workflow.
