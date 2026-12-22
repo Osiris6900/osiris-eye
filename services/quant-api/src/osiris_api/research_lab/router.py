@@ -39,7 +39,7 @@ from . import (reconcile, registry, shadow, lineage, liquidity, signals, drift,
                risk, tca, attribution, command,
                capital, lifecycle, clock, quality, secrets, iam, deploy, compliance)
 from . import (adversarial, backtest_integrity, calendar, causal, derivatives,
-               federated, health, invariants, tenancy)
+               expansion_next, federated, health, invariants, tenancy)
 
 router = APIRouter(prefix="/research-lab", tags=["research-lab"])
 _reg = registry.ExperimentRegistry()
@@ -920,3 +920,324 @@ def r_strategy_get(p: dict[str, Any] = Body(...)):
     if record is None:
         raise HTTPException(status_code=404, detail="strategy_not_found")
     return {**record, **_FLAGS}
+
+
+# --- #728 expansion-next wiring (#413/#414/#415) ---------------------------
+# expansion_next primitives were merged unwired; they are now exposed only
+# under /gated/ (read_research; viewer 403 before validation, like every
+# gated route above).  Same input rules: unknown/missing fields 422,
+# thresholds (band, tolerance, budgets, min_observations, ...) stated
+# explicitly instead of silently defaulting, bool/NaN/string numbers and
+# padded identifiers rejected, list sizes capped, vacuous inputs 422.
+# Domain verdicts (budget exceeded, arbitrage found, denied capability)
+# stay 200 fail-closed verdicts from the primitive.  Paper-only: no route
+# routes, connects, bills, or promotes; live_trading_authorized is false.
+
+
+def _int_field(p: dict, field: str, lo: int, hi: int) -> None:
+    if isinstance(p[field], bool) or not isinstance(p[field], int) \
+            or not lo <= p[field] <= hi:
+        _bad(f"{field} must be an integer in [{lo}, {hi}]")
+
+
+def _check_purged_kfold(p: dict) -> None:
+    # Output is n_splits train lists of up to n_samples indices; cap both.
+    _int_field(p, "n_samples", 2, 2000)
+    _int_field(p, "n_splits", 2, 50)
+    _int_field(p, "label_horizon", 0, 2000)
+    _int_field(p, "embargo", 0, 2000)
+
+
+def _check_deflated_sharpe(p: dict) -> None:
+    _strict_numbers(p["trial_sharpes"], "trial_sharpes")
+    _int_field(p, "n_observations", 3, 10_000_000)
+    _scalar_numbers(p, "selected_sharpe", "skew", "kurtosis")
+
+
+def _check_shadow(p: dict) -> None:
+    _strict_numbers(p["champion_losses"], "champion_losses")
+    _strict_numbers(p["challenger_losses"], "challenger_losses")
+    _int_field(p, "min_observations", 2, _MAX_LIST)
+
+
+@router.post("/gated/expansion/purged-kfold-splits", dependencies=_GATED)
+def r_exp_purged_kfold(p: dict[str, Any] = Body(...)):
+    _fields(p, ("n_samples", "n_splits", "label_horizon", "embargo"))
+    _check_purged_kfold(p)
+    return _guarded(expansion_next.purged_kfold_splits, p["n_samples"],
+                    p["n_splits"], label_horizon=p["label_horizon"],
+                    embargo=p["embargo"])
+
+
+@router.post("/gated/expansion/deflated-sharpe", dependencies=_GATED)
+def r_exp_deflated_sharpe(p: dict[str, Any] = Body(...)):
+    # Moments stated explicitly: assumed normality must not be silent.
+    _fields(p, ("selected_sharpe", "trial_sharpes", "n_observations",
+                "skew", "kurtosis"))
+    _check_deflated_sharpe(p)
+    return _guarded(expansion_next.deflated_sharpe,
+                    selected_sharpe=p["selected_sharpe"],
+                    trial_sharpes=p["trial_sharpes"],
+                    n_observations=p["n_observations"], skew=p["skew"],
+                    kurtosis=p["kurtosis"])
+
+
+@router.post("/gated/expansion/champion-challenger-shadow",
+             dependencies=_GATED)
+def r_exp_shadow(p: dict[str, Any] = Body(...)):
+    _fields(p, ("champion_losses", "challenger_losses",
+                "min_observations"))
+    _check_shadow(p)
+    return _guarded(expansion_next.champion_challenger_shadow,
+                    p["champion_losses"], p["challenger_losses"],
+                    min_observations=p["min_observations"])
+
+
+@router.post("/gated/expansion/portfolio-risk-contributions",
+             dependencies=_GATED)
+def r_exp_risk_contributions(p: dict[str, Any] = Body(...)):
+    _fields(p, ("labels", "weights", "covariance"))
+    # Covariance validation is O(n^3) (Cholesky); cap the dimension.
+    _capped_list(p["labels"], "labels", max_len=100)
+    for label in p["labels"]:
+        _clean_id(label, "labels[]")
+    _strict_numbers(p["weights"], "weights", max_len=100)
+    _capped_list(p["covariance"], "covariance", max_len=100)
+    for row in p["covariance"]:
+        _strict_numbers(row, "covariance[]", max_len=100)
+    return _guarded(expansion_next.portfolio_risk_contributions,
+                    p["labels"], p["weights"], p["covariance"])
+
+
+@router.post("/gated/expansion/rebalance-plan", dependencies=_GATED)
+def r_exp_rebalance(p: dict[str, Any] = Body(...)):
+    # Band/cost/value explicit: a silently assumed cost understates churn.
+    _fields(p, ("current", "target", "band", "cost_bps",
+                "portfolio_value"))
+    _clean_map(p["current"], "current")
+    _clean_map(p["target"], "target")
+    _scalar_numbers(p, "band", "cost_bps", "portfolio_value")
+    return _guarded(expansion_next.rebalance_plan, p["current"],
+                    p["target"], band=p["band"], cost_bps=p["cost_bps"],
+                    portfolio_value=p["portfolio_value"])
+
+
+@router.post("/gated/expansion/options-chain-arbitrage",
+             dependencies=_GATED)
+def r_exp_options_chain(p: dict[str, Any] = Body(...)):
+    _fields(p, ("quotes", "spot", "rate", "years", "dividend_yield",
+                "tolerance"))
+    _capped_list(p["quotes"], "quotes", max_len=1000)
+    for quote in p["quotes"]:
+        if not isinstance(quote, dict) \
+                or set(quote) != {"strike", "call", "put"}:
+            _bad("quotes[] must be an object with strike/call/put only")
+        _scalar_numbers(quote, "strike", "call", "put")
+    _scalar_numbers(p, "spot", "rate", "years", "dividend_yield",
+                    "tolerance")
+    return _guarded(expansion_next.options_chain_arbitrage, p["quotes"],
+                    spot=p["spot"], rate=p["rate"], years=p["years"],
+                    dividend_yield=p["dividend_yield"],
+                    tolerance=p["tolerance"])
+
+
+@router.post("/gated/expansion/futures-basis-roll", dependencies=_GATED)
+def r_exp_futures_basis(p: dict[str, Any] = Body(...)):
+    _fields(p, ("spot", "front_price", "front_days", "rate",
+                "dividend_yield"), ("next_price", "next_days"))
+    if ("next_price" in p) != ("next_days" in p):
+        _bad("next_price and next_days must be supplied together")
+    _scalar_numbers(p, "spot", "front_price", "front_days", "rate",
+                    "dividend_yield", "next_price", "next_days")
+    return _guarded(expansion_next.futures_basis_roll, spot=p["spot"],
+                    front_price=p["front_price"],
+                    front_days=p["front_days"], rate=p["rate"],
+                    dividend_yield=p["dividend_yield"],
+                    next_price=p.get("next_price"),
+                    next_days=p.get("next_days"))
+
+
+@router.post("/gated/expansion/sandbox-capability-negotiation",
+             dependencies=_GATED)
+def r_exp_sandbox(p: dict[str, Any] = Body(...)):
+    _fields(p, ("venues", "requested"))
+    _capped_list(p["venues"], "venues", max_len=100)
+    for venue in p["venues"]:
+        if not isinstance(venue, dict) \
+                or set(venue) != {"name", "mode", "capabilities"}:
+            _bad("venues[] must be an object with name/mode/capabilities")
+        _clean_id(venue["name"], "venues[].name")
+        _clean_id(venue["mode"], "venues[].mode")
+        if not isinstance(venue["capabilities"], dict) \
+                or len(venue["capabilities"]) > 100:
+            _bad("venues[].capabilities must be an object")
+        for capability, granted in venue["capabilities"].items():
+            _clean_id(capability, "capabilities key")
+            if not isinstance(granted, bool):
+                _bad("capabilities values must be booleans")
+    _capped_list(p["requested"], "requested", max_len=100)
+    for capability in p["requested"]:
+        _clean_id(capability, "requested[]")
+    return _guarded(expansion_next.sandbox_capability_negotiation,
+                    p["venues"], p["requested"])
+
+
+@router.post("/gated/expansion/dp-budget-accountant", dependencies=_GATED)
+def r_exp_dp_budget(p: dict[str, Any] = Body(...)):
+    _fields(p, ("rounds", "epsilon_budget", "delta_budget"))
+    # Zero rounds "within budget" would be vacuous privacy evidence.
+    _capped_list(p["rounds"], "rounds")
+    for round_ in p["rounds"]:
+        if not isinstance(round_, dict) or "epsilon" not in round_ \
+                or not set(round_) <= {"epsilon", "delta"}:
+            _bad("rounds[] must be an object with epsilon and optional "
+                 "delta only")
+        _scalar_numbers(round_, "epsilon", "delta")
+    _scalar_numbers(p, "epsilon_budget", "delta_budget")
+    return _guarded(expansion_next.dp_budget_accountant, p["rounds"],
+                    epsilon_budget=p["epsilon_budget"],
+                    delta_budget=p["delta_budget"])
+
+
+@router.post("/gated/expansion/gaussian-mechanism-sigma",
+             dependencies=_GATED)
+def r_exp_gaussian_sigma(p: dict[str, Any] = Body(...)):
+    _fields(p, ("sensitivity", "epsilon", "delta"))
+    _scalar_numbers(p, "sensitivity", "epsilon", "delta")
+    return _guarded(expansion_next.gaussian_mechanism_sigma,
+                    sensitivity=p["sensitivity"], epsilon=p["epsilon"],
+                    delta=p["delta"])
+
+
+@router.post("/gated/expansion/secure-aggregation-check",
+             dependencies=_GATED)
+def r_exp_secure_aggregation(p: dict[str, Any] = Body(...)):
+    _fields(p, ("participants", "expected_ids", "tolerance",
+                "synthetic_harness"))
+    # The harness takes plain vectors so mask cancellation is checkable;
+    # a real deployment's server must never see them.  Require the caller
+    # to state this is synthetic data, never real contributions.
+    if p["synthetic_harness"] is not True:
+        _bad("synthetic_harness must be true: plain vectors are accepted "
+             "only for synthetic harness data")
+    _capped_list(p["participants"], "participants", max_len=100)
+    for participant in p["participants"]:
+        if not isinstance(participant, dict) \
+                or set(participant) != {"id", "plain", "masked"}:
+            _bad("participants[] must be an object with id/plain/masked")
+        _clean_id(participant["id"], "participants[].id")
+        _strict_numbers(participant["plain"], "plain", max_len=1000)
+        _strict_numbers(participant["masked"], "masked", max_len=1000)
+    _capped_list(p["expected_ids"], "expected_ids", max_len=100)
+    for participant_id in p["expected_ids"]:
+        _clean_id(participant_id, "expected_ids[]")
+    _scalar_numbers(p, "tolerance")
+    return _guarded(expansion_next.secure_aggregation_check,
+                    p["participants"], expected_ids=p["expected_ids"],
+                    tolerance=p["tolerance"])
+
+
+@router.post("/gated/expansion/causal-sensitivity-evalue",
+             dependencies=_GATED)
+def r_exp_evalue(p: dict[str, Any] = Body(...)):
+    _fields(p, ("risk_ratio",), ("ci_limit",))
+    _scalar_numbers(p, "risk_ratio", "ci_limit")
+    return _guarded(expansion_next.causal_sensitivity_evalue,
+                    p["risk_ratio"], ci_limit=p.get("ci_limit"))
+
+
+@router.post("/gated/expansion/adversarial-trace-fuzz",
+             dependencies=_GATED)
+def r_exp_trace_fuzz(p: dict[str, Any] = Body(...)):
+    _fields(p, ("seed", "trials", "max_exposure"))
+    _int_field(p, "seed", -(2 ** 31), 2 ** 31)
+    # Each trial runs the invariant checker; cap well below the
+    # primitive's own bound so one request cannot monopolise the process.
+    _int_field(p, "trials", 1, 1000)
+    _scalar_numbers(p, "max_exposure")
+    return _guarded(expansion_next.adversarial_trace_fuzz,
+                    seed=p["seed"], trials=p["trials"],
+                    max_exposure=p["max_exposure"])
+
+
+@router.post("/gated/validate-experiment", dependencies=_GATED)
+def r_validate_experiment(p: dict[str, Any] = Body(...)):
+    """Composite experiment validation over the #728 primitives.
+
+    An experiment is eligible for human review only if purged/embargoed
+    splits exist (no label-overlap leakage), the deflated Sharpe clears
+    the caller-stated ``min_deflated_sharpe`` (selection bias accounted),
+    and the challenger beats the champion in shadow.  Validation only:
+    nothing is recorded, promoted, or routed -- ``promoted`` and
+    ``recorded`` stay False and human approval remains required.  The
+    returned experiment_id is the registry hash of ``config`` so the
+    verdict can be bound to the exact config later recorded.
+    """
+    _fields(p, ("config", "n_samples", "n_splits", "label_horizon",
+                "embargo", "selected_sharpe", "trial_sharpes",
+                "n_observations", "skew", "kurtosis", "champion_losses",
+                "challenger_losses", "min_observations",
+                "min_deflated_sharpe"))
+    if not isinstance(p["config"], dict) or not p["config"]:
+        _bad("config must be a non-empty object")
+    _finite_json(p["config"], "config")
+    _check_purged_kfold(p)
+    _check_deflated_sharpe(p)
+    _check_shadow(p)
+    _scalar_numbers(p, "min_deflated_sharpe")
+    if not 0 < p["min_deflated_sharpe"] <= 1:
+        _bad("min_deflated_sharpe must be in (0, 1]")
+    splits = expansion_next.purged_kfold_splits(
+        p["n_samples"], p["n_splits"],
+        label_horizon=p["label_horizon"], embargo=p["embargo"])
+    deflated = expansion_next.deflated_sharpe(
+        selected_sharpe=p["selected_sharpe"],
+        trial_sharpes=p["trial_sharpes"],
+        n_observations=p["n_observations"], skew=p["skew"],
+        kurtosis=p["kurtosis"])
+    shadow = expansion_next.champion_challenger_shadow(
+        p["champion_losses"], p["challenger_losses"],
+        min_observations=p["min_observations"])
+    checks = {
+        "purged_kfold": {"ok": splits["ok"],
+                         "verdict": splits["verdict"],
+                         "n_splits": splits.get("n_splits")},
+        "deflated_sharpe": {
+            "ok": bool(deflated["ok"] and deflated["deflated_sharpe"]
+                       is not None
+                       and deflated["deflated_sharpe"]
+                       >= p["min_deflated_sharpe"]),
+            "verdict": deflated["verdict"],
+            "deflated_sharpe": deflated.get("deflated_sharpe"),
+            "min_deflated_sharpe": p["min_deflated_sharpe"],
+            "expected_max_null_sharpe":
+                deflated.get("expected_max_null_sharpe"),
+            "n_trials": deflated.get("n_trials"),
+            "selection_bias_likely":
+                deflated.get("selection_bias_likely")},
+        "champion_challenger_shadow": {
+            "ok": bool(shadow["ok"] and shadow["verdict"]
+                       == "challenger_eligible_for_human_review"),
+            "verdict": shadow["verdict"],
+            "observations": shadow.get("observations"),
+            "mean_loss_improvement":
+                shadow.get("mean_loss_improvement"),
+            "promoted": False},
+    }
+    failed = sorted(name for name, check in checks.items()
+                    if not check["ok"])
+    eligible = not failed
+    return {
+        "ok": eligible,
+        "verdict": "eligible_for_human_review" if eligible
+                   else "not_eligible",
+        "failed_checks": failed,
+        "checks": checks,
+        "experiment_id": _guarded(registry.experiment_id_for,
+                                  p["config"]),
+        "recorded": False,
+        "promoted": False,
+        "human_approval_required": True,
+        "paper_only": True,
+        **_FLAGS,
+    }
