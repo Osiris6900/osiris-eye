@@ -6,6 +6,7 @@ import os
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 
 from .adapters.ultra_fast_feed import OSIRISUltraFastAdapter
+from .env_policy import is_weak_token
 
 router = APIRouter()
 
@@ -34,7 +35,10 @@ async def websocket_ticks(websocket: WebSocket, symbol: str):
     # HTTP middleware does not protect websocket handshakes.
     token = os.getenv("OSIRIS_API_TOKEN", "")
     supplied = websocket.headers.get("authorization", "")
-    if len(token) < 16 or not hmac.compare_digest(
+    # Same weak/placeholder refusal as the HTTP middleware (#373): a
+    # 16+-char placeholder must not become valid just because this is a
+    # websocket handshake instead of an HTTP request.
+    if len(token) < 16 or is_weak_token(token) or not hmac.compare_digest(
             supplied.encode("utf-8"), f"Bearer {token}".encode("utf-8")):
         await websocket.close(code=1008)
         return

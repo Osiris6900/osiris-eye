@@ -175,6 +175,7 @@ class IdentityService:
                 "enroll_until": now + 600,
                 "counter": -1,
                 "failures": 0,
+                "lockouts": 0,
                 "locked_until": 0,
             }
             for collection, key, value in (
@@ -228,10 +229,21 @@ class IdentityService:
             if matched is None:
                 state["failures"] += 1
                 if state["failures"] >= 5:
-                    state.update(locked_until=now + 300, failures=0)
+                    # Escalating lockout: repeated lockouts without an
+                    # intervening success double the wait (300s -> 3600s
+                    # cap), so a guessing loop cannot settle into a steady
+                    # 5-tries-per-5-minutes cadence forever. Legacy states
+                    # without the counter start at the first tier.
+                    lockouts = state.get("lockouts", 0)
+                    if type(lockouts) is not int or lockouts < 0:
+                        lockouts = 0
+                    wait = min(300 * 2 ** min(lockouts, 4), 3600)
+                    state.update(locked_until=now + wait, failures=0,
+                                 lockouts=lockouts + 1)
                 rejected = True
             else:
-                state.update(counter=matched, confirmed=True, failures=0, locked_until=0)
+                state.update(counter=matched, confirmed=True, failures=0,
+                             lockouts=0, locked_until=0)
             conn.execute(
                 "UPDATE cp_documents SET version=version+1,body=? WHERE collection='mfa' AND id=?",
                 (canonical(state).decode(), actor),
