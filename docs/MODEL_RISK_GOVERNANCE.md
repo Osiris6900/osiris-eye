@@ -19,6 +19,14 @@ report. The report digest is checked. The proposal records:
 An identical proposal replays. A different limit set for the same model id
 conflicts.
 
+Paper-research promotion additionally requires the reviewer's signing
+key to be registered by a registrar distinct from the reviewer, the
+model author, and this proposal's proposer (see
+`docs/MODEL_OOS_HARNESS.md`). That is a process-level separation-of-duties
+mechanic with a test/operator key; it is not independent risk approval,
+and `external_reviewer_identity_verified` stays false pending a real
+external reviewer.
+
 ## Paper gateway
 
 `enforced_by_paper_gateway` is false. `risk.py` and the paper order path do

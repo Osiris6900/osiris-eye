@@ -268,3 +268,63 @@ def run_leakage_adjusted_walk_forward(
     }
     report["report_sha256"] = digest(report)
     return report
+
+
+def reproduce_walk_forward_report(
+    db: Database,
+    *,
+    expected_report: dict,
+    model_id: str,
+    snapshot: dict,
+    labels: list,
+    label_gap_ms: int = 1,
+    reserve_tail: int = 0,
+    train_min: int = 8,
+    test_size: int = 4,
+    ridge: float = 1e-3,
+    cost_bps: tuple[int, ...] = (0, 10, 25),
+    holdout: int = 4,
+    frozen_by: str = "researcher",
+) -> dict:
+    """Re-run the walk-forward and compare it to a sealed report exactly.
+
+    A tampered expected report fails closed on its digest. A rerun with
+    different inputs or configuration reports ``reproduced`` false
+    instead of raising, so a reviewer can see the mismatch. A match
+    shows this process repeats the evaluation bit-for-bit; it is not an
+    independent replication, not a blinded holdout, and does not accept
+    T12 or authorize live trading.
+    """
+    if not isinstance(expected_report, dict) or expected_report.get("schema") != SCHEMA:
+        raise ValueError("oos_report_invalid")
+    expected_sha256 = expected_report.get("report_sha256")
+    body = {key: value for key, value in expected_report.items() if key != "report_sha256"}
+    if not isinstance(expected_sha256, str) or digest(body) != expected_sha256:
+        raise ValueError("oos_report_digest_mismatch")
+    rerun = run_leakage_adjusted_walk_forward(
+        db,
+        model_id=model_id,
+        snapshot=snapshot,
+        labels=labels,
+        label_gap_ms=label_gap_ms,
+        reserve_tail=reserve_tail,
+        train_min=train_min,
+        test_size=test_size,
+        ridge=ridge,
+        cost_bps=cost_bps,
+        holdout=holdout,
+        frozen_by=frozen_by,
+    )
+    return {
+        "reproduced": rerun == expected_report,
+        "expected_report_sha256": expected_sha256,
+        "actual_report_sha256": rerun["report_sha256"],
+        "fold_count": rerun["fold_count"],
+        "evidence_class": EVIDENCE_CLASS,
+        "blinded_holdout": False,
+        "independent_leakage_review": False,
+        "independent_model_approval": False,
+        "t12_accepted": False,
+        "live_execution": False,
+        "live_trading_authorized": False,
+    }
