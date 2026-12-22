@@ -1,4 +1,6 @@
 """Research intelligence must never imply measured trading opportunities."""
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -71,25 +73,76 @@ def test_empty_or_zero_weight_sentiment_is_not_a_score():
     assert zero_weight["weighted_sentiment"] is None
 
 
-def test_dashboard_endpoint_disables_execution(monkeypatch):
+@pytest.fixture
+def rbac(tmp_path, monkeypatch):
+    """Dashboard RBAC configuration: viewer is health-only, analyst reads research."""
     monkeypatch.setenv("OSIRIS_ENV", "development")
     monkeypatch.delenv("OSIRIS_API_TOKEN", raising=False)
-    client = TestClient(app)
-    result = client.get("/api/v1/intelligence/dashboard/intelligence-overview")
-    assert result.status_code == 200
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps({
+        "viewer": "fixture-viewer-token-363",
+        "analyst": "fixture-analyst-token-363",
+    }))
+    return TestClient(app)
+
+
+VIEWER = {"Authorization": "Bearer fixture-viewer-token-363"}
+ANALYST = {"Authorization": "Bearer fixture-analyst-token-363"}
+OVERVIEW = "/api/v1/intelligence/dashboard/intelligence-overview"
+INGEST = "/api/v1/intelligence/sentiment/ingest"
+SIGNAL = {"source": "desk", "asset": "BTC", "sentiment": 0.5,
+          "intensity": 1, "confidence": 1}
+
+
+def test_dashboard_endpoint_disables_execution(rbac):
+    result = rbac.get(OVERVIEW, headers=ANALYST)
+    assert result.status_code == 200, result.text
     payload = result.json()
     assert payload["execution_enabled"] is False
+    assert payload["live_trading_authorized"] is False
+    assert payload["role"] == "analyst"
     assert payload["satellite"]["arbitrage_verified"] is False
     assert payload["sentiment"]["status"] == "unavailable"
     assert payload["sentiment"]["weighted_sentiment"] is None
     assert payload["sentiment"]["market_feed"] is False
+    assert result.headers["cache-control"] == "no-store"
 
 
-def test_production_dashboard_requires_auth(monkeypatch):
+def test_sentiment_overview_and_ingest_deny_viewer_and_anonymous(rbac):
+    # #363: sentiment is research data.  A viewer (health-only) and an
+    # unauthenticated caller must not read it or write into it, even in
+    # development where the shared API token is unset.
+    assert rbac.get(OVERVIEW).status_code == 401
+    assert rbac.get(OVERVIEW, headers=VIEWER).status_code == 403
+    assert rbac.post(INGEST, json=SIGNAL).status_code == 401
+    assert rbac.post(INGEST, json=SIGNAL, headers=VIEWER).status_code == 403
+    # The shared API token is not a role: it must not unlock sentiment.
+    assert rbac.get(OVERVIEW, headers={
+        "Authorization": "Bearer shared-api-token-363"}).status_code == 401
+
+
+def test_sentiment_ingest_write_requires_mfa_session_not_bearer(rbac):
+    # Ingest is a write: a research bearer token alone is not enough,
+    # matching the control-plane contract for research writes.
+    response = rbac.post(INGEST, json=SIGNAL, headers=ANALYST)
+    assert response.status_code == 403
+    assert response.json()["detail"] == "mfa_session_required"
+
+
+def test_sentiment_fails_closed_when_rbac_not_configured(rbac, monkeypatch):
+    monkeypatch.delenv("OSIRIS_ADMIN_TOKENS")
+    assert rbac.get(OVERVIEW, headers=ANALYST).status_code == 503
+    monkeypatch.delenv("OSIRIS_CONTROL_DB")
+    assert rbac.get(OVERVIEW, headers=ANALYST).status_code == 503
+
+
+def test_production_dashboard_requires_role_auth(rbac, monkeypatch):
+    # Production no longer answers 503/200 based on the shared token:
+    # the role gate decides in every environment.
     monkeypatch.setenv("OSIRIS_ENV", "production")
-    monkeypatch.delenv("OSIRIS_API_TOKEN", raising=False)
-    response = TestClient(app).get("/api/v1/intelligence/dashboard/intelligence-overview")
-    assert response.status_code == 503
+    assert rbac.get(OVERVIEW).status_code == 401
+    assert rbac.get(OVERVIEW, headers=VIEWER).status_code == 403
+    assert rbac.get(OVERVIEW, headers=ANALYST).status_code == 200
 
 
 def test_invalid_route_request_rejected(monkeypatch):
