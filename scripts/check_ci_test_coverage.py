@@ -95,6 +95,12 @@ PENDING_WORKFLOW_WIRING = {
     "scripts/test_token_rotation.py": _PENDING_REASON,
     "scripts/test_check_second_host_evidence.py": _PENDING_REASON,
     "scripts/test_host_auto_evidence.py": _PENDING_REASON,
+    "scripts/test_network_bootstrap.py": (
+        "offline suite verified passing 2026-12-22 and exercised by the "
+        "verify_all.py engineering profile (network-bootstrap check); "
+        "direct workflow step pending .github/workflows push permission, "
+        "see docs/CI_WORKFLOW_WIRING_PENDING.md"
+    ),
     "scripts/test_issue_close_readiness.py": (
         "offline suite verified passing 2026-12-22 and exercised by the "
         "verify_all.py engineering profile (issue-close-readiness check); "
