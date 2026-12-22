@@ -24,7 +24,12 @@ def test_systems_70_registry_shape_and_paper_only():
     assert [s["id"] for s in systems] == list(range(1, 71))
     assert all(s["paper_only"] is True for s in systems)
     assert all(s["status"] in {"implemented", "partial", "gap"} for s in systems)
-    assert dict(collections.Counter(s["status"] for s in systems)) == reg["status_counts"]
+    counted = collections.Counter(s["status"] for s in systems)
+    # Zero-fill: a status with no systems (e.g. gap: 0) is absent from
+    # Counter but must still match the registry's explicit count.
+    assert {k: counted.get(k, 0) for k in reg["status_counts"]} \
+        == reg["status_counts"]
+    assert set(counted) <= set(reg["status_counts"])
 
 
 def test_systems_70_cited_paths_exist_and_map_matches():

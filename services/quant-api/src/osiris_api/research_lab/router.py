@@ -42,7 +42,7 @@ from . import (reconcile, registry, shadow, lineage, liquidity, signals, drift,
 from . import (adversarial, backtest_integrity, calendar, causal, derivatives,
                expansion_next, federated, health, invariants, tenancy)
 from . import (distributed_training, hardware_parity, institutional,
-               marketplace, platform414, research_agent)
+               marketplace, platform414, research_agent, strategy_capacity)
 
 router = APIRouter(prefix="/research-lab", tags=["research-lab"])
 _tenants = tenancy.TenantGuard()
@@ -1345,6 +1345,29 @@ def r_validate_experiment(p: dict[str, Any] = Body(...)):
         "paper_only": True,
         **_FLAGS,
     }
+
+
+# --- System 64: Strategy Capacity Engine --------------------------------
+# Dedicated AUM/participation/capacity-decay engine (registry gap closed):
+# per-instrument participation capacity, binding instrument, sqrt-impact
+# alpha decay curve, recommended max AUM.  Same gated RBAC and strict
+# input rules; thresholds explicit; uncalibrated research estimate only,
+# paper-only, nothing routed or sized for a real account.
+
+
+@router.post("/gated/strategy-capacity", dependencies=_GATED)
+def r_strategy_capacity(p: dict[str, Any] = Body(...)):
+    _fields(p, ("instruments", "current_aum", "gross_alpha_bps",
+                "impact_coefficient", "min_net_alpha_bps"))
+    _capped_list(p["instruments"], "instruments", max_len=1000)
+    _scalar_numbers(p, "current_aum", "gross_alpha_bps",
+                    "impact_coefficient", "min_net_alpha_bps")
+    return _guarded(
+        strategy_capacity.strategy_capacity, p["instruments"],
+        current_aum=p["current_aum"],
+        gross_alpha_bps=p["gross_alpha_bps"],
+        impact_coefficient=p["impact_coefficient"],
+        min_net_alpha_bps=p["min_net_alpha_bps"])
 
 
 # --- Team Future #413/#414/#415 production integration -------------------
