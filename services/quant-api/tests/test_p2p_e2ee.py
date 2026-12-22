@@ -238,3 +238,62 @@ def test_sqlite_replay_guard_is_atomic_across_instances(tmp_path):
     second = SQLiteReplayGuard(database)
     assert first.check_and_record("one-shot")
     assert not second.check_and_record("one-shot")
+
+
+def test_low_order_recipient_and_ephemeral_keys_fail_closed():
+    from osiris_api.p2p_e2ee import _b64e
+
+    sender, recipient, transport, envelope, args = make_pair()
+    for low_order in (bytes(32), bytes([1]) + bytes(31)):
+        with pytest.raises(ValueError, match="invalid_low_order_transport_key"):
+            encrypt_for_peer(
+                b"must not encrypt",
+                sender_node_id=sender["node_id"],
+                sender_signing_private_key=sender["private_key"],
+                sender_signing_public_key=sender["public_key"],
+                recipient_node_id=recipient["node_id"],
+                recipient_transport_public_key=_b64e(low_order),
+            )
+        forged = copy.deepcopy(envelope)
+        forged["ephemeral_public_key"] = _b64e(low_order)
+        forged = _resign(forged, sender["private_key"])
+        with pytest.raises(ValueError, match="message_authentication_failed"):
+            decrypt_from_peer(forged, **args)
+    assert decrypt_from_peer(envelope, **args) == b"private payload"
+
+
+def test_noncanonical_base64url_fields_fail_closed_even_when_signed():
+    sender, _, _, envelope, args = make_pair()
+    # Padded and nonzero-pad-bit spellings decode to the same bytes; they
+    # must not alias the canonical wire text (replay keys, digests).
+    for field, variant in (
+        ("message_id", envelope["message_id"] + "="),
+        ("salt", envelope["salt"] + "="),
+        ("nonce", envelope["nonce"] + "=="),
+    ):
+        forged = copy.deepcopy(envelope)
+        forged[field] = variant
+        forged = _resign(forged, sender["private_key"])
+        with pytest.raises(ValueError):
+            decrypt_from_peer(forged, **args)
+    from osiris_api.p2p_e2ee import _b64d
+
+    with pytest.raises(ValueError, match="invalid_encoded_field"):
+        _b64d("AAAAAAAAAAAAAAAAAAAAAB")  # nonzero pad bits, decodes to zeros
+    with pytest.raises(ValueError, match="invalid_encoded_field"):
+        _b64d("AAAAAAAAAAAAAAAAAAAAAA==")  # padded spelling
+    assert decrypt_from_peer(envelope, **args) == b"private payload"
+
+
+def test_derive_key_matches_independent_hkdf_known_answer():
+    # Expected value computed with a hand-rolled RFC 5869 HKDF-SHA256
+    # (hmac/hashlib only), not with the cryptography library under test:
+    # IKM=00..1f, salt=20..3f, info="osiris-eye:p2p:e2ee:v1:"+"a"*64+":"+"b"*64.
+    from osiris_api.p2p_e2ee import _derive_key
+
+    key = _derive_key(bytes(range(32)), bytes(range(32, 64)), "a" * 64, "b" * 64)
+    assert key.hex() == (
+        "933169b252f8fd1a26cf1f29efaa1a800ae17913070d38fbaf0d25b24ef08739"
+    )
+    with pytest.raises(ValueError, match="invalid_low_order_shared_secret"):
+        _derive_key(bytes(32), bytes(range(32, 64)), "a" * 64, "b" * 64)

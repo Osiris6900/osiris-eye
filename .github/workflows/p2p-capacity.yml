@@ -53,6 +53,8 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - name: Connect to private test overlay
         uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
@@ -210,6 +212,8 @@ jobs:
     timeout-minutes: 65
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
         with:
@@ -233,8 +237,13 @@ jobs:
           sudo apt-get update && sudo apt-get install -y openssh-server
           printf 'restrict ' > "$HOME/.ssh/authorized_keys"
           cat "$dir/host-a.pub" >> "$HOME/.ssh/authorized_keys"; chmod 600 "$HOME/.ssh/authorized_keys"
-          sudo ssh-keygen -A; sudo /usr/sbin/sshd
           ip="$(tailscale ip -4 | head -n1)"; test -n "$ip"
+          python3 -c 'import ipaddress,sys; a=ipaddress.ip_address(sys.argv[1]); assert a.version==4 and a in ipaddress.ip_network("100.64.0.0/10"), a' "$ip"
+          sudo install -d -m 755 /etc/ssh/sshd_config.d
+          printf 'ListenAddress %s\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nPermitRootLogin no\nAllowUsers runner\n' "$ip" | sudo tee /etc/ssh/sshd_config.d/99-osiris-crosshost.conf >/dev/null
+          sudo ssh-keygen -A
+          sudo /usr/sbin/sshd -t
+          sudo /usr/sbin/sshd
           for _ in $(seq 1 30); do timeout 2 bash -c ":</dev/tcp/$ip/22" 2>/dev/null && break; sleep 1; done
           timeout 5 bash -c ":</dev/tcp/$ip/22"
           python3 scripts/p2p_workflow_coordination.py write-endpoint \
@@ -262,6 +271,8 @@ jobs:
     timeout-minutes: 65
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
         with:
@@ -285,8 +296,13 @@ jobs:
           sudo apt-get update && sudo apt-get install -y openssh-server
           printf 'restrict ' > "$HOME/.ssh/authorized_keys"
           cat "$dir/host-a.pub" >> "$HOME/.ssh/authorized_keys"; chmod 600 "$HOME/.ssh/authorized_keys"
-          sudo ssh-keygen -A; sudo /usr/sbin/sshd
           ip="$(tailscale ip -4 | head -n1)"; test -n "$ip"
+          python3 -c 'import ipaddress,sys; a=ipaddress.ip_address(sys.argv[1]); assert a.version==4 and a in ipaddress.ip_network("100.64.0.0/10"), a' "$ip"
+          sudo install -d -m 755 /etc/ssh/sshd_config.d
+          printf 'ListenAddress %s\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nPermitRootLogin no\nAllowUsers runner\n' "$ip" | sudo tee /etc/ssh/sshd_config.d/99-osiris-crosshost.conf >/dev/null
+          sudo ssh-keygen -A
+          sudo /usr/sbin/sshd -t
+          sudo /usr/sbin/sshd
           for _ in $(seq 1 30); do timeout 2 bash -c ":</dev/tcp/$ip/22" 2>/dev/null && break; sleep 1; done
           timeout 5 bash -c ":</dev/tcp/$ip/22"
           python3 scripts/p2p_workflow_coordination.py write-endpoint \

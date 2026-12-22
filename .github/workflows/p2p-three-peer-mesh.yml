@@ -19,14 +19,24 @@ concurrency:
 
 jobs:
   three-peer-mesh:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - name: Build P2P node
-        run: cargo build --release --manifest-path services/p2p-node/Cargo.toml
+        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
       - name: Verify three-peer gossip propagation and bootstrap recovery
         shell: bash
         run: |
@@ -179,7 +189,8 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: osiris-three-peer-logs-${{ github.run_id }}
-          path: ${{ runner.temp }}/osiris-three-peer/
+          name: osiris-three-peer-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          # Allowlist logs only: the directory also holds a.key/b.key/c.key private node keys.
+          path: ${{ runner.temp }}/osiris-three-peer/*.log
           if-no-files-found: ignore
           retention-days: 3

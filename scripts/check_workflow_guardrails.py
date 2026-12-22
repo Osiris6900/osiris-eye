@@ -45,13 +45,23 @@ ROOT = Path(__file__).resolve().parents[1]
 # entries fail the check. Adding an entry requires the justification to say
 # why the write is needed and why the trigger cannot be reached by a fork.
 WRITE_ALLOWLIST: dict[tuple[str, str], dict[str, str]] = {
-    ("ghost-sniffer-lock-refresh.yml", "refresh"): {
+    ("release-pipeline.yml", "attest"): {
+        "id-token": (
+            "Keyless cosign signing + GitHub artifact attestation for the "
+            "paper-only release bundle. Trigger is workflow_dispatch only "
+            "(owner-initiated, no PR/fork path); job runs no repo code, "
+            "only downloads the build artifact."
+        ),
+        "attestations": (
+            "Stores the GitHub artifact attestation for the release bundle. "
+            "workflow_dispatch only, no PR/fork path, no repo code executed."
+        ),
+    },
+    ("release-pipeline.yml", "release"): {
         "contents": (
-            "Commits the refreshed services/p2p-node/Cargo.lock back to "
-            "feat/ghost-sniffer-public-feed-20261109. Trigger is "
-            "workflow_dispatch only (owner-initiated, no PR/fork path) and "
-            "the job is additionally guarded to that exact branch; see the "
-            "workflow patch accompanying this checker."
+            "Creates a DRAFT GitHub release for human review; never "
+            "publishes. workflow_dispatch only, no PR/fork path, job runs "
+            "no repo code, only downloads the attested artifact."
         ),
     },
 }
