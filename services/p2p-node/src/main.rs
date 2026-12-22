@@ -1018,6 +1018,29 @@ mod tests {
         let blocked = RelayLinkView { allowed: false, pending_dial: false, reservation_refused: false, ..view };
         assert_eq!(relay_maintain_action(blocked), RelayMaintainAction::Hold);
     }
+    #[test] fn relay_only_rejects_direct_non_relay_connections_only() {
+        // Disabled: every path is allowed (laptop-mesh default).
+        assert!(super::relay_only_allows_connection(false, false, false));
+        // Enabled: relayed peer connections and the direct hop to a
+        // configured/circuit relay itself are allowed; a direct
+        // connection to an application peer is not, even when DHT or
+        // identify-learned addresses make it reachable (same host/LAN).
+        assert!(super::relay_only_allows_connection(true, true, false));
+        assert!(super::relay_only_allows_connection(true, false, true));
+        assert!(!super::relay_only_allows_connection(true, false, false));
+        assert!(!super::DEFAULT_RELAY_ONLY_ENABLED);
+    }
+    #[test] fn circuit_relay_peer_extracts_relay_not_recipient() {
+        let relay = PeerId::random();
+        let recipient = PeerId::random();
+        let circuit: super::Multiaddr = format!(
+            "/ip4/127.0.0.1/tcp/4001/p2p/{relay}/p2p-circuit/p2p/{recipient}")
+            .parse().unwrap();
+        assert_eq!(super::circuit_relay_peer(&circuit), Some(relay));
+        let direct: super::Multiaddr =
+            format!("/ip4/127.0.0.1/tcp/4001/p2p/{recipient}").parse().unwrap();
+        assert_eq!(super::circuit_relay_peer(&direct), None);
+    }
     #[test] fn pending_dial_expires_on_the_ttl_boundary_only() {
         use std::time::{Duration, Instant};
         let start = Instant::now();
@@ -1760,6 +1783,7 @@ const DEFAULT_HOLE_PUNCH_ENABLED: bool = true;
 const DEFAULT_AUTONAT_ENABLED: bool = true;
 const DEFAULT_RELAY_SERVER_ENABLED: bool = false;
 const DEFAULT_AUTO_RELAY_ENABLED: bool = true;
+const DEFAULT_RELAY_ONLY_ENABLED: bool = false;
 const DEFAULT_E2EE_ENABLED: bool = false;
 const DEFAULT_DELIVERY_RECEIPTS_ENABLED: bool = false;
 const DEFAULT_LISTEN_ADDR: &str = "/ip4/0.0.0.0/tcp/0";
@@ -1800,6 +1824,30 @@ fn parse_relay_addresses(raw: Option<&str>) -> Result<Vec<(PeerId, Multiaddr)>, 
 
 fn relay_readiness(relay_addresses: &[(PeerId, Multiaddr)], active: &HashSet<PeerId>) -> Option<bool> {
     if relay_addresses.is_empty() { None } else { Some(!active.is_empty()) }
+}
+
+/// The relay peer named by a circuit address
+/// (`.../p2p/<relay>/p2p-circuit/p2p/<recipient>`), if any.
+fn circuit_relay_peer(address: &Multiaddr) -> Option<PeerId> {
+    let mut last_peer = None;
+    for protocol in address.iter() {
+        match protocol {
+            libp2p::multiaddr::Protocol::P2p(peer) => last_peer = Some(peer),
+            libp2p::multiaddr::Protocol::P2pCircuit => return last_peer,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Relay-only admission for one established connection. Disabling hole
+/// punching does not stop DHT/bootstrap query dials from using
+/// identify-learned direct addresses, so on one host or LAN a relay
+/// outage silently becomes a direct connection and relay-failure
+/// evidence is masked. With `OSIRIS_RELAY_ONLY=1` only relayed peer
+/// connections and the direct hop to a relay itself are admitted.
+fn relay_only_allows_connection(enabled: bool, relayed: bool, is_relay_peer: bool) -> bool {
+    !enabled || relayed || is_relay_peer
 }
 
 const PENDING_DIAL_TTL: Duration = Duration::from_secs(60);
@@ -2317,6 +2365,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let relay_server_enabled = parse_flag(read_peer_setting("OSIRIS_RELAY_SERVER")?.as_deref(), "OSIRIS_RELAY_SERVER", DEFAULT_RELAY_SERVER_ENABLED)?;
     // Without a configured relay, borrow reservations from connected peers.
     let auto_relay_enabled = parse_flag(read_peer_setting("OSIRIS_AUTO_RELAY")?.as_deref(), "OSIRIS_AUTO_RELAY", DEFAULT_AUTO_RELAY_ENABLED)?;
+    // Opt-in relay-only admission: reject direct connections to
+    // application peers so a relay outage cannot silently become a
+    // direct same-host/LAN connection via DHT-learned addresses.
+    let relay_only_enabled = parse_flag(read_peer_setting("OSIRIS_RELAY_ONLY")?.as_deref(), "OSIRIS_RELAY_ONLY", DEFAULT_RELAY_ONLY_ENABLED)?;
     let (relay_transport, relay_behaviour) = relay::client::new(peer_id);
     let mut behaviour = Behaviour {
         net_guard: net_guard::Behaviour::new(net_guard_config),
@@ -2432,6 +2484,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut reconnect_dial_cursor: usize = 0;
     let mut reconnect_tick_count: u64 = 0;
     let bootstrap_peers = parse_bootstrap_peers(read_peer_setting("OSIRIS_BOOTSTRAP_PEERS")?.as_deref())?;
+    // Relays this node may talk to directly under relay-only admission:
+    // configured reservation relays plus the relay named by each circuit
+    // bootstrap address (the sender side has no OSIRIS_RELAY_ADDRESS).
+    let relay_peer_ids: HashSet<PeerId> = relay_addresses.iter().map(|(peer, _)| *peer)
+        .chain(bootstrap_peers.iter().filter_map(|(_, address)| circuit_relay_peer(address)))
+        .collect();
     let trusted_peers = parse_trusted_peers(read_peer_setting("OSIRIS_TRUSTED_PEERS")?.as_deref())?;
     // Exact operator-configured endpoint IPs may be dialed internally even
     // under relay coordination; network-learned addresses never get this.
@@ -2722,6 +2780,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         if hole_punch_enabled { "enabled" } else { "disabled" },
     );
     emit!("relay_server={} auto_relay={auto_relay_enabled}", if relay_server_enabled { "enabled" } else { "disabled" });
+    emit!("relay_only_enabled={relay_only_enabled} relay_peers={}", relay_peer_ids.len());
     emit!("connection_limits pending_incoming=32 pending_outgoing={MAX_PENDING_OUTGOING} established_total=256 established_per_peer={max_connections_per_peer}");
     emit!("net_guard per_ip={} total={} internal_allowlist_entries={} gossipsub_scoring=enabled graylist_threshold=-50",
         swarm.behaviour().net_guard.config().max_per_ip,
@@ -3099,6 +3158,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     if !admits(&peer_id, &trusted_peers, &revoked_peers, &peer_trust) {
                         emit!("peer_rejected={peer_id} reason=not_in_trusted_peer_allowlist");
                         let _ = swarm.disconnect_peer_id(peer_id);
+                        continue;
+                    }
+                    if !relay_only_allows_connection(
+                        relay_only_enabled, endpoint.is_relayed(),
+                        relay_peer_ids.contains(&peer_id),
+                    ) {
+                        emit!("peer_rejected={peer_id} reason=relay_only_direct_connection");
+                        // Close only this direct connection; a relayed
+                        // connection to the same peer stays up.
+                        let _ = swarm.close_connection(connection_id);
                         continue;
                     }
                     reconnect_failures.remove(&peer_id);

@@ -86,6 +86,12 @@ PENDING_WORKFLOW_WIRING = {
     "scripts/test_check_second_host_evidence.py": _PENDING_REASON,
     "scripts/test_master_integration_preflight.py": _PENDING_REASON,
     "scripts/test_verify_paper_service_dr_artifacts.py": _PENDING_REASON,
+    "scripts/test_p2p_sustained_relay_receipts.py": (
+        "same-host multi-process harness verified passing locally "
+        "2026-12-22 (sustained relay receipts + relay kill/restart); "
+        "workflow wiring pending .github/workflows push permission, "
+        "to run in ci.yml next to test_p2p_core_relay_e2ee.py"
+    ),
 }
 
 # Cargo manifests not built/tested by any workflow.
