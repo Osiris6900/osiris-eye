@@ -38,11 +38,50 @@ class DeployRecoveryTests(unittest.TestCase):
                 plan["environments"]["staging"].update(drill_status="passed", evidence_url=url)
                 self.assertTrue(any("evidence_url" in e for e in validate(plan)))
 
-    def test_passed_drill_accepts_syntactically_valid_https_reference_only(self):
+    def passed_env(self):
+        return {
+            "drill_status": "passed",
+            "evidence_url": "https://github.com/example/repo/actions/runs/123",
+            "commit_sha": "a" * 40,
+            "host_class": "github-hosted-ubuntu",
+            "recovered_healthy": True,
+        }
+
+    def test_passed_drill_accepts_fully_bound_evidence_reference_only(self):
         plan = self.plan()
-        plan["environments"]["staging"].update(
-            drill_status="passed", evidence_url="https://github.com/example/repo/actions/runs/123")
+        plan["environments"]["staging"].update(self.passed_env())
         self.assertEqual(validate(plan), [])
+
+    def test_passed_drill_requires_commit_host_and_healthy_recovery(self):
+        for field in ("commit_sha", "host_class", "recovered_healthy"):
+            with self.subTest(missing=field):
+                plan = self.plan()
+                env = self.passed_env()
+                del env[field]
+                plan["environments"]["staging"].update(env)
+                self.assertTrue(any(field in e for e in validate(plan)))
+        for field, value in (("commit_sha", "abc123"), ("commit_sha", "A" * 40),
+                             ("host_class", "  "), ("recovered_healthy", 1),
+                             ("recovered_healthy", False)):
+            with self.subTest(field=field, value=value):
+                plan = self.plan()
+                env = self.passed_env()
+                env[field] = value
+                plan["environments"]["staging"].update(env)
+                self.assertTrue(any(field in e for e in validate(plan)))
+
+    def test_unpassed_drill_must_not_carry_stale_evidence(self):
+        for status in ("not_run", "failed"):
+            with self.subTest(status=status):
+                plan = self.plan()
+                plan["environments"]["production"].update(
+                    drill_status=status, evidence_url="https://example.org/run")
+                self.assertTrue(any("evidence fields" in e for e in validate(plan)))
+
+    def test_unknown_environment_rejected(self):
+        plan = self.plan()
+        plan["environments"]["prod"] = dict(plan["environments"]["production"])
+        self.assertTrue(any("unknown environment" in e for e in validate(plan)))
 
 
 if __name__ == "__main__":

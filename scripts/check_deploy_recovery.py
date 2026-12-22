@@ -1,14 +1,24 @@
 #!/usr/bin/env python3
-"""Validate recovery plans without executing commands or asserting drill completion."""
+"""Validate recovery plans without executing commands or asserting drill completion.
+
+A ``passed`` drill status is an evidence claim, so it must bind the exact
+commit, the host class that ran it, a healthy recovery and an HTTPS
+evidence reference (mirroring docs/evidence/deploy-recovery.schema.json).
+Evidence fields on a drill that has not passed are stale claims and are
+rejected. Validation alone never certifies T18.
+"""
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
 REQUIRED = ("staging", "production")
+SHA40 = re.compile(r"[0-9a-f]{40}\Z")
+EVIDENCE_FIELDS = ("evidence_url", "commit_sha", "host_class", "recovered_healthy")
 
 
 def _valid_evidence_url(value: object) -> bool:
@@ -39,6 +49,8 @@ def validate(plan: dict) -> list[str]:
     if not isinstance(envs, dict):
         errors.append("environments must be an object")
     else:
+        for name in sorted(set(envs) - set(REQUIRED)):
+            errors.append(f"unknown environment {name!r}")
         for name in REQUIRED:
             env = envs.get(name)
             if not isinstance(env, dict):
@@ -47,10 +59,26 @@ def validate(plan: dict) -> list[str]:
             rollback = env.get("rollback_command")
             if not isinstance(rollback, str) or not rollback.strip():
                 errors.append(f"{name} rollback_command required")
-            if env.get("drill_status") not in ("not_run", "passed", "failed"):
+            status = env.get("drill_status")
+            if status not in ("not_run", "passed", "failed"):
                 errors.append(f"{name} drill_status must be not_run, passed, or failed")
-            if env.get("drill_status") == "passed" and not _valid_evidence_url(env.get("evidence_url")):
-                errors.append(f"{name} passed drill requires a valid HTTPS evidence_url")
+            elif status == "passed":
+                if not _valid_evidence_url(env.get("evidence_url")):
+                    errors.append(f"{name} passed drill requires a valid HTTPS evidence_url")
+                commit = env.get("commit_sha")
+                if not isinstance(commit, str) or not SHA40.fullmatch(commit):
+                    errors.append(f"{name} passed drill requires a 40-hex commit_sha")
+                host_class = env.get("host_class")
+                if not isinstance(host_class, str) or not host_class.strip():
+                    errors.append(f"{name} passed drill requires a host_class")
+                if env.get("recovered_healthy") is not True:
+                    errors.append(f"{name} passed drill requires recovered_healthy true")
+            else:
+                stale = [field for field in EVIDENCE_FIELDS if field in env]
+                if stale:
+                    errors.append(
+                        f"{name} {status} drill must not carry evidence fields: "
+                        + ", ".join(stale))
     if plan.get("executes_commands") is not False:
         errors.append("executes_commands must be false")
     return errors
