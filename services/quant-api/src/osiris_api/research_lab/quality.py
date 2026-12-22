@@ -1,21 +1,47 @@
 """#377 Data quality engine — completeness, freshness, outliers, and
 duplicate/conflicting observations with deterministic reject policy.
 
-Non-finite or boolean "values" are incomplete data, not numbers; future
-timestamps beyond the skew allowance are not fresh; records carrying an
-explicit identity (``id``/``seq`` or symbol+source) that repeats are
-duplicates, and repeats with a different value are conflicts. Both fail.
+Fail-closed policy (any single defect fails the batch; there is no
+percentage tolerance that lets stale/missing observations through):
+
+- values must be finite non-boolean numbers (huge ints are invalid, never
+  an OverflowError);
+- event times must parse with a timezone, be no older than
+  ``max_age_seconds`` and no further in the future than the skew allowance;
+- identities are normalized: ``id``/``seq`` are scoped to their source,
+  and symbol+instant identities compare the parsed instant, so the same
+  moment written ``Z`` vs ``+00:00`` is still a duplicate/conflict;
+- the same symbol at the same instant with a different value is a
+  conflict even across sources (same value across sources is
+  corroboration, not a duplicate);
+- outliers use a per-(symbol, source) median/MAD modified z-score, so a
+  single extreme value cannot mask itself by inflating a global
+  mean/std (with plain z-scores an outlier is mathematically
+  undetectable in batches of <=17), and legitimately different price
+  scales of different symbols are never pooled;
+- provenance, when required, means a non-blank string source *and*
+  symbol/instrument; whitespace or non-string sources never count;
+- every rejected record is reported deterministically by index with its
+  reasons in ``rejections``.
+
+This is an offline quality gate over supplied records. Passing does not
+establish feed entitlement, provider authenticity, or acceptance against
+a real licensed feed, and never authorizes live trading.
 """
 import math
 from datetime import datetime, timezone
+from statistics import median
 from typing import Dict, Optional
+
+MAX_RECORDS = 100_000
+_ZERO_MAD_RELATIVE_FLOOR = 0.10
 
 
 def _parse_time(value) -> Optional[datetime]:
     if not isinstance(value, str) or not value.strip():
         return None
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError:
         return None
     if parsed.tzinfo is None:
@@ -23,16 +49,53 @@ def _parse_time(value) -> Optional[datetime]:
     return parsed.astimezone(timezone.utc)
 
 
-def _identity(record: dict):
-    if record.get("id") is not None:
-        return ("id", str(record["id"]))
-    if record.get("seq") is not None:
-        return ("seq", str(record.get("source", "")), str(record["seq"]))
-    symbol = record.get("symbol") or record.get("instrument")
-    if symbol and record.get("source") and record.get("event_time"):
-        return ("obs", str(symbol), str(record["source"]),
-                str(record["event_time"]))
+def _finite_number(value) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _clean_str(value) -> Optional[str]:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
     return None
+
+
+def _identity(record: dict, source: Optional[str],
+              parsed: Optional[datetime]):
+    raw_id = record.get("id")
+    if raw_id is not None and not isinstance(raw_id, bool) \
+            and str(raw_id).strip():
+        return ("id", source or "", str(raw_id).strip())
+    seq = record.get("seq")
+    if seq is not None and not isinstance(seq, bool) and str(seq).strip():
+        return ("seq", source or "", str(seq).strip())
+    symbol = _clean_str(record.get("symbol")) \
+        or _clean_str(record.get("instrument"))
+    if symbol and source and parsed is not None:
+        return ("obs", symbol, source, parsed.isoformat())
+    return None
+
+
+def _outlier_indexes(groups: Dict, z: float) -> set:
+    flagged = set()
+    for entries in groups.values():
+        if len(entries) < 4:
+            continue
+        values = [value for _, value in entries]
+        centre = median(values)
+        mad = median([abs(v - centre) for v in values])
+        for index, value in entries:
+            deviation = abs(value - centre)
+            if mad > 0:
+                if 0.6745 * deviation / mad > z:
+                    flagged.add(index)
+            elif deviation > _ZERO_MAD_RELATIVE_FLOOR * max(abs(centre), 1e-12):
+                flagged.add(index)
+    return flagged
 
 
 def score(records, as_of: str, max_age_seconds: float = 300.0,
@@ -44,66 +107,108 @@ def score(records, as_of: str, max_age_seconds: float = 300.0,
 
     if not isinstance(records, (list, tuple)) or not records:
         return fail("empty")
+    if len(records) > MAX_RECORDS:
+        return fail("too_many_records")
     ref = _parse_time(as_of)
     if ref is None:
         return fail("invalid_as_of")
     for param in (max_age_seconds, z, max_future_skew_seconds):
-        if isinstance(param, bool) or not isinstance(param, (int, float)) \
-                or not math.isfinite(param):
+        if not _finite_number(param):
             return fail("invalid_parameters")
     if max_age_seconds < 0 or z <= 0 or max_future_skew_seconds < 0:
         return fail("invalid_parameters")
 
-    vals, fresh, stale, future, invalid = [], 0, 0, 0, 0
-    duplicates, conflicts, missing_provenance = 0, 0, 0
+    fresh = stale = future = invalid = 0
+    duplicates = conflicts = missing_provenance = missing_identity = 0
+    valid_values = 0
     seen = {}
-    for record in records:
+    observed = {}
+    groups: Dict = {}
+    reasons: Dict[int, list] = {}
+
+    def flag(index, reason):
+        reasons.setdefault(index, []).append(reason)
+
+    for index, record in enumerate(records):
         if not isinstance(record, dict):
             invalid += 1
+            flag(index, "invalid_record")
             continue
         value = record.get("value")
-        numeric = isinstance(value, (int, float)) \
-            and not isinstance(value, bool) and math.isfinite(value)
+        numeric = _finite_number(value)
         if numeric:
-            vals.append(float(value))
+            valid_values += 1
         else:
             invalid += 1
-        if not record.get("source"):
+            flag(index, "invalid_value")
+        source = _clean_str(record.get("source"))
+        symbol = _clean_str(record.get("symbol")) \
+            or _clean_str(record.get("instrument"))
+        if source is None:
             missing_provenance += 1
-        identity = _identity(record)
+            flag(index, "missing_provenance")
+        if symbol is None:
+            missing_identity += 1
+            flag(index, "missing_identity")
+        parsed = _parse_time(record.get("event_time"))
+        identity = _identity(record, source, parsed)
         if identity is not None:
             if identity in seen:
                 duplicates += 1
+                flag(index, "duplicate")
                 if seen[identity] != value:
                     conflicts += 1
+                    flag(index, "conflict")
             else:
                 seen[identity] = value
-        parsed = _parse_time(record.get("event_time"))
+        if symbol is not None and parsed is not None and numeric:
+            key = (symbol, parsed.isoformat())
+            if key in observed and observed[key] != float(value):
+                if "conflict" not in reasons.get(index, []):
+                    conflicts += 1
+                    flag(index, "conflict")
+            else:
+                observed.setdefault(key, float(value))
+        if numeric:
+            groups.setdefault((symbol or "", source or ""), []) \
+                .append((index, float(value)))
         if parsed is None:
             invalid += 1
+            flag(index, "invalid_event_time")
             continue
         age = (ref - parsed).total_seconds()
         if age < -max_future_skew_seconds:
             future += 1
+            flag(index, "future")
         elif age <= max_age_seconds:
             fresh += 1
         else:
             stale += 1
+            flag(index, "stale")
 
-    mean = sum(vals) / len(vals) if vals else 0.0
-    var = sum((v - mean) ** 2 for v in vals) / len(vals) if vals else 0.0
-    std = var ** 0.5
-    outliers = sum(1 for v in vals if std > 0 and abs(v - mean) / std > z)
+    outlier_indexes = _outlier_indexes(groups, float(z))
+    for index in sorted(outlier_indexes):
+        flag(index, "outlier")
+
     total = len(records)
-    completeness = len(vals) / total
+    completeness = valid_values / total
     freshness = fresh / total
-    ok = completeness >= 0.95 and freshness >= 0.95 and outliers == 0 \
-        and duplicates == 0 and conflicts == 0 and future == 0 \
-        and (not require_provenance or missing_provenance == 0)
+    provenance_ok = not require_provenance or (
+        missing_provenance == 0 and missing_identity == 0)
+    ok = invalid == 0 and stale == 0 and future == 0 \
+        and duplicates == 0 and conflicts == 0 \
+        and not outlier_indexes and provenance_ok
+    rejections = [{"index": index, "reasons": sorted(set(reasons[index]))}
+                  for index in sorted(reasons)
+                  if require_provenance or set(reasons[index]) - {
+                      "missing_provenance", "missing_identity"}]
     return {"pass": ok, "completeness": round(completeness, 3),
-            "freshness": round(freshness, 3), "outliers": outliers,
+            "freshness": round(freshness, 3),
+            "outliers": len(outlier_indexes),
             "stale": stale, "future": future, "invalid": invalid,
             "duplicates": duplicates, "conflicts": conflicts,
             "missing_provenance": missing_provenance,
+            "missing_identity": missing_identity,
+            "rejections": rejections,
             "records": total, "live_execution": False,
             "live_trading_authorized": False}
