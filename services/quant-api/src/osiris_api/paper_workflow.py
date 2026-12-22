@@ -8,6 +8,7 @@ from math import isfinite
 from typing import Any, Sequence
 
 from .backtesting import simulate_signals
+from .paper_kill_switch import paper_kill_switch_explicitly_engaged
 from .risk import RiskLimits, check_execution, pretrade_gate
 
 
@@ -27,11 +28,21 @@ def evaluate_paper_workflow(
     market_data_fresh: bool = False,
     risk_service_available: bool = False,
     current_gross_exposure: float | None = None,
+    as_of: object = None,
 ) -> dict[str, Any]:
     """Backtest signals; only clear all pretrade gates to approve a paper intent.
 
     Missing or explicitly disabled execution controls fail closed. No live order
     is submitted and this helper must not be treated as a paper fill engine.
+
+    ``as_of`` is the decision instant for the instrument session check
+    (exchange-hours symbols fail closed ``trading_hours_unspecified``
+    without it, exactly as in ``check_execution``); server-side callers
+    pass their own clock, never a caller-asserted timestamp. An
+    explicitly engaged operator kill switch
+    (``OSIRIS_PAPER_KILL_SWITCH``) also blocks approval here: a caller
+    passing ``kill_switch_active=False`` cannot override it. Unset
+    preserves the legacy caller-supplied reading.
     """
     if not isinstance(symbol, str):
         raise ValueError("invalid_symbol")
@@ -49,8 +60,13 @@ def evaluate_paper_workflow(
         cost_bps_per_unit_turnover=cost_bps_per_unit_turnover,
     )
     if enforce_execution_controls is True:
+        effective_kill_switch = (
+            kill_switch_active
+            if kill_switch_active is not False
+            else paper_kill_switch_explicitly_engaged()
+        )
         clear, gate = pretrade_gate(
-            kill_switch_active=kill_switch_active,
+            kill_switch_active=effective_kill_switch,
             market_data_fresh=market_data_fresh,
             risk_service_available=risk_service_available,
         )
@@ -71,10 +87,11 @@ def evaluate_paper_workflow(
                 current_gross_exposure=current_gross_exposure,
                 daily_pnl=float(daily_pnl),
                 limits=limits,
-                kill_switch_active=kill_switch_active,
+                kill_switch_active=effective_kill_switch,
                 market_data_fresh=market_data_fresh,
                 risk_service_available=risk_service_available,
                 symbol=normalized_symbol,
+                as_of=as_of,
             )
     else:
         # A former permissive research-only branch could approve a paper order
