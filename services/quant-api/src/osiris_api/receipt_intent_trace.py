@@ -106,6 +106,63 @@ def paper_intent_id(
     })
 
 
+def claim_receipt_paper_order(*, event_id: str, trace_id: str, fingerprint: str) -> None:
+    """Atomically claim the single submitted paper order for one receipt.
+
+    Idempotency keyed only by (strategy, observation) would let the same
+    verified receipt mint a second fill under a different strategy. The
+    claim is taken before submission, in the canonical paper database, so
+    concurrent strategies cannot both pass. Re-claiming the identical
+    trace/fingerprint (crash recovery, replay) is a no-op; any other trace
+    for the same event fails closed with ``receipt_order_already_claimed``,
+    including a submitted trace written before claims existed. A claim is
+    consumed even if the OMS then rejects the order: one receipt, one
+    submitted-order attempt. Risk-blocked/hold intents never claim.
+    """
+    if os.getenv("OSIRIS_ENABLE_LIVE_EXECUTION"):
+        raise ValueError("live_execution_disabled")
+    event_id = _identifier(event_id, "receipt_intent_event_required")
+    trace_id = _identifier(trace_id, "receipt_intent_trace_id_invalid")
+    fingerprint = _hex64(fingerprint, "receipt_intent_fingerprint_invalid")
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        hold_paper_authority(conn)
+        _ensure_table(conn)
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS receipt_paper_order_claims (
+                event_id TEXT PRIMARY KEY,
+                paper_order_trace_id TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                live_execution INTEGER NOT NULL CHECK (live_execution = 0),
+                broker_order_submitted INTEGER NOT NULL
+                    CHECK (broker_order_submitted = 0)
+            )"""
+        )
+        claim = conn.execute(
+            "SELECT paper_order_trace_id, fingerprint, live_execution, "
+            "broker_order_submitted FROM receipt_paper_order_claims WHERE event_id=?",
+            (event_id,),
+        ).fetchone()
+        if claim is not None:
+            if claim[2] != 0 or claim[3] != 0:
+                raise ValueError("receipt_intent_trace_corrupt")
+            if claim[0] != trace_id or claim[1] != fingerprint:
+                raise ValueError("receipt_order_already_claimed")
+            return
+        legacy = conn.execute(
+            "SELECT paper_order_trace_id, fingerprint FROM "
+            "receipt_paper_intent_traces WHERE event_id=? "
+            "AND order_state != 'not_submitted'",
+            (event_id,),
+        ).fetchall()
+        if any(row[0] != trace_id or row[1] != fingerprint for row in legacy):
+            raise ValueError("receipt_order_already_claimed")
+        conn.execute(
+            "INSERT INTO receipt_paper_order_claims VALUES (?,?,?,0,0)",
+            (event_id, trace_id, fingerprint),
+        )
+
+
 def commit_receipt_intent_trace(
     *,
     event: dict,
@@ -153,6 +210,16 @@ def commit_receipt_intent_trace(
             if _public(row) != trace:
                 raise ValueError("receipt_intent_trace_conflict")
             return trace
+        if trace["order_state"] != "not_submitted":
+            # Defense in depth for direct callers: a second submitted trace
+            # for the same receipt can never be recorded as legitimate.
+            other = conn.execute(
+                "SELECT 1 FROM receipt_paper_intent_traces WHERE event_id=? "
+                "AND order_state != 'not_submitted' AND paper_order_trace_id != ?",
+                (trace["event_id"], trace["paper_order_trace_id"]),
+            ).fetchone()
+            if other is not None:
+                raise ValueError("receipt_order_already_claimed")
         conn.execute(
             "INSERT INTO receipt_paper_intent_traces ("
             + ",".join(_COLUMNS)

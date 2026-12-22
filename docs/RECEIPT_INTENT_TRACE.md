@@ -13,7 +13,21 @@ decision.
 | `paper_order_trace_id` | Existing `receipt-paper-…` client order id |
 
 The same receipt and economics return the original row. A different outcome
-for that pair fails closed. A risk block is stored as `BLOCKED_BY_RISK` /
+for that pair fails closed. One verified receipt also yields at most one
+submitted paper order across strategies: before an approved intent reaches
+the OMS, `claim_receipt_paper_order` atomically claims the `event_id` in the
+canonical paper database (`receipt_paper_order_claims`), so the same receipt
+under a different strategy fails closed with `receipt_order_already_claimed`
+instead of minting a second fill, including against a submitted trace written
+before claims existed. A risk-blocked or hold intent submits nothing and does
+not consume the receipt; a claim is consumed even if the OMS then rejects the
+order. `tests/test_receipt_ledger_paper_e2e_367.py` covers the full
+single-host chain — persisted ledger row, duplicate redelivery, one filled
+order, exact cash/position/unrealized deltas, reconciliation fields, replay,
+second-strategy refusal and the blocked failure trace. That suite is
+single-host (local socketpair, kernel peer credentials); two-host delivery
+evidence remains pending/external and is not claimed here. A risk block is
+stored as `BLOCKED_BY_RISK` /
 `not_submitted` and does not create a fill. `live_execution` and
 `broker_order_submitted` are fixed false. A second paper-writer token cannot
 insert another row while the current lease is unexpired.
