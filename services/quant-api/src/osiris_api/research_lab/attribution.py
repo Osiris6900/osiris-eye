@@ -9,13 +9,21 @@ import math
 from typing import Dict
 
 
+def _is_finite(item) -> bool:
+    if isinstance(item, bool) or not isinstance(item, (int, float)):
+        return False
+    try:
+        return math.isfinite(item)
+    except OverflowError:  # huge int is invalid input, never a crash
+        return False
+
+
 def _finite_map(name, value):
     if not isinstance(value, dict) or not value:
         raise ValueError(f"{name} must be a non-empty dict")
     out = {}
     for key, item in value.items():
-        if isinstance(item, bool) or not isinstance(item, (int, float)) \
-                or not math.isfinite(item):
+        if not _is_finite(item):
             raise ValueError(f"{name}[{key!r}] must be finite")
         out[key] = float(item)
     return out
@@ -28,8 +36,7 @@ def brinson(wp: Dict[str, float], wb: Dict[str, float],
         raise ValueError("rp and rb must be dicts")
     # Validate before float(): float(True) == 1.0 would launder a bool.
     for name, values in (("rp", rp), ("rb", rb)):
-        if any(isinstance(v, bool) or not isinstance(v, (int, float))
-               or not math.isfinite(v) for v in values.values()):
+        if any(not _is_finite(v) for v in values.values()):
             raise ValueError(f"{name} values must be finite")
     rp = {k: float(v) for k, v in rp.items()}
     rb = {k: float(v) for k, v in rb.items()}
@@ -52,6 +59,9 @@ def brinson(wp: Dict[str, float], wb: Dict[str, float],
         sel += wbi * (rpi - rbi)
         inter += (wpi - wbi) * (rpi - rbi)
     total_active = alloc + sel + inter
+    if not all(math.isfinite(x) for x in
+               (alloc, sel, inter, total_active, total_p, total_b)):
+        raise ValueError("attribution result is not finite")
     return {"allocation": alloc, "selection": sel, "interaction": inter,
             "total_active": total_active,
             "portfolio_return": total_p, "benchmark_return": total_b,

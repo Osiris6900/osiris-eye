@@ -43,8 +43,12 @@ def _validated(returns, volumes):
 
 
 def amihud_with_cache(returns, volumes, ttl: float = 60.0) -> dict:
-    if isinstance(ttl, bool) or not isinstance(ttl, (int, float)) \
-            or not math.isfinite(ttl) or ttl < 0:
+    try:
+        ttl_finite = isinstance(ttl, (int, float)) \
+            and not isinstance(ttl, bool) and math.isfinite(ttl)
+    except OverflowError:  # huge int ttl is invalid, never a crash
+        ttl_finite = False
+    if not ttl_finite or ttl < 0:
         raise ValueError("ttl must be finite and non-negative")
     pairs = _validated(returns, volumes)
     key = tuple(pairs)
