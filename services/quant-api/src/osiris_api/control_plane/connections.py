@@ -20,6 +20,11 @@ PROVIDERS = (
     {"id": "binance-public", "label": "Binance public · crypto", "access": "keyless"},
     {"id": "kraken-public", "label": "Kraken public · USD crypto", "access": "keyless"},
     {"id": "stooq-daily", "label": "Stooq public · daily equities", "access": "keyless"},
+    {"id": "bitstamp-public", "label": "Bitstamp public · crypto", "access": "keyless"},
+    {"id": "gemini-public", "label": "Gemini public · crypto", "access": "keyless"},
+    {"id": "bybit-public", "label": "Bybit public · USDT crypto", "access": "keyless"},
+    {"id": "okx-public", "label": "OKX public · USDT crypto", "access": "keyless"},
+    {"id": "frankfurter-ecb", "label": "Frankfurter/ECB · daily FX reference", "access": "keyless"},
 )
 BROKERS = (
     {"id": "none", "label": "No broker · internal paper account"},

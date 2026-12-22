@@ -314,3 +314,331 @@ class StooqDailyMarketDataAdapter:
             return sorted(bars, key=lambda bar: bar["event_time"])
         except (UnicodeDecodeError, KeyError, TypeError) as exc:
             raise ValueError("invalid_stooq_csv_response") from exc
+
+
+def _check_timeout(timeout_seconds: float) -> None:
+    if (type(timeout_seconds) not in (int, float)
+            or not math.isfinite(timeout_seconds)
+            or not 1 <= timeout_seconds <= 30):
+        raise ValueError("invalid_http_timeout")
+
+
+def _json_get(url: str, *, timeout: float, error: str) -> Any:
+    try:
+        return json.loads(_get(url, timeout=timeout).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(error) from exc
+
+
+def _pair_symbol(symbol: Any, error: str) -> tuple[str, str, str]:
+    """Strict BASE-QUOTE; USDT is never rewritten to USD or vice versa."""
+    if not isinstance(symbol, str) or not re.fullmatch(
+            r"[A-Z0-9]{2,15}-[A-Z0-9]{2,15}", symbol):
+        raise ValueError(error)
+    base, quote = symbol.split("-", 1)
+    return symbol, base, quote
+
+
+def _epoch_bar(symbol: str, epoch_seconds: Any, step_seconds: int,
+               available: str, received: datetime, first: datetime,
+               last: datetime, ohlcv: tuple, error: str) -> dict[str, Any] | None:
+    if isinstance(epoch_seconds, bool) or not isinstance(epoch_seconds, int):
+        raise ValueError(error)
+    if epoch_seconds % step_seconds:
+        raise ValueError(error)
+    try:
+        opened = datetime.fromtimestamp(epoch_seconds, timezone.utc)
+        closed = opened + timedelta(seconds=step_seconds)
+    except (OverflowError, OSError, ValueError) as exc:
+        raise ValueError(error) from exc
+    bar = _bar(symbol, opened, available, *ohlcv)
+    if opened < first or opened >= last:
+        return None
+    bar.update({"candle_end_time": closed.isoformat(),
+                "is_closed": closed <= received})
+    return bar
+
+
+class BitstampPublicMarketDataAdapter:
+    """Fetch public Bitstamp OHLC without API credentials.
+
+    Symbol is strict BASE-QUOTE (BTC-USD and BTC-USDT are different
+    markets); the response pair must echo the requested base/quote.
+    """
+
+    name = "Bitstamp public spot market data"
+    mode = "public"
+    _STEPS = frozenset({60, 180, 300, 900, 1800, 3600, 7200, 14400,
+                         21600, 43200, 86400, 259200})
+
+    def __init__(self, *, step: int = 60, timeout_seconds: float = 8.0) -> None:
+        if type(step) is not int or step not in self._STEPS:
+            raise ValueError("unsupported_bitstamp_step")
+        _check_timeout(timeout_seconds)
+        self.step, self.timeout_seconds = step, timeout_seconds
+
+    def fetch_bars(self, symbol: str, start: str, end: str) -> list[dict[str, Any]]:
+        product, base, quote = _pair_symbol(symbol, "bitstamp_symbol_must_be_BASE-QUOTE")
+        first, last = _time_range(start, end)
+        span = (last - first).total_seconds()
+        if span > self.step * 1000:
+            raise ValueError("requested_range_exceeds_bitstamp_limit")
+        limit = min(1000, int(span // self.step) + 2)
+        query = urlencode({
+            "step": self.step, "limit": limit,
+            "start": int(first.timestamp()), "end": int(last.timestamp()),
+        })
+        payload = _json_get(
+            f"https://www.bitstamp.net/api/v2/ohlc/{base.lower()}{quote.lower()}/?{query}",
+            timeout=self.timeout_seconds, error="invalid_bitstamp_ohlc_response")
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if (not isinstance(data, dict) or data.get("pair") != f"{base}/{quote}"
+                or not isinstance(data.get("ohlc"), list)
+                or len(data["ohlc"]) > 1000):
+            raise ValueError("invalid_bitstamp_ohlc_response")
+        received = datetime.now(timezone.utc)
+        bars, seen = [], set()
+        for row in data["ohlc"]:
+            if not isinstance(row, dict) or set(row) != {
+                    "timestamp", "open", "high", "low", "close", "volume"}:
+                raise ValueError("invalid_bitstamp_candle")
+            raw_ts = row["timestamp"]
+            if not isinstance(raw_ts, str) or not re.fullmatch(r"\d{1,12}", raw_ts):
+                raise ValueError("invalid_bitstamp_candle_timestamp")
+            epoch = int(raw_ts)
+            if epoch in seen:
+                raise ValueError("duplicate_bitstamp_candle")
+            seen.add(epoch)
+            bar = _epoch_bar(product, epoch, self.step, received.isoformat(),
+                             received, first, last,
+                             (row["open"], row["high"], row["low"],
+                              row["close"], row["volume"]),
+                             "invalid_bitstamp_candle_timestamp")
+            if bar is not None:
+                bars.append(bar)
+        return sorted(bars, key=lambda bar: bar["event_time"])
+
+
+class GeminiPublicMarketDataAdapter:
+    """Fetch public Gemini candles without API credentials.
+
+    Gemini returns recent 1-minute candles newest-first with no range
+    parameters; rows outside the requested window are dropped, never
+    backfilled. Symbol is strict BASE-QUOTE (USD != USDT).
+    """
+
+    name = "Gemini public spot market data"
+    mode = "public"
+
+    def __init__(self, *, timeout_seconds: float = 8.0) -> None:
+        _check_timeout(timeout_seconds)
+        self.timeout_seconds = timeout_seconds
+
+    def fetch_bars(self, symbol: str, start: str, end: str) -> list[dict[str, Any]]:
+        product, base, quote = _pair_symbol(symbol, "gemini_symbol_must_be_BASE-QUOTE")
+        first, last = _time_range(start, end)
+        if (last - first).total_seconds() > 1440 * 60:
+            raise ValueError("requested_range_exceeds_gemini_limit")
+        payload = _json_get(
+            f"https://api.gemini.com/v2/candles/{base.lower()}{quote.lower()}/1m",
+            timeout=self.timeout_seconds, error="invalid_gemini_candles_response")
+        if not isinstance(payload, list) or len(payload) > 2000:
+            raise ValueError("invalid_gemini_candles_response")
+        received = datetime.now(timezone.utc)
+        bars, seen = [], set()
+        for row in payload:
+            if not isinstance(row, list) or len(row) != 6:
+                raise ValueError("invalid_gemini_candle")
+            ts_ms = row[0]
+            if isinstance(ts_ms, bool) or not isinstance(ts_ms, int) or ts_ms % 60000:
+                raise ValueError("invalid_gemini_candle_timestamp")
+            epoch = ts_ms // 1000
+            if epoch in seen:
+                raise ValueError("duplicate_gemini_candle")
+            seen.add(epoch)
+            bar = _epoch_bar(product, epoch, 60, received.isoformat(),
+                             received, first, last,
+                             (row[1], row[2], row[3], row[4], row[5]),
+                             "invalid_gemini_candle_timestamp")
+            if bar is not None:
+                bars.append(bar)
+        return sorted(bars, key=lambda bar: bar["event_time"])
+
+
+class BybitPublicMarketDataAdapter:
+    """Fetch public Bybit spot klines; no API key is used.
+
+    Symbol is the concatenated spot pair (BTCUSDT); the quote is part of
+    the symbol, so a USDT pair is never presented as a USD pair. Bybit
+    geo-blocks some regions (HTTP 403): that fails closed upstream.
+    """
+
+    name = "Bybit public spot market data"
+    mode = "public"
+
+    def __init__(self, *, interval: str = "1", timeout_seconds: float = 8.0) -> None:
+        if interval not in {"1", "3", "5", "15", "30", "60", "120", "240",
+                            "360", "720", "D"}:
+            raise ValueError("unsupported_bybit_interval")
+        _check_timeout(timeout_seconds)
+        self.interval, self.timeout_seconds = interval, timeout_seconds
+
+    def fetch_bars(self, symbol: str, start: str, end: str) -> list[dict[str, Any]]:
+        if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]{5,20}", symbol):
+            raise ValueError("invalid_bybit_symbol")
+        first, last = _time_range(start, end)
+        step = 86400 if self.interval == "D" else int(self.interval) * 60
+        if (last - first).total_seconds() > step * 1000:
+            raise ValueError("requested_range_exceeds_bybit_limit")
+        query = urlencode({
+            "category": "spot", "symbol": symbol, "interval": self.interval,
+            "start": int(first.timestamp() * 1000),
+            "end": int(last.timestamp() * 1000), "limit": 1000,
+        })
+        payload = _json_get(
+            f"https://api.bybit.com/v5/market/kline?{query}",
+            timeout=self.timeout_seconds, error="invalid_bybit_kline_response")
+        result = payload.get("result") if isinstance(payload, dict) else None
+        if (not isinstance(payload, dict) or payload.get("retCode") != 0
+                or not isinstance(result, dict)
+                or result.get("category") != "spot"
+                or result.get("symbol") != symbol
+                or not isinstance(result.get("list"), list)
+                or len(result["list"]) > 1000):
+            raise ValueError("invalid_bybit_kline_response")
+        received = datetime.now(timezone.utc)
+        bars, seen = [], set()
+        for row in result["list"]:
+            if not isinstance(row, list) or len(row) != 7:
+                raise ValueError("invalid_bybit_kline")
+            if not isinstance(row[0], str) or not re.fullmatch(r"\d{1,16}", row[0]):
+                raise ValueError("invalid_bybit_kline_timestamp")
+            ts_ms = int(row[0])
+            if ts_ms % (step * 1000):
+                raise ValueError("invalid_bybit_kline_timestamp")
+            epoch = ts_ms // 1000
+            if epoch in seen:
+                raise ValueError("duplicate_bybit_kline")
+            seen.add(epoch)
+            bar = _epoch_bar(symbol, epoch, step, received.isoformat(),
+                             received, first, last,
+                             (row[1], row[2], row[3], row[4], row[5]),
+                             "invalid_bybit_kline_timestamp")
+            if bar is not None:
+                bars.append(bar)
+        return sorted(bars, key=lambda bar: bar["event_time"])
+
+
+class OkxPublicMarketDataAdapter:
+    """Fetch public OKX spot candles without API credentials.
+
+    Symbol is strict BASE-QUOTE (BTC-USDT is not BTC-USD). Only candles
+    OKX marks confirmed (closed) are returned.
+    """
+
+    name = "OKX public spot market data"
+    mode = "public"
+
+    def __init__(self, *, timeout_seconds: float = 8.0) -> None:
+        _check_timeout(timeout_seconds)
+        self.timeout_seconds = timeout_seconds
+
+    def fetch_bars(self, symbol: str, start: str, end: str) -> list[dict[str, Any]]:
+        product, _base, _quote = _pair_symbol(symbol, "okx_symbol_must_be_BASE-QUOTE")
+        first, last = _time_range(start, end)
+        if (last - first).total_seconds() > 300 * 60:
+            raise ValueError("requested_range_exceeds_okx_limit")
+        query = urlencode({
+            "instId": product, "bar": "1m", "limit": 300,
+            "after": int(last.timestamp() * 1000),
+            "before": int(first.timestamp() * 1000),
+        })
+        payload = _json_get(
+            f"https://www.okx.com/api/v5/market/history-candles?{query}",
+            timeout=self.timeout_seconds, error="invalid_okx_candles_response")
+        if (not isinstance(payload, dict) or payload.get("code") != "0"
+                or not isinstance(payload.get("data"), list)
+                or len(payload["data"]) > 300):
+            raise ValueError("invalid_okx_candles_response")
+        received = datetime.now(timezone.utc)
+        bars, seen = [], set()
+        for row in payload["data"]:
+            if not isinstance(row, list) or len(row) != 9:
+                raise ValueError("invalid_okx_candle")
+            if not isinstance(row[0], str) or not re.fullmatch(r"\d{1,16}", row[0]):
+                raise ValueError("invalid_okx_candle_timestamp")
+            ts_ms = int(row[0])
+            if ts_ms % 60000:
+                raise ValueError("invalid_okx_candle_timestamp")
+            if row[8] not in ("0", "1"):
+                raise ValueError("invalid_okx_candle")
+            epoch = ts_ms // 1000
+            if epoch in seen:
+                raise ValueError("duplicate_okx_candle")
+            seen.add(epoch)
+            if row[8] != "1":
+                continue  # unconfirmed (still forming) candle
+            bar = _epoch_bar(product, epoch, 60, received.isoformat(),
+                             received, first, last,
+                             (row[1], row[2], row[3], row[4], row[5]),
+                             "invalid_okx_candle_timestamp")
+            if bar is not None:
+                bar["is_closed"] = True
+                bars.append(bar)
+        return sorted(bars, key=lambda bar: bar["event_time"])
+
+
+class FrankfurterEcbDailyMarketDataAdapter:
+    """Daily ECB reference FX rates via Frankfurter, without credentials.
+
+    These are once-a-business-day reference rates, not tradable quotes:
+    open/high/low/close all carry the published rate and volume is 0.
+    Symbol is strict BASE-QUOTE ISO currencies (EUR-USD = USD per EUR).
+    """
+
+    name = "Frankfurter ECB daily reference rates"
+    mode = "public"
+
+    def __init__(self, *, timeout_seconds: float = 10.0) -> None:
+        _check_timeout(timeout_seconds)
+        self.timeout_seconds = timeout_seconds
+
+    def fetch_bars(self, symbol: str, start: str, end: str) -> list[dict[str, Any]]:
+        if not isinstance(symbol, str) or not re.fullmatch(
+                r"[A-Z]{3}-[A-Z]{3}", symbol):
+            raise ValueError("frankfurter_symbol_must_be_BASE-QUOTE")
+        base, quote = symbol.split("-", 1)
+        if base == quote:
+            raise ValueError("frankfurter_symbol_must_be_BASE-QUOTE")
+        first, last = _time_range(start, end)
+        if (last - first).total_seconds() > 366 * 86400:
+            raise ValueError("requested_range_exceeds_frankfurter_limit")
+        query = urlencode({"base": base, "symbols": quote})
+        span = f"{first.date().isoformat()}..{last.date().isoformat()}"
+        payload = _json_get(
+            f"https://api.frankfurter.dev/v1/{span}?{query}",
+            timeout=self.timeout_seconds, error="invalid_frankfurter_response")
+        if (not isinstance(payload, dict) or payload.get("base") != base
+                or payload.get("amount") != 1.0
+                or not isinstance(payload.get("rates"), dict)
+                or len(payload["rates"]) > 400):
+            raise ValueError("invalid_frankfurter_response")
+        available = datetime.now(timezone.utc).isoformat()
+        bars, seen = [], set()
+        for day_text, rates in payload["rates"].items():
+            if not isinstance(rates, dict) or set(rates) != {quote}:
+                raise ValueError("invalid_frankfurter_response")
+            try:
+                day = datetime.strptime(day_text, "%Y-%m-%d").replace(
+                    tzinfo=timezone.utc)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("invalid_frankfurter_response") from exc
+            if day < first or day >= last:
+                continue
+            if day in seen:
+                raise ValueError("duplicate_frankfurter_rate")
+            seen.add(day)
+            rate = rates[quote]
+            bars.append(_bar(symbol, day, available,
+                             rate, rate, rate, rate, 0.0))
+        return sorted(bars, key=lambda bar: bar["event_time"])

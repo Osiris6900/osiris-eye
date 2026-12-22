@@ -7,6 +7,13 @@ Live public ingest → local archive → dashboard, paper-only.
   bounded read-only fetch per provider/symbol through the market gateway's
   public adapters. Default providers are Coinbase and Kraken (the two with
   seeded BTC-USD/ETH-USD mappings); default symbols BTC-USD and ETH-USD.
+  Additional keyless ghost sources are registered for explicit selection
+  (probe, dashboard connections, archive ingest): `bitstamp-public` and
+  `gemini-public` (BTC-USD crypto), `bybit-public` (`BTCUSDT`) and
+  `okx-public` (`BTC-USDT`) — USDT pairs are never conflated with USD —
+  and `frankfurter-ecb` (`EUR-USD`, ECB daily reference rate, not a
+  tradable quote). Bybit geo-blocks some regions (HTTP 403); that probe
+  fails closed as `keyless_connection_unavailable`, never fake-connected.
 - **Archive**: bars append to a local hash-chained JSONL archive
   (`OSIRIS_KEYLESS_ARCHIVE_PATH`, else
   `services/quant-api/data/keyless-archive.jsonl`, mode 0600). Each record

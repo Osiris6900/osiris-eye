@@ -14,8 +14,13 @@ from datetime import UTC, datetime, timedelta
 from .market_gateway import MarketDataGateway, MarketDataUnavailable
 from .public_market_data import (
     BinancePublicMarketDataAdapter,
+    BitstampPublicMarketDataAdapter,
+    BybitPublicMarketDataAdapter,
     CoinbasePublicMarketDataAdapter,
+    FrankfurterEcbDailyMarketDataAdapter,
+    GeminiPublicMarketDataAdapter,
     KrakenPublicMarketDataAdapter,
+    OkxPublicMarketDataAdapter,
     StooqDailyMarketDataAdapter,
 )
 
@@ -29,6 +34,25 @@ KEYLESS_PROVIDERS = {
                       "public-data:kraken-usd-spot"),
     "stooq-daily": (StooqDailyMarketDataAdapter, "SPY.US", "equity",
                     "public-data:stooq-daily"),
+    "bitstamp-public": (BitstampPublicMarketDataAdapter, "BTC-USD", "crypto",
+                        "public-data:bitstamp-spot"),
+    "gemini-public": (GeminiPublicMarketDataAdapter, "BTC-USD", "crypto",
+                      "public-data:gemini-spot"),
+    # USDT pairs stay USDT: never conflated with a USD market.
+    "bybit-public": (BybitPublicMarketDataAdapter, "BTCUSDT", "crypto",
+                     "public-data:bybit-spot"),
+    "okx-public": (OkxPublicMarketDataAdapter, "BTC-USDT", "crypto",
+                   "public-data:okx-spot"),
+    # ECB daily reference rate (USD per EUR), not a tradable quote.
+    "frankfurter-ecb": (FrankfurterEcbDailyMarketDataAdapter, "EUR-USD", "fx",
+                        "public-data:frankfurter-ecb-daily"),
+}
+
+# Daily providers publish on business days only; probe wide enough to
+# span weekends/holidays. Intraday providers are row-capped per request.
+_PROBE_WINDOWS = {
+    "stooq-daily": timedelta(days=7),
+    "frankfurter-ecb": timedelta(days=14),
 }
 
 
@@ -65,7 +89,7 @@ def probe_keyless(provider: str, *, gateway: MarketDataGateway | None = None,
     now = clock()
     # Bounded window: public candle endpoints cap rows per request
     # (Coinbase 300), so probe hours, not days, for intraday providers.
-    start = now - timedelta(days=7) if provider == "stooq-daily" else now - timedelta(hours=3)
+    start = now - _PROBE_WINDOWS.get(provider, timedelta(hours=3))
     try:
         result = gateway.fetch_bars(
             provider, symbol, start.isoformat(), now.isoformat(),

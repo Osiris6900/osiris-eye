@@ -38,9 +38,32 @@ The current read-only public connector set is:
 - `coinbase-public`: Coinbase Exchange crypto candles; configurable granularity.
 - `binance-public`: Binance Spot klines; default interval `1m`, configurable with `OSIRIS_PUBLIC_BINANCE_INTERVAL`. Uses public market-data endpoint only.
 - `stooq-daily`: daily equity history for Stooq-supported symbols that include an explicit market suffix, for example `AAPL.US`. This is historical daily data, not an intraday feed.
+- `kraken-public`: Kraken BTC-USD/ETH-USD 1-minute closed candles only.
+- `bitstamp-public`: Bitstamp spot OHLC, strict `BASE-QUOTE` symbols; the
+  response pair must echo the requested base/quote.
+- `gemini-public`: Gemini spot 1-minute candles, strict `BASE-QUOTE`,
+  recent window only (no historical range parameters upstream).
+- `bybit-public`: Bybit spot klines, concatenated `BASEQUOTE` symbols
+  (`BTCUSDT` stays USDT, never USD). Geo-blocked regions (HTTP 403) fail
+  closed as `keyless_connection_unavailable`.
+- `okx-public`: OKX spot 1-minute confirmed candles, strict `BASE-QUOTE`
+  (`BTC-USDT` stays USDT, never USD).
+- `frankfurter-ecb`: ECB daily reference FX rates via Frankfurter, strict
+  `BASE-QUOTE` ISO currencies (e.g. `EUR-USD`). Once-a-business-day
+  reference rates, not tradable quotes; volume is 0.
+
+All keyless sources are own-node only: `licensed=false`,
+`vendor_rights_verified=false`, `redistribution_authorized=false`,
+`relay_to_peers_authorized=false`, `live_trading_authorized=false`.
+New sources are explicit provider selection only; default symbol routing
+is unchanged.
 
 Enable/disable public connectors with `OSIRIS_PUBLIC_COINBASE_ENABLED`,
-`OSIRIS_PUBLIC_BINANCE_ENABLED`, and `OSIRIS_PUBLIC_STOOQ_ENABLED` (default true).
+`OSIRIS_PUBLIC_BINANCE_ENABLED`, `OSIRIS_PUBLIC_STOOQ_ENABLED`,
+`OSIRIS_PUBLIC_KRAKEN_ENABLED`, `OSIRIS_PUBLIC_BITSTAMP_ENABLED`,
+`OSIRIS_PUBLIC_GEMINI_ENABLED`, `OSIRIS_PUBLIC_BYBIT_ENABLED`,
+`OSIRIS_PUBLIC_OKX_ENABLED`, and `OSIRIS_PUBLIC_FRANKFURTER_ENABLED`
+(default true).
 The endpoint `GET /market-data/global-coverage` lists implemented connectors and
 explicitly reports that complete global coverage and all-market real-time status are
 not verified.
