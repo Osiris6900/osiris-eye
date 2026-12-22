@@ -1003,8 +1003,10 @@ class SignalConflictLedger:
     One ``decision_id`` binds exactly one input hash: an identical replay
     returns the stored record, and conflicting reuse is refused (and the
     refusal itself is chained). The ledger is bounded and fails closed at
-    capacity instead of evicting audit history. It is in-process only;
-    durable storage and independent review remain external.
+    capacity instead of evicting audit history. Bare instances are
+    in-process only; the production router persists envelopes via
+    research_lab.durable_store.DurableSignalLedger when configured.
+    Independent review remains external.
     """
 
     def __init__(self, max_records: int = 1024) -> None:
