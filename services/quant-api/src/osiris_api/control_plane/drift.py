@@ -12,6 +12,7 @@ from .models import ModelService
 
 REPORTS = "model-drift-reports"
 QUARANTINES = "model-quarantines"
+RELEASES = "model-quarantine-releases"
 POLICY = "snapshot-psi-and-candidate-mse-v2"
 LEGACY_POLICY = "snapshot-psi-and-candidate-mse-v1"
 PSI_WARNING_THRESHOLD = 0.1
@@ -271,6 +272,45 @@ def _validated_report(value: object) -> dict:
     return value
 
 
+_RELEASE_KEYS = {
+    "release_id", "actor", "input_sha256", "model_id", "reviewer_id",
+    "reason", "released_at_ms", "quarantine_report_id",
+    "quarantine_sha256", "clean_report_id", "clean_report_sha256",
+    "quarantined_artifact_sha256", "clean_artifact_sha256",
+    "independent_review_required", "live_execution", "release_sha256",
+}
+
+
+def _validated_release(value: object, release_id: str) -> dict:
+    body = _sealed(value, "release_sha256", "model_quarantine_release_digest_mismatch")
+    try:
+        identifier(body["actor"]); identifier(body["model_id"])
+        identifier(body["reviewer_id"]); identifier(body["clean_report_id"])
+        identifier(body["quarantine_report_id"])
+        reason = body["reason"]
+        if (
+            set(value) != _RELEASE_KEYS
+            or body["release_id"] != release_id
+            or body["reviewer_id"] == body["actor"]
+            or not isinstance(reason, str)
+            or not 1 <= len(reason.strip()) <= 512
+            or any(ord(c) < 32 or ord(c) == 127 for c in reason)
+            or type(body["released_at_ms"]) is not int
+            or body["released_at_ms"] < 0
+            or not _is_sha256(body["input_sha256"])
+            or not _is_sha256(body["quarantine_sha256"])
+            or not _is_sha256(body["clean_report_sha256"])
+            or not _is_sha256(body["quarantined_artifact_sha256"])
+            or not _is_sha256(body["clean_artifact_sha256"])
+            or body["independent_review_required"] is not True
+            or body["live_execution"] is not False
+        ):
+            raise ValueError("invalid_model_quarantine_release")
+    except (KeyError, TypeError):
+        raise ValueError("invalid_model_quarantine_release") from None
+    return value
+
+
 class ModelDriftMonitor:
     def __init__(self, db: Database):
         self.db = db
@@ -439,3 +479,94 @@ class ModelDriftMonitor:
                 (REPORTS, report_id, 1, canonical(report).decode()),
             )
         return {"report": report, "replayed": False, "live_execution": False}
+    def release_quarantine(self, release_id: str, actor: str, payload: object) -> dict:
+        """Release a quarantine only on later clean evidence + review.
+
+        Quarantine was previously permanent: no path back even after a
+        clean re-evaluation, so a remediated model stayed blocked (and a
+        stale quarantine bound to an old artifact blocked its successor
+        forever). Release requires a drift report evaluated strictly
+        after the quarantine with no critical alerts for the same model,
+        a reviewer distinct from both the releasing actor and the clean
+        report's actor, and a reason. The sealed release record is kept
+        immutably; the active quarantine row is removed atomically in
+        the same transaction. This records a named review claim; it does
+        not fabricate independent approval or authorize live execution.
+        """
+        release_id, actor = identifier(release_id), identifier(actor)
+        required = {"model_id", "clean_report_id", "reviewer_id",
+                    "reason", "released_at_ms"}
+        if not isinstance(payload, dict) or set(payload) != required:
+            raise ValueError("invalid_quarantine_release_payload")
+        try:
+            model_id = identifier(payload["model_id"])
+            clean_report_id = identifier(payload["clean_report_id"])
+            reviewer_id = identifier(payload["reviewer_id"])
+        except (TypeError, ValueError):
+            raise ValueError("invalid_quarantine_release_payload") from None
+        reason, released_at_ms = payload["reason"], payload["released_at_ms"]
+        if (not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 512
+                or any(ord(c) < 32 or ord(c) == 127 for c in reason)
+                or type(released_at_ms) is not int or released_at_ms < 0):
+            raise ValueError("invalid_quarantine_release_payload")
+        if reviewer_id == actor:
+            raise ValueError("quarantine_release_separation_of_duties")
+        input_sha256 = digest({"release_id": release_id, "actor": actor,
+                               "payload": payload})
+        with self.db.transaction() as conn:
+            def fetch(collection, key):
+                row = conn.execute(
+                    "SELECT body FROM cp_documents WHERE collection=? AND id=?",
+                    (collection, key)).fetchone()
+                return None if row is None else json.loads(row["body"])
+
+            prior = fetch(RELEASES, release_id)
+            if prior is not None:
+                prior = _validated_release(prior, release_id)
+                if prior["input_sha256"] != input_sha256:
+                    raise ValueError("model_quarantine_release_id_conflict")
+                return {"release": prior, "replayed": True,
+                        "live_execution": False}
+            raw_quarantine = fetch(QUARANTINES, model_id)
+            if raw_quarantine is None:
+                raise ValueError("model_not_quarantined")
+            quarantine = _validated_quarantine(raw_quarantine, model_id)
+            raw_report = fetch(REPORTS, clean_report_id)
+            if raw_report is None:
+                raise ValueError("drift_snapshot_not_found")
+            report = _validated_report(raw_report)
+            clean_as_of = report["request"]["evaluation_as_of_ms"]
+            if report["model_id"] != model_id:
+                raise ValueError("quarantine_release_model_mismatch")
+            if any(a["severity"] == "critical" for a in report["alerts"]):
+                raise ValueError("quarantine_release_report_not_clean")
+            if clean_as_of <= quarantine["evaluation_as_of_ms"]:
+                raise ValueError("quarantine_release_report_not_after_quarantine")
+            if reviewer_id == report["actor"]:
+                raise ValueError("quarantine_release_separation_of_duties")
+            if released_at_ms < clean_as_of:
+                raise ValueError("quarantine_release_before_clean_report")
+            release = {
+                "release_id": release_id, "actor": actor,
+                "input_sha256": input_sha256, "model_id": model_id,
+                "reviewer_id": reviewer_id, "reason": reason,
+                "released_at_ms": released_at_ms,
+                "quarantine_report_id": quarantine["report_id"],
+                "quarantine_sha256": quarantine["quarantine_sha256"],
+                "clean_report_id": clean_report_id,
+                "clean_report_sha256": report["report_sha256"],
+                "quarantined_artifact_sha256":
+                    quarantine["model_artifact_sha256"],
+                "clean_artifact_sha256": report["model_artifact_sha256"],
+                "independent_review_required": True,
+                "live_execution": False,
+            }
+            release["release_sha256"] = digest(release)
+            conn.execute(
+                "INSERT INTO cp_documents VALUES (?,?,?,?)",
+                (RELEASES, release_id, 1, canonical(release).decode()))
+            conn.execute(
+                "DELETE FROM cp_documents WHERE collection=? AND id=?",
+                (QUARANTINES, model_id))
+        return {"release": release, "replayed": False, "live_execution": False}
+

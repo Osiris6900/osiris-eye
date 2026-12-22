@@ -56,7 +56,7 @@ def authorize(role: str, action: str) -> Dict:
 
 def session_valid(role: str, *, issued_at: float, now: float,
                   max_age_seconds: float = 3600.0,
-                  mfa_verified: bool = False) -> Dict:
+                  mfa_verified: bool = False) -> dict:
     """Deterministic session gate: known role, fresh, MFA where required."""
     def deny(reason):
         return {"valid": False, "role": role, "reason": reason,
@@ -80,3 +80,24 @@ def session_valid(role: str, *, issued_at: float, now: float,
     return {"valid": True, "role": role, "reason": "ok",
             "fail_closed": False, "live_execution": False,
             "live_trading_authorized": False}
+
+
+def authorize_session(role: str, action: str, *, issued_at: float,
+                      now: float, max_age_seconds: float = 3600.0,
+                      mfa_verified: bool = False) -> Dict:
+    """RBAC + session gate as one decision (#373).
+
+    ``authorize`` alone checks only the role/action matrix and
+    ``session_valid`` alone checks only freshness/MFA; a caller that wires
+    just one of them silently drops the other half. This combined gate is
+    the one route handlers should call: deny-by-default on unknown
+    role/action, expired/future session, and missing MFA where required.
+    """
+    session = session_valid(role, issued_at=issued_at, now=now,
+                            max_age_seconds=max_age_seconds,
+                            mfa_verified=mfa_verified)
+    if not session["valid"]:
+        return {"allowed": False, "role": role, "action": action,
+                "reason": session["reason"], "fail_closed": True,
+                "live_execution": False, "live_trading_authorized": False}
+    return authorize(role, action)

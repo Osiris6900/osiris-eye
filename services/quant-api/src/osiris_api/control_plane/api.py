@@ -656,6 +656,22 @@ def get_model_quarantine(model_id: str, request: Request):
     return quarantine
 
 
+@router.post("/model-drift/quarantines/release")
+def release_model_quarantine(request: Request, payload: dict = Body(...)):
+    from .drift import ModelDriftMonitor
+
+    db = database()
+    actor = principal(request, db, "research")
+    if set(payload) != {"id", "payload"}:
+        raise HTTPException(422, "invalid_model_drift_envelope")
+    return run(
+        ModelDriftMonitor(db).release_quarantine,
+        payload["id"],
+        actor["actor"],
+        payload["payload"],
+    )
+
+
 @router.post("/models/{model_id}/predict")
 def predict(model_id: str, request: Request, payload: dict = Body(...)):
     db = database()

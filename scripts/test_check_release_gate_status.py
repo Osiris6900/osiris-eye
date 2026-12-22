@@ -10,6 +10,7 @@ from check_release_gate_status import (
     MANIFEST_PATH,
     ROOT,
     action_counts,
+    advisory_inputs_match,
     collect_facts,
     discover_cargo_locks,
     is_shallow_repository,
@@ -230,6 +231,54 @@ class ReleaseGateInventoryTests(unittest.TestCase):
         manifest = copy.deepcopy(self.manifest)
         manifest["items"][0]["open_prs"] = [True]
         self.assertTrue(any("open_prs" in e for e in validate(manifest, self.facts)))
+
+    def test_stale_advisory_cannot_be_laundered_by_declaring_it(self):
+        # Declared == actual == False used to pass: agreement with a
+        # stale scan is still a stale scan (#348/T01).
+        manifest = copy.deepcopy(self.manifest)
+        facts = copy.deepcopy(self.facts)
+        manifest["facts"]["advisory_inputs_match_worktree"] = False
+        facts["advisory_inputs_match_worktree"] = False
+        errors = validate(manifest, facts)
+        self.assertTrue(any("advisory report does not cover/match" in e
+                            for e in errors))
+
+    def test_unresolved_python_sbom_cannot_be_laundered_by_declaring_it(self):
+        manifest = copy.deepcopy(self.manifest)
+        facts = copy.deepcopy(self.facts)
+        manifest["facts"]["sbom_marks_python_unresolved"] = True
+        facts["sbom_marks_python_unresolved"] = True
+        errors = validate(manifest, facts)
+        self.assertTrue(any("SBOM marks Python" in e for e in errors))
+
+    def test_advisory_must_cover_non_cargo_inputs(self):
+        import hashlib
+        advisory = json.loads(
+            (ROOT / "docs" / "P2P_DEPENDENCY_ADVISORIES.json")
+            .read_text(encoding="utf-8"))
+        inputs = copy.deepcopy(advisory["source"]["inputs"])
+        locks = {str(p.relative_to(ROOT)) for p in discover_cargo_locks(ROOT)}
+        self.assertTrue(advisory_inputs_match(ROOT, inputs, locks))
+        for dropped in ("apps/web/package-lock.json",
+                        "services/quant-api/requirements-lock.txt",
+                        "services/quant-api/pyproject.toml",
+                        sorted(locks)[0]):
+            with self.subTest(dropped=dropped):
+                reduced = {k: v for k, v in inputs.items() if k != dropped}
+                self.assertFalse(advisory_inputs_match(ROOT, reduced, locks))
+        # A digest that no longer matches the worktree fails closed.
+        tampered = copy.deepcopy(inputs)
+        tampered["apps/web/package-lock.json"]["sha256"] = "0" * 64
+        self.assertFalse(advisory_inputs_match(ROOT, tampered, locks))
+        # Missing files and escaping paths fail closed, never raise.
+        ghost = copy.deepcopy(inputs)
+        ghost["docs/does-not-exist.lock"] = {
+            "sha256": hashlib.sha256(b"").hexdigest()}
+        self.assertFalse(advisory_inputs_match(ROOT, ghost, locks))
+        escaping = copy.deepcopy(inputs)
+        escaping["../outside.lock"] = {"sha256": "0" * 64}
+        self.assertFalse(advisory_inputs_match(ROOT, escaping, locks))
+        self.assertFalse(advisory_inputs_match(ROOT, None, locks))
 
 if __name__ == "__main__":
     unittest.main()

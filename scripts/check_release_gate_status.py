@@ -113,17 +113,49 @@ def cargo_versions(path: Path) -> dict[str, list[str]]:
     return found
 
 
+# Non-Cargo dependency inputs the advisory scan and SBOM inventory must
+# both cover; a scan that silently drops one (e.g. the npm lock) is not
+# a matching inventory even if every remaining digest agrees (#348/T01).
+ADVISORY_REQUIRED_INPUTS = frozenset({
+    "apps/web/package-lock.json",
+    "services/quant-api/pyproject.toml",
+    "services/quant-api/requirements-lock.txt",
+})
+
+
+def advisory_inputs_match(root: Path, inputs: object,
+                          lock_relatives: set[str]) -> bool:
+    """True only when the advisory report covers and matches the worktree.
+
+    Coverage means every Cargo.lock plus every required non-Cargo input;
+    matching means each recorded SHA-256 equals the current file bytes.
+    Missing files, malformed entries, or paths escaping the repository
+    fail closed (False) instead of raising or being skipped.
+    """
+    if not isinstance(inputs, dict):
+        return False
+    if not (lock_relatives | ADVISORY_REQUIRED_INPUTS).issubset(inputs):
+        return False  # advisory scan does not cover every dependency input
+    for relative, meta in inputs.items():
+        if (not isinstance(relative, str) or not isinstance(meta, dict)
+                or Path(relative).is_absolute()
+                or ".." in Path(relative).parts):
+            return False
+        try:
+            digest = hashlib.sha256((root / relative).read_bytes()).hexdigest()
+        except OSError:
+            return False
+        if digest != meta.get("sha256"):
+            return False
+    return True
+
+
 def collect_facts(root: Path) -> dict:
     files, pinned, mutable = action_counts(root)
     advisory = json.loads((root / "docs" / "P2P_DEPENDENCY_ADVISORIES.json").read_text(encoding="utf-8"))
     inputs = advisory["source"]["inputs"]
-    match = True
     lock_relatives = {str(path.relative_to(root)) for path in discover_cargo_locks(root)}
-    if not lock_relatives.issubset(inputs):
-        match = False  # advisory scan does not cover every lockfile
-    for relative, meta in inputs.items():
-        digest = hashlib.sha256((root / relative).read_bytes()).hexdigest()
-        match = match and digest == meta["sha256"]
+    match = advisory_inputs_match(root, inputs, lock_relatives)
     locks = discover_cargo_locks(root)
     if not locks:
         raise ValueError("no Cargo.lock found in repository")
@@ -172,6 +204,18 @@ def validate(manifest: dict, facts: dict) -> list[str]:
     ):
         if declared.get(key) != facts.get(key):
             errors.append(f"facts.{key} does not match the worktree (declared={declared.get(key)!r}, actual={facts.get(key)!r})")
+    # Absolute fail-closed facts (#348): honestly declaring a stale
+    # advisory scan or an unresolved-Python SBOM in the inventory must
+    # not make the checker pass -- agreement with a bad state is still
+    # a bad state. Refreshing facts cannot launder either one.
+    if facts.get("advisory_inputs_match_worktree") is not True:
+        errors.append(
+            "advisory report does not cover/match the current dependency "
+            "inputs; regenerate the advisory scan and SBOM inventory")
+    if facts.get("sbom_marks_python_unresolved") is not False:
+        errors.append(
+            "SBOM marks Python deployment resolution unresolved; supply "
+            "the hashed Python lock so the SBOM inventories exact pins")
     expected_versions = {}
     for name in CARGO_PACKAGES:
         seen = facts["cargo_versions"][name]

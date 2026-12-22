@@ -73,6 +73,16 @@ def _reject_separator(value):
     return value
 
 
+def _reject_separator_or_empty(value):
+    # Defense in depth for direct callers of the canonical-message /
+    # artifact-hash helpers (the pydantic models already enforce this
+    # at parse time; the Rust risk-kernel mirror returns None for the
+    # same inputs). An empty field is a truncated identifier.
+    if not isinstance(value, str) or not value:
+        raise ValueError("identifier must be a non-empty string")
+    return _reject_separator(value)
+
+
 def _reject_coerced_number(value):
     # bool/string must not coerce to a signed numeric field (price=true
     # became 1.0); the paper-signal contract rejects the same coercions.
@@ -186,6 +196,8 @@ def observation_artifact_message(source: str, instrument: str,
                                  available_at: datetime,
                                  price: float) -> str:
     """Canonical v3 form: source, instrument and both timestamps bound."""
+    _reject_separator_or_empty(source)
+    _reject_separator_or_empty(instrument)
     return (f"osiris.observation.v3|{source}|{instrument}|"
             f"{_epoch_us(event_time)}|{_epoch_us(available_at)}|"
             f"{_canonical_number(price)}")
@@ -209,6 +221,8 @@ def observation_artifact_hash(source: str, instrument: str,
 
 def intent_artifact_message(model_id: str, instrument: str,
                             quantity: float, max_notional: float) -> str:
+    _reject_separator_or_empty(model_id)
+    _reject_separator_or_empty(instrument)
     return (f"osiris.paper-intent.v3|{model_id}|{instrument}|"
             f"{_canonical_number(quantity)}|"
             f"{_canonical_number(max_notional)}")
@@ -231,6 +245,8 @@ def _attestation_fields(att) -> dict:
 def attestation_message(att) -> bytes:
     """Canonical signed form. Timestamps are epoch microseconds (UTC)."""
     f = _attestation_fields(att)
+    _reject_separator_or_empty(f["actor"])
+    _reject_separator_or_empty(f["subject"])
     issued, expires = f["issued_at"], f["expires_at"]
     if isinstance(issued, str):
         issued = datetime.fromisoformat(issued)

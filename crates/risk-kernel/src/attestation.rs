@@ -144,11 +144,24 @@ fn is_hex64(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Mirror of Python `_reject_separator`: `|` is the canonical-message
+/// separator, so an actor/subject/source/instrument/model_id containing
+/// it makes signed field boundaries ambiguous (`a|b` + `c` signs
+/// identically to `a` + `b|c`). Control characters (ord < 32 or 127,
+/// exactly Python's rule) are rejected for the same reason.
+fn has_separator_or_control(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| c == '|' || (c as u32) < 32 || (c as u32) == 127)
+}
+
 fn well_formed(att: &Attestation) -> bool {
     let actor_len = att.actor.chars().count();
     let subject_len = att.subject.chars().count();
     (1..=128).contains(&actor_len)
         && (1..=256).contains(&subject_len)
+        && !has_separator_or_control(att.actor)
+        && !has_separator_or_control(att.subject)
         && is_hex64(att.artifact_sha256)
         && is_hex64(att.signature)
 }
@@ -174,7 +187,10 @@ pub fn attestation_signature(secret: &[u8], att: &Attestation) -> String {
 
 /// Hash an observation attestation must bind to (server-recomputed).
 /// Mirrors Python `observation_artifact_hash`. Returns `None` for a
-/// non-finite or non-positive price (Python rejects those at parse).
+/// non-finite or non-positive price (Python rejects those at parse) and
+/// for an empty or separator/control-bearing source/instrument (Python
+/// rejects those at parse; the digest fields are `|`-joined, so field
+/// boundaries must stay unambiguous).
 pub fn observation_artifact_hash(
     source: &str,
     instrument: &str,
@@ -182,7 +198,13 @@ pub fn observation_artifact_hash(
     available_us: i64,
     price: f64,
 ) -> Option<String> {
-    if !price.is_finite() || price <= 0.0 {
+    if !price.is_finite()
+        || price <= 0.0
+        || source.is_empty()
+        || instrument.is_empty()
+        || has_separator_or_control(source)
+        || has_separator_or_control(instrument)
+    {
         return None;
     }
     let msg = format!(
@@ -193,14 +215,23 @@ pub fn observation_artifact_hash(
 
 /// Hash a risk attestation must bind to (server-recomputed). Mirrors
 /// Python `intent_artifact_hash`. Returns `None` for non-finite or
-/// non-positive quantity/max_notional.
+/// non-positive quantity/max_notional and for an empty or
+/// separator/control-bearing model_id/instrument (see
+/// `observation_artifact_hash`).
 pub fn intent_artifact_hash(
     model_id: &str,
     instrument: &str,
     quantity: f64,
     max_notional: f64,
 ) -> Option<String> {
-    if !quantity.is_finite() || quantity <= 0.0 || !max_notional.is_finite() || max_notional <= 0.0
+    if !quantity.is_finite()
+        || quantity <= 0.0
+        || !max_notional.is_finite()
+        || max_notional <= 0.0
+        || model_id.is_empty()
+        || instrument.is_empty()
+        || has_separator_or_control(model_id)
+        || has_separator_or_control(instrument)
     {
         return None;
     }
@@ -470,6 +501,170 @@ mod tests {
         assert!(registry.claim("one-too-many", 4_000_000, 3_000_000));
     }
 
+    const SECRET: &[u8] = b"attestation-vector-secret-0123456789";
+    const ARTIFACT: &str =
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const ISSUED: i64 = 1_794_139_190_000_000;
+    const EXPIRES: i64 = 1_794_139_440_000_000;
+    const NOW: i64 = 1_794_139_200_000_000;
+
+    fn signed<'a>(
+        role: Role,
+        actor: &'a str,
+        subject: &'a str,
+        signature: &'a str,
+    ) -> Attestation<'a> {
+        Attestation {
+            role,
+            actor,
+            subject,
+            artifact_sha256: ARTIFACT,
+            issued_us: ISSUED,
+            expires_us: EXPIRES,
+            signature,
+        }
+    }
+
+    #[test]
+    fn separator_boundary_shift_rejected_even_with_valid_hmac() {
+        // `a|b`+`c` and `a`+`b|c` produce the identical canonical
+        // message and therefore the identical valid HMAC. Both must
+        // fail closed as malformed; neither may verify under the
+        // other's field split (Python `_reject_separator` parity).
+        let left = signed(Role::License, "a|b", "c", ARTIFACT);
+        let right = signed(Role::License, "a", "b|c", ARTIFACT);
+        assert_eq!(attestation_message(&left), attestation_message(&right));
+        let sig = attestation_signature(SECRET, &left);
+        for att in [
+            signed(Role::License, "a|b", "c", &sig),
+            signed(Role::License, "a", "b|c", &sig),
+        ] {
+            let failures = verify_attestation(
+                &att,
+                Role::License,
+                att.subject,
+                &[att.actor],
+                SECRET,
+                NOW,
+                None,
+            );
+            assert_eq!(failures, vec![AttestationFailure::Malformed(Role::License)]);
+        }
+        // Control characters in actor/subject are malformed too.
+        for (actor, subject) in [("a\nb", "c"), ("a", "b\tc"), ("a\u{7f}b", "c")] {
+            let att = signed(Role::License, actor, subject, &sig);
+            let failures =
+                verify_attestation(&att, Role::License, subject, &[actor], SECRET, NOW, None);
+            assert_eq!(failures, vec![AttestationFailure::Malformed(Role::License)]);
+        }
+    }
+
+    #[test]
+    fn artifact_hash_separator_injection_rejected() {
+        // Boundary shifting inside the `|`-joined artifact digests.
+        assert_eq!(
+            observation_artifact_hash("verified|peer", "BTC-USD", ISSUED, ISSUED, 100.0),
+            None
+        );
+        assert_eq!(
+            observation_artifact_hash("verified-peer", "BTC|USD", ISSUED, ISSUED, 100.0),
+            None
+        );
+        assert_eq!(
+            observation_artifact_hash("verified\npeer", "BTC-USD", ISSUED, ISSUED, 100.0),
+            None
+        );
+        assert_eq!(observation_artifact_hash("", "BTC-USD", ISSUED, ISSUED, 100.0), None);
+        assert_eq!(intent_artifact_hash("research|v1", "BTC-USD", 2.0, 300.0), None);
+        assert_eq!(intent_artifact_hash("research-v1", "BTC|USD", 2.0, 300.0), None);
+        assert_eq!(intent_artifact_hash("research\tv1", "BTC-USD", 2.0, 300.0), None);
+        assert_eq!(intent_artifact_hash("", "BTC-USD", 2.0, 300.0), None);
+        // Clean inputs still hash (golden vectors pin the exact values).
+        assert!(
+            observation_artifact_hash("verified-peer", "BTC-USD", ISSUED, ISSUED, 100.0).is_some()
+        );
+        assert!(intent_artifact_hash("research-v1", "BTC-USD", 2.0, 300.0).is_some());
+    }
+
+    #[test]
+    fn role_confusion_rejected() {
+        // A license attestation presented where risk approval is
+        // expected: role mismatch, even though its HMAC is valid.
+        let license = signed(Role::License, "licensor-1", "verified-peer", ARTIFACT);
+        let sig = attestation_signature(SECRET, &license);
+        let license = signed(Role::License, "licensor-1", "verified-peer", &sig);
+        let failures = verify_attestation(
+            &license,
+            Role::RiskApproval,
+            "verified-peer",
+            &["licensor-1"],
+            SECRET,
+            NOW,
+            None,
+        );
+        assert_eq!(
+            failures,
+            vec![AttestationFailure::RoleMismatch(Role::RiskApproval)]
+        );
+        // Flipping the role field to risk_approval while replaying the
+        // license signature: the role is inside the signed message, so
+        // the HMAC no longer verifies.
+        let flipped = signed(Role::RiskApproval, "licensor-1", "verified-peer", &sig);
+        let failures = verify_attestation(
+            &flipped,
+            Role::RiskApproval,
+            "verified-peer",
+            &["licensor-1"],
+            SECRET,
+            NOW,
+            None,
+        );
+        assert_eq!(
+            failures,
+            vec![AttestationFailure::SignatureInvalid(Role::RiskApproval)]
+        );
+    }
+
+    #[test]
+    fn truncated_signature_or_artifact_rejected() {
+        let base = signed(Role::License, "licensor-1", "verified-peer", ARTIFACT);
+        let sig = attestation_signature(SECRET, &base);
+        // Truncated signature (63 hex chars) is malformed, never a
+        // prefix match.
+        let att = signed(Role::License, "licensor-1", "verified-peer", &sig[..63]);
+        let failures = verify_attestation(
+            &att,
+            Role::License,
+            "verified-peer",
+            &["licensor-1"],
+            SECRET,
+            NOW,
+            None,
+        );
+        assert_eq!(failures, vec![AttestationFailure::Malformed(Role::License)]);
+        // Truncated artifact hash is malformed even with a signature
+        // computed over the truncated form.
+        let mut att = signed(Role::License, "licensor-1", "verified-peer", &sig);
+        att.artifact_sha256 = &ARTIFACT[..63];
+        let failures = verify_attestation(
+            &att,
+            Role::License,
+            "verified-peer",
+            &["licensor-1"],
+            SECRET,
+            NOW,
+            None,
+        );
+        assert_eq!(failures, vec![AttestationFailure::Malformed(Role::License)]);
+        // Empty actor/subject (truncation to zero) is malformed.
+        for (actor, subject) in [("", "verified-peer"), ("licensor-1", "")] {
+            let att = signed(Role::License, actor, subject, &sig);
+            let failures =
+                verify_attestation(&att, Role::License, subject, &[actor], SECRET, NOW, None);
+            assert_eq!(failures, vec![AttestationFailure::Malformed(Role::License)]);
+        }
+    }
+
     #[test]
     fn shared_attestation_vectors() {
         let vectors = include_str!("../../../tests/integration_gate_attestation_vectors.csv");
@@ -519,7 +714,14 @@ mod tests {
                         f[12].parse().expect("available_us"),
                         f[14].parse().expect("price"),
                     );
-                    assert_eq!(hash.as_deref(), Some(expected), "vector {name}");
+                    // "rejected" = separator/control input must fail
+                    // closed (None here, ValueError in Python).
+                    let want = if expected == "rejected" {
+                        None
+                    } else {
+                        Some(expected)
+                    };
+                    assert_eq!(hash.as_deref(), want, "vector {name}");
                 }
                 "intent_artifact" => {
                     let hash = intent_artifact_hash(
@@ -528,7 +730,12 @@ mod tests {
                         f[9].parse().expect("quantity"),
                         f[10].parse().expect("max_notional"),
                     );
-                    assert_eq!(hash.as_deref(), Some(expected), "vector {name}");
+                    let want = if expected == "rejected" {
+                        None
+                    } else {
+                        Some(expected)
+                    };
+                    assert_eq!(hash.as_deref(), want, "vector {name}");
                 }
                 "claim" => {
                     let claimed = registry.claim(

@@ -41,8 +41,13 @@ cannot silently rot.
   fail-closes on harness/manifest/corpus drift and its default run executes
   no fuzzer; a short smoke is explicitly not a campaign.
 - Deterministic property/mutation regressions that run in normal test
-  suites: `services/p2p-node/tests/wire_decode_property.rs` and the
-  `crates/native-feed/src/lib.rs` property tests.
+  suites: `services/p2p-node/tests/wire_decode_property.rs`, the
+  `crates/native-feed/src/lib.rs` property tests, and
+  `services/quant-api/tests/test_security_team2_373_374_380.py` (seeded
+  mutations of the secret-redaction and IAM parsers, encoded-secret
+  renderings, escalating MFA lockout, and a route-level RBAC drift guard
+  over `services/quant-api/src/osiris_api/control_plane/api.py` and
+  `services/quant-api/src/osiris_api/admin_routes.py`).
 
 ## Residual risk and external remainder (#380 stays open)
 

@@ -60,12 +60,25 @@ def test_shared_attestation_vectors():
                 want = [] if expected == "ok" else expected.split(";")
                 assert reasons == want, name
             elif kind == "observation_artifact":
-                assert gate.observation_artifact_hash(
-                    f[5], f[6], _dt(f[11]), _dt(f[12]),
-                    float(f[14])) == expected, name
+                if expected == "rejected":
+                    # Separator/control input must fail closed
+                    # (ValueError here, None in the Rust mirror).
+                    with pytest.raises(ValueError):
+                        gate.observation_artifact_hash(
+                            f[5], f[6], _dt(f[11]), _dt(f[12]),
+                            float(f[14]))
+                else:
+                    assert gate.observation_artifact_hash(
+                        f[5], f[6], _dt(f[11]), _dt(f[12]),
+                        float(f[14])) == expected, name
             elif kind == "intent_artifact":
-                assert gate.intent_artifact_hash(
-                    f[7], f[6], float(f[9]), float(f[10])) == expected, name
+                if expected == "rejected":
+                    with pytest.raises(ValueError):
+                        gate.intent_artifact_hash(
+                            f[7], f[6], float(f[9]), float(f[10]))
+                else:
+                    assert gate.intent_artifact_hash(
+                        f[7], f[6], float(f[9]), float(f[10])) == expected, name
             elif kind == "claim":
                 claimed = gate._claim_signature(
                     f[14], int(f[12]) / 1e6, int(f[13]) / 1e6)
