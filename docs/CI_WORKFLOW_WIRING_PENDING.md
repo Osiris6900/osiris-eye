@@ -64,3 +64,12 @@ run on genuinely independent hosts.
 +          if-no-files-found: ignore
 +          retention-days: 14
 ```
+
+## Also pending: issue-close readiness suite
+
+`scripts/test_issue_close_readiness.py` is registered in
+`PENDING_WORKFLOW_WIRING` (`scripts/check_ci_test_coverage.py`) and runs in
+the `verify_all.py` engineering profile. Owner patch for direct CI gating:
+add to the `ci.yml` python job
+`python -m unittest discover -s scripts -p 'test_issue_close_readiness.py' -v`
+and remove its `PENDING_WORKFLOW_WIRING` entry (ratchet enforces removal).
