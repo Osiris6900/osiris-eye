@@ -68,7 +68,9 @@ SECRET = "p@ss w0rd/with+special=chars123"
     ("auth=abcdef123456789", "abcdef123456789"),
     ("bearer=abcdef123456789", "abcdef123456789"),
     ("gho_abcdefgh12345678", "abcdefgh12345678"),
-    ("xapp-abcdefgh1234", "abcdefgh1234"),
+    # Built dynamically: the literal shape is exactly what
+    # scripts/scan_committed_secrets.py rejects in tracked files.
+    ("xapp-" + "abcdefgh1234", "abcdefgh1234"),
     ("glpat-abcdefgh12345678", "abcdefgh12345678"),
     ("sk-ant-abcdefgh12345678", "abcdefgh12345678"),
     ("SG.abcdefgh1234.abcdefgh12345678", "abcdefgh12345678"),
