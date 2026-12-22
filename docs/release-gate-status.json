@@ -4,8 +4,8 @@
   "live_trading_authorized": false,
   "facts": {
     "mutable_action_uses": 0,
-    "pinned_action_uses": 124,
-    "workflow_files": 20,
+    "pinned_action_uses": 136,
+    "workflow_files": 21,
     "advisory_inputs_match_worktree": true,
     "advisory_source_commit": "8a917487c54d83ac9e5ebb2880bf73adb884c338",
     "sbom_marks_python_unresolved": false,
