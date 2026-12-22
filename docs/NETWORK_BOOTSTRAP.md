@@ -26,6 +26,13 @@ command, or builds it with `--build`
    `deploy/p2p/bootstrap-peers.txt` (the community seed file the node also
    fetches over HTTPS). Every entry must end in `/p2p/<peer-id>`;
    placeholder/example entries are refused and reported, never dialled.
+   Validation is strict: the host must match its component family
+   (`ip4`/`ip6`/`dns*`), the port must be 1–65535, unspecified /
+   multicast / reserved / documentation (TEST-NET) hosts are refused,
+   and unknown trailing components are rejected rather than ignored.
+   An explicitly named `--binary`/`OSIRIS_P2P_BINARY` that is missing
+   fails closed instead of silently running a different binary, and
+   out-of-range numeric flags (ports, intervals, node count) exit 2.
    mDNS (LAN discovery) is on by default (`--no-mdns` to disable); the
    peer cache rejoins known peers after restart without fixed config.
    With no bootstrap configured the node still starts and discovers on
@@ -49,9 +56,13 @@ command, or builds it with `--build`
    Nothing keyless is ever broadcast to peers; peer relay still needs the
    vendor-licence decision.
 5. **Dashboard live status**: `<state-dir>/network-status.json` is
-   rewritten atomically every status interval (peer id, connected peers
-   observed in the node log, bootstrap classification, keyless summary,
-   evidence-hook state, health URL). `--dashboard` also launches the
+   rewritten atomically every status interval (peer id, *currently*
+   connected peers from connect/disconnect log events — cumulative
+   history is reported separately as `ever_connected_peers` — bootstrap
+   classification, keyless summary, evidence-hook state, health URL).
+   A dashboard/evidence child that exits is reported as exited (the
+   evidence hook's exit 0 is `collected_bundle_ready_acceptance_false`),
+   never left claiming to run. `--dashboard` also launches the
    quant-api (uvicorn, `127.0.0.1:8000`) when importable; if it is not,
    status reports `unavailable_uvicorn_or_api_not_importable` instead of
    pretending a dashboard is running.
@@ -64,8 +75,8 @@ SIGINT/SIGTERM shut the whole group down cleanly.
 
 `local-mesh --nodes N --seconds S` runs N nodes on this host: node 0 is
 the seed, the rest bootstrap from it, and the run passes only if every
-non-seed node observes a peer connection while all nodes stay up for the
-full window. The result is labelled `scope=same_host_local_only`,
+non-seed node is *still connected* at sampling time while all nodes stay
+up for the full window (a peer that joined and left does not pass). The result is labelled `scope=same_host_local_only`,
 `independent_hosts_verified=false`, `public_nat_verified=false`,
 `acceptance=false`. It proves the bootstrap code path end to end; it is
 not independent-host or public-NAT evidence and closes no issue.

@@ -52,6 +52,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import math
 import os
 import re
 import signal
@@ -71,6 +72,11 @@ _LOG_PEER_ID_RE = re.compile(r"^peer_id=(\S+)\s*$", re.M)
 _LOG_CONNECTED_RE = re.compile(r"peer_connected=(\S+)")
 _LOG_LISTENER_RE = re.compile(r"listener_ready\b.*\baddress=(\S+)")
 _PLACEHOLDER_MARKERS = ("example", "replace", "placeholder", "203.0.113.")
+_DOCUMENTATION_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32"))
+_MAX_BOOTSTRAP_ENTRIES = 256
+_MAX_SEED_FILE_BYTES = 256 * 1024
+_LOG_READ_BYTES = 1024 * 1024
 
 
 def _now() -> str:
@@ -89,11 +95,19 @@ def honesty() -> dict:
 
 
 def classify_host(host: str) -> str:
-    """loopback / private_lan / overlay_cgnat / public / hostname / invalid."""
+    """loopback / private_lan / overlay_cgnat / public / hostname / invalid.
+
+    Unspecified, multicast, reserved and documentation (TEST-NET)
+    addresses are ``invalid``: they can never be a real bootstrap peer,
+    so they must not be dressed up as private/public reachability.
+    """
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        return "hostname" if re.fullmatch(r"[A-Za-z0-9._-]+", host or "") else "invalid"
+        return "hostname" if _valid_hostname(host) else "invalid"
+    if (ip.is_unspecified or ip.is_multicast or ip.is_reserved
+            or any(ip in net for net in _DOCUMENTATION_NETS)):
+        return "invalid"
     if ip.is_loopback:
         return "loopback"
     if ip in ipaddress.ip_network("100.64.0.0/10"):
@@ -105,9 +119,28 @@ def classify_host(host: str) -> str:
     return "invalid"
 
 
+def _valid_hostname(host: object) -> bool:
+    if not isinstance(host, str) or not 1 <= len(host) <= 253:
+        return False
+    labels = host.rstrip(".").split(".")
+    if len(labels) < 2 or labels[-1].isdigit():
+        return False
+    # An all-numeric dotted string is a malformed IP, not a hostname.
+    if all(label.isdigit() for label in labels):
+        return False
+    return all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?",
+                             label) for label in labels)
+
+
 def parse_bootstrap_entry(entry: str) -> dict:
-    """Validate one multiaddr; returns a record, never raises."""
-    raw = entry.strip()
+    """Validate one multiaddr; returns a record, never raises.
+
+    Strict grammar (anything else is rejected, never dialled):
+    ``/<ip4|ip6|dns|dns4|dns6>/<host>/<tcp|udp>/<port>``
+    ``[/ws|/wss|/quic-v1] [/p2p/<relay>/p2p-circuit] /p2p/<peer-id>``
+    with a real host of the named family and a port in 1..65535.
+    """
+    raw = entry.strip() if isinstance(entry, str) else ""
     record = {"address": raw, "valid": False, "peer_id": None,
               "host_class": "invalid", "reason": None}
     if not raw or raw.startswith("#"):
@@ -117,27 +150,63 @@ def parse_bootstrap_entry(entry: str) -> dict:
     if any(marker in lowered for marker in _PLACEHOLDER_MARKERS):
         record["reason"] = "placeholder_entry_refused"
         return record
-    parts = [p for p in raw.split("/") if p]
-    # /ip4/<host>/tcp/<port>/p2p/<peer-id>  (circuit forms end the same way)
-    if len(parts) < 6 or parts[-2] != "p2p":
+    if (len(raw) > 512 or not raw.startswith("/")
+            or any(c.isspace() or ord(c) < 0x20 for c in raw)):
+        record["reason"] = "malformed_multiaddr"
+        return record
+    parts = raw[1:].split("/")
+    if len(parts) < 6 or any(not part for part in parts):
+        record["reason"] = "malformed_multiaddr"
+        return record
+    host_proto, host, transport, port = parts[0], parts[1], parts[2], parts[3]
+    if host_proto not in ("ip4", "ip6", "dns", "dns4", "dns6"):
+        record["reason"] = "unsupported_host_component"
+        return record
+    if host_proto in ("ip4", "ip6"):
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            record["reason"] = "invalid_ip_host"
+            return record
+        if (host_proto == "ip4") != (ip.version == 4):
+            record["reason"] = "ip_family_mismatch"
+            return record
+    elif not _valid_hostname(host):
+        record["reason"] = "invalid_dns_host"
+        return record
+    if transport not in ("tcp", "udp"):
+        record["reason"] = "unsupported_transport_component"
+        return record
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
+        record["reason"] = "invalid_port"
+        return record
+    rest = parts[4:]
+    if rest and rest[0] in ("ws", "wss", "quic-v1"):
+        if (rest[0] == "quic-v1") != (transport == "udp"):
+            record["reason"] = "transport_flag_mismatch"
+            return record
+        rest = rest[1:]
+    # Circuit form: /p2p/<relay>/p2p-circuit/p2p/<peer> (or the relay
+    # address without its id: /p2p-circuit/p2p/<peer>); plain: /p2p/<peer>.
+    if len(rest) == 5 and rest[0] == "p2p" and rest[2] == "p2p-circuit":
+        if not _PEER_ID_RE.match(rest[1]):
+            record["reason"] = "invalid_relay_peer_id"
+            return record
+        rest = rest[3:]
+    elif rest[:1] == ["p2p-circuit"]:
+        rest = rest[1:]
+    if len(rest) != 2 or rest[0] != "p2p":
         record["reason"] = "must_end_with_/p2p/<peer-id>"
         return record
-    peer_id = parts[-1]
+    peer_id = rest[1]
     if not _PEER_ID_RE.match(peer_id):
         record["reason"] = "invalid_peer_id"
         return record
-    host = None
-    for i, part in enumerate(parts[:-2]):
-        if part in ("ip4", "ip6", "dns4", "dns6", "dns") and i + 1 < len(parts):
-            host = parts[i + 1]
-            break
-    if host is None:
-        record["reason"] = "no_host_component"
+    host_class = classify_host(host)
+    if host_class == "invalid":
+        record["reason"] = "non_routable_or_documentation_host"
         return record
-    if "tcp" not in parts and "udp" not in parts:
-        record["reason"] = "no_transport_component"
-        return record
-    record.update(valid=True, peer_id=peer_id, host_class=classify_host(host),
+    record.update(valid=True, peer_id=peer_id, host_class=host_class,
                   reason=None)
     return record
 
@@ -152,12 +221,30 @@ def resolve_bootstrap(cli_entries: list[str], env: dict | None = None,
         if entry.strip():
             sources.append(("env", entry))
     seed_present = seed_file.is_file()
+    seed_error = None
     if seed_present:
-        for line in seed_file.read_text(encoding="utf-8").splitlines():
-            if line.strip() and not line.strip().startswith("#"):
-                sources.append(("seed_file", line))
+        try:
+            if seed_file.stat().st_size > _MAX_SEED_FILE_BYTES:
+                seed_error = "seed_file_too_large"
+            else:
+                for line in seed_file.read_text(
+                        encoding="utf-8").splitlines():
+                    if line.strip() and not line.strip().startswith("#"):
+                        sources.append(("seed_file", line))
+        except (OSError, UnicodeDecodeError):
+            seed_error = "seed_file_unreadable"
     valid: dict[str, dict] = {}
     rejected: list[dict] = []
+    if seed_error:
+        rejected.append({"address": str(seed_file), "valid": False,
+                         "peer_id": None, "host_class": "invalid",
+                         "reason": seed_error, "source": "seed_file"})
+    if len(sources) > _MAX_BOOTSTRAP_ENTRIES:
+        rejected.append({"address": "", "valid": False, "peer_id": None,
+                         "host_class": "invalid",
+                         "reason": "too_many_bootstrap_entries",
+                         "source": "combined"})
+        sources = sources[:_MAX_BOOTSTRAP_ENTRIES]
     for source, entry in sources:
         record = parse_bootstrap_entry(entry)
         record["source"] = source
@@ -186,6 +273,11 @@ def resolve_bootstrap(cli_entries: list[str], env: dict | None = None,
 def node_env(state_dir: Path, *, listen_port: int, health_port: int,
              bootstrap: list[str], mdns: bool,
              base_env: dict | None = None) -> dict:
+    for port in (listen_port, health_port):
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError("invalid_port")
+    if listen_port == health_port:
+        raise ValueError("listen_and_health_port_collision")
     env = dict(os.environ if base_env is None else base_env)
     state_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -209,11 +301,18 @@ def node_env(state_dir: Path, *, listen_port: int, health_port: int,
 
 
 def find_binary(explicit: str = "", env: dict | None = None) -> Path | None:
+    """Resolve the node binary.
+
+    An explicitly configured binary (``--binary`` or
+    ``OSIRIS_P2P_BINARY``) that is missing/not executable fails closed
+    (``None``) instead of silently running a different binary than the
+    operator named.
+    """
     env = os.environ if env is None else env
-    candidates = [explicit, env.get("OSIRIS_P2P_BINARY", "")]
-    for cand in candidates:
-        if cand and Path(cand).is_file() and os.access(cand, os.X_OK):
-            return Path(cand)
+    for cand in (explicit, env.get("OSIRIS_P2P_BINARY", "")):
+        if cand:
+            path = Path(cand)
+            return path if path.is_file() and os.access(path, os.X_OK) else None
     for profile in ("release", "debug"):
         cand = ROOT / "services" / "p2p-node" / "target" / profile / "osiris-p2p-node"
         if cand.is_file() and os.access(cand, os.X_OK):
@@ -233,17 +332,57 @@ def build_binary() -> Path | None:
     return find_binary()
 
 
+_LOG_EVENT_RE = re.compile(r"peer_(connected|disconnected)=(\S+)")
+
+
 def parse_node_log(text: str) -> dict:
+    """Current peer set from the node log, in event order.
+
+    ``connected_peers`` is who is connected *now* (a later
+    ``peer_disconnected`` removes the peer); ``ever_connected_peers``
+    keeps the cumulative history. Reporting the cumulative set as
+    current would overstate mesh health after a partition (#405/#366).
+    """
     own = _LOG_PEER_ID_RE.search(text)
-    connected = sorted({p for p in _LOG_CONNECTED_RE.findall(text)
-                        if not own or p != own.group(1)})
+    own_id = own.group(1) if own else None
+    current: set[str] = set()
+    ever: set[str] = set()
+    for kind, peer in _LOG_EVENT_RE.findall(text):
+        if peer == own_id:
+            continue
+        if kind == "connected":
+            current.add(peer)
+            ever.add(peer)
+        else:
+            current.discard(peer)
     listener = _LOG_LISTENER_RE.search(text)
     return {
-        "peer_id": own.group(1) if own else None,
+        "peer_id": own_id,
         "listener_address": listener.group(1) if listener else None,
-        "connected_peers": connected,
-        "connected_peer_count": len(connected),
+        "connected_peers": sorted(current),
+        "connected_peer_count": len(current),
+        "ever_connected_peers": sorted(ever),
+        "ever_connected_peer_count": len(ever),
     }
+
+
+def read_log_text(log_path: Path) -> str:
+    """Head+tail of a node log, bounded (logs grow for the node's life).
+
+    The head carries ``peer_id=``/listener lines; the tail carries the
+    latest connect/disconnect events.
+    """
+    try:
+        size = log_path.stat().st_size
+        with open(log_path, "rb") as handle:
+            if size <= _LOG_READ_BYTES:
+                return handle.read().decode("utf-8", errors="replace")
+            head = handle.read(_LOG_READ_BYTES // 4)
+            handle.seek(size - (_LOG_READ_BYTES * 3 // 4))
+            tail = handle.read()
+        return (head + b"\n" + tail).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
 def write_status(state_dir: Path, status: dict) -> Path:
@@ -252,6 +391,10 @@ def write_status(state_dir: Path, status: dict) -> Path:
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(status, indent=2, sort_keys=True) + "\n",
                    encoding="utf-8")
+    try:
+        tmp.chmod(0o600)
+    except OSError:
+        pass
     tmp.replace(path)
     return path
 
@@ -278,6 +421,7 @@ class Supervisor:
         self.keyless_last: dict | None = None
         self.dashboard_state = "not_requested"
         self.evidence_state = "not_requested"
+        self._shutdown_child_states: dict[str, str] = {}
 
     def _spawn(self, name: str, cmd: list[str], env: dict,
                log_name: str) -> subprocess.Popen:
@@ -291,10 +435,21 @@ class Supervisor:
 
     def _keyless_loop(self) -> None:
         while not self.stop_event.is_set():
-            result = subprocess.run(
-                [sys.executable, str(SCRIPTS / "run_keyless_pipeline.py"),
-                 "ingest", "--hours", str(self.args.keyless_hours)],
-                cwd=ROOT, capture_output=True, text=True, timeout=300)
+            try:
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPTS / "run_keyless_pipeline.py"),
+                     "ingest", "--hours", str(self.args.keyless_hours)],
+                    cwd=ROOT, capture_output=True, text=True, timeout=300)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                # A hung/failed ingest is recorded degraded state, not a
+                # silently dead thread leaving a stale "last success".
+                self.keyless_last = {
+                    "at": _now(), "exit_code": None,
+                    "result": {"passed": False,
+                               "error": f"ingest_{type(exc).__name__}"},
+                    **honesty()}
+                self.stop_event.wait(self.args.keyless_interval)
+                continue
             try:
                 payload = json.loads(result.stdout.strip().splitlines()[-1])
             except (ValueError, IndexError):
@@ -303,10 +458,22 @@ class Supervisor:
                                  "result": payload, **honesty()}
             self.stop_event.wait(self.args.keyless_interval)
 
+    def _child_state(self, name: str, running_state: str) -> str:
+        if name in self._shutdown_child_states:
+            return self._shutdown_child_states[name]
+        proc = self.children.get(name)
+        if proc is not None and proc.poll() is not None:
+            if name == "evidence" and proc.returncode == 0:
+                # Hook collected the first-join bundle and exited by
+                # design; acceptance still stays false.
+                return "collected_bundle_ready_acceptance_false"
+            if name == "evidence" and proc.returncode == 3:
+                return "watch_timeout_no_join_observed"
+            return f"exited_{proc.returncode}"
+        return running_state
+
     def status(self, bootstrap: dict) -> dict:
-        log_path = self.state_dir / "node.log"
-        node = parse_node_log(log_path.read_text(
-            encoding="utf-8", errors="replace") if log_path.is_file() else "")
+        node = parse_node_log(read_log_text(self.state_dir / "node.log"))
         proc = self.children.get("node")
         return {
             "schema": SCHEMA, "generated_at": _now(), "mode": "start",
@@ -322,11 +489,13 @@ class Supervisor:
                          "archive": keyless_summary(), **honesty()}
                         if self.args.keyless else
                         {"enabled": False, **honesty()}),
-            "dashboard": {"state": self.dashboard_state,
-                          "url": (f"http://127.0.0.1:{self.args.dashboard_port}"
-                                  if self.dashboard_state == "running" else None)},
+            "dashboard": {
+                "state": self._child_state("dashboard", self.dashboard_state),
+                "url": (f"http://127.0.0.1:{self.args.dashboard_port}"
+                        if self._child_state("dashboard", self.dashboard_state)
+                        == "running" else None)},
             "auto_evidence_hook": {
-                "state": self.evidence_state,
+                "state": self._child_state("evidence", self.evidence_state),
                 "note": ("first real second-host join auto-builds the "
                          "evidence bundle + issue-comment draft; never "
                          "auto-posted, acceptance stays false")},
@@ -405,6 +574,11 @@ class Supervisor:
                 break
             self.stop_event.wait(min(args.status_interval, 5))
         self.stop_event.set()
+        # Snapshot child states before terminating them, so the final
+        # status does not report our own shutdown signal as a crash.
+        self._shutdown_child_states = {
+            "dashboard": self._child_state("dashboard", self.dashboard_state),
+            "evidence": self._child_state("evidence", self.evidence_state)}
         for proc in self.children.values():
             if proc.poll() is None:
                 proc.terminate()
@@ -464,8 +638,7 @@ def local_mesh(args: argparse.Namespace) -> int:
             time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
         for node in nodes:
             log = Path(node["state_dir"]) / "node.log"
-            node.update(parse_node_log(log.read_text(
-                encoding="utf-8", errors="replace") if log.is_file() else ""))
+            node.update(parse_node_log(read_log_text(log)))
             node["running_at_sample"] = procs[node["index"]].poll() is None
         joined = [n for n in nodes[1:] if n["connected_peer_count"] >= 1]
         passed = (len(joined) == max(0, args.nodes - 1)
@@ -500,8 +673,7 @@ def _wait_peer_id(log_path: Path, timeout: float) -> str | None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if log_path.is_file():
-            match = _LOG_PEER_ID_RE.search(log_path.read_text(
-                encoding="utf-8", errors="replace"))
+            match = _LOG_PEER_ID_RE.search(read_log_text(log_path))
             if match:
                 return match.group(1)
         time.sleep(0.2)
@@ -531,6 +703,39 @@ def plan(args: argparse.Namespace) -> int:
         **honesty(),
     }, indent=2, sort_keys=True))
     return 0
+
+
+def _validate_args(parser: argparse.ArgumentParser,
+                   args: argparse.Namespace) -> None:
+    """Fail closed (exit 2) on numeric config the node cannot honour."""
+    def port(name: str, value: int) -> None:
+        if not 1 <= value <= 65535:
+            parser.error(f"{name} must be 1..65535")
+    port("--listen-port", args.listen_port)
+    port("--health-port", args.health_port)
+    port("--dashboard-port", args.dashboard_port)
+    if args.listen_port == args.health_port:
+        parser.error("--listen-port and --health-port must differ")
+    if args.dashboard and args.dashboard_port in (
+            args.listen_port, args.health_port):
+        parser.error("--dashboard-port must differ from node ports")
+    for name, value, low, high in (
+            ("--seconds", args.seconds, 0, 7 * 86400),
+            ("--status-interval", args.status_interval, 0.1, 300),
+            ("--keyless-interval", args.keyless_interval, 10, 86400),
+            ("--keyless-hours", args.keyless_hours, 0.01, 168),
+            ("--join-timeout", args.join_timeout, 1, 300)):
+        if not math.isfinite(value) or not low <= value <= high:
+            parser.error(f"{name} must be {low}..{high}")
+    if args.mode == "local-mesh":
+        if not 2 <= args.nodes <= 32:
+            parser.error("local-mesh needs --nodes 2..32")
+        if args.seconds and args.seconds > 3600:
+            parser.error("local-mesh --seconds must be <= 3600")
+        # listen base..base+nodes-1 and health base+1000.. must fit and
+        # not overlap each other.
+        if args.base_port < 1 or args.base_port + 1000 + args.nodes - 1 > 65535:
+            parser.error("--base-port leaves no room for node/health ports")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -564,11 +769,10 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--base-port", type=int, default=24001)
         p.add_argument("--join-timeout", type=float, default=30)
     args = parser.parse_args(argv)
+    _validate_args(parser, args)
     if args.mode == "plan":
         return plan(args)
     if args.mode == "local-mesh":
-        if args.nodes < 2:
-            parser.error("local-mesh needs --nodes >= 2")
         if not args.seconds:
             args.seconds = 30
         return local_mesh(args)

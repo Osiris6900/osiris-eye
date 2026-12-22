@@ -162,6 +162,23 @@ class CollectorTests(unittest.TestCase):
         out = subprocess.run(cmd, capture_output=True, text=True)
         self.assertEqual(out.returncode, 3, out.stdout + out.stderr)
 
+    def test_reconnect_churn_does_not_inflate_peer_count(self):
+        write_log(self.log,
+                  "peer_connected=12D3KooWB",
+                  "peer_disconnected=12D3KooWB cause=Closed remaining=0",
+                  "peer_connected=12D3KooWB",
+                  "peer_disconnected=12D3KooWB cause=Closed remaining=0")
+        result = hae.collect(**self.kwargs)
+        self.assertEqual(result["status"], "collected")
+        bundle = json.loads((Path(result["bundle_dir"]) / "evidence.json")
+                            .read_text())
+        self.assertEqual(bundle["peer_connected_count"], 1)
+        self.assertEqual(bundle["joined_peer_ids"], ["12D3KooWB"])
+        # The join happened, but the peer is not currently connected.
+        self.assertEqual(
+            bundle["collector"]["currently_connected_peer_ids"], [])
+        self.assertFalse(bundle["acceptance"])
+
 
 if __name__ == "__main__":
     unittest.main()
