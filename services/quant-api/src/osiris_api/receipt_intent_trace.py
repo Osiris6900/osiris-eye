@@ -13,6 +13,7 @@ from typing import Any
 
 from .control_plane.database import digest
 from .paper_authority import hold_paper_authority
+from .receipt_claim_rust import rust_verify_receipt_claim
 
 TRACE_SCHEMA = "osiris.receipt-intent-trace.v1"
 LEDGER_SCHEMA = "osiris.receipt-ledger-correlation.v1"
@@ -106,7 +107,9 @@ def paper_intent_id(
     })
 
 
-def claim_receipt_paper_order(*, event_id: str, trace_id: str, fingerprint: str) -> None:
+def claim_receipt_paper_order(
+    *, event_id: str, trace_id: str, fingerprint: str, material: dict | None = None
+) -> None:
     """Atomically claim the single submitted paper order for one receipt.
 
     Idempotency keyed only by (strategy, observation) would let the same
@@ -118,12 +121,29 @@ def claim_receipt_paper_order(*, event_id: str, trace_id: str, fingerprint: str)
     including a submitted trace written before claims existed. A claim is
     consumed even if the OMS then rejects the order: one receipt, one
     submitted-order attempt. Risk-blocked/hold intents never claim.
+
+    When the Rust receipt-claim verifier is configured (or required),
+    the full claim ``material`` must pass Rust validation before the
+    SQLite claim is touched; rejection/unavailability fails closed and
+    no claim row is taken. Unconfigured and not required keeps the
+    legacy Python-only decision, reported as such by
+    ``receipt_claim_verifier_status``.
     """
     if os.getenv("OSIRIS_ENABLE_LIVE_EXECUTION"):
         raise ValueError("live_execution_disabled")
     event_id = _identifier(event_id, "receipt_intent_event_required")
     trace_id = _identifier(trace_id, "receipt_intent_trace_id_invalid")
     fingerprint = _hex64(fingerprint, "receipt_intent_fingerprint_invalid")
+    if material is not None and (
+        not isinstance(material, dict)
+        or material.get("event_id") != event_id
+        or material.get("paper_order_trace_id") != trace_id
+        or material.get("fingerprint") != fingerprint
+    ):
+        raise ValueError("receipt_claim_material_mismatch")
+    verified, reason = rust_verify_receipt_claim(material)
+    if not verified:
+        raise ValueError(reason)
     with _connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         hold_paper_authority(conn)
