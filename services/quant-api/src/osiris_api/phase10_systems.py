@@ -192,24 +192,135 @@ def audit_agent_governance(agents: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def analyze_execution_quality(trades: list[dict[str, Any]]) -> dict[str, Any]:
-    rows = []
+    """#389 TCA over caller-supplied paper fills (never live execution).
+
+    Per trade: arrival-price slippage, optional fees and optional arrival
+    bid/ask spread/impact decomposition (spread = half-spread touch cost,
+    impact = residual, so spread+impact == slippage exactly). Missing fees
+    or quotes are reported as unknown (None) with coverage counts, never
+    zero-filled. Aggregates are reference-notional weighted; the legacy
+    unweighted mean is retained but labeled as such. Instrument attribution
+    is complete only when every trade names its instrument.
+    """
+    if not isinstance(trades, list):
+        raise ValueError("trades must be a list")
+    rows, seen_ids = [], set()
     for trade in trades:
         if not isinstance(trade, dict):
             raise ValueError("each trade must be an object")
+        trade_id = trade.get("trade_id")
+        if not isinstance(trade_id, str) or not trade_id.strip():
+            raise ValueError("each trade requires a non-empty trade_id")
+        if trade_id in seen_ids:
+            raise ValueError("duplicate trade_id")
+        seen_ids.add(trade_id)
+        instrument = trade.get("instrument", trade.get("symbol"))
+        if instrument is not None and (not isinstance(instrument, str)
+                                       or not instrument.strip()):
+            raise ValueError("instrument must be a non-empty string")
         qty = _num(trade.get("filled_quantity"), "filled_quantity", 0)
         arrival = _num(trade.get("arrival_price"), "arrival_price", 0)
         fill = _num(trade.get("average_fill_price"), "average_fill_price", 0)
         side = trade.get("side")
+        if isinstance(side, str):
+            side = side.lower()
         if qty <= 0 or arrival <= 0 or fill <= 0 or side not in ("buy", "sell"):
             raise ValueError("trade requires positive quantity/prices and buy or sell side")
-        signed_bps = ((fill/arrival)-1) * (1 if side == "buy" else -1) * 10000
-        rows.append({"trade_id": str(trade.get("trade_id", "")),
-                     "implementation_shortfall_bps": signed_bps,
-                     "filled_quantity": qty})
-    return {"trades": rows,
-            "mean_implementation_shortfall_bps": mean(x["implementation_shortfall_bps"] for x in rows) if rows else None,
-            "venue_best_execution_determined": False, "calibrated_tca": False}
+        direction = 1 if side == "buy" else -1
+        reference_notional = qty * arrival
+        slippage_bps = direction * (fill / arrival - 1) * 10000
+        slippage_amount = direction * (fill - arrival) * qty
+        # Fees: amount and/or bps; both present must reconcile.
+        fees = fee_bps = None
+        if trade.get("fees") is not None:
+            fees = _num(trade["fees"], "fees", 0)
+        if trade.get("fee_bps") is not None:
+            fee_bps = _num(trade["fee_bps"], "fee_bps", 0)
+        if fees is not None and fee_bps is not None:
+            implied = reference_notional * fee_bps / 10000
+            if abs(fees - implied) > max(1e-9, 1e-6 * max(fees, implied)):
+                raise ValueError("fees and fee_bps do not reconcile")
+        elif fee_bps is not None:
+            fees = reference_notional * fee_bps / 10000
+        elif fees is not None:
+            fee_bps = fees / reference_notional * 10000
+        # Arrival quote decomposition; pair required, midpoint must match.
+        spread_bps = impact_bps = None
+        bid, ask = trade.get("arrival_bid"), trade.get("arrival_ask")
+        if (bid is None) != (ask is None):
+            raise ValueError("arrival_bid and arrival_ask must be supplied together")
+        if bid is not None:
+            bid = _num(bid, "arrival_bid", 0)
+            ask = _num(ask, "arrival_ask", 0)
+            if bid <= 0 or bid >= ask:
+                raise ValueError("arrival quote crossed or locked")
+            if abs((bid + ask) / 2 - arrival) > 1e-9 * arrival:
+                raise ValueError("arrival_price must equal arrival quote midpoint")
+            spread_bps = (ask - bid) / 2 / arrival * 10000
+            impact_bps = slippage_bps - spread_bps
+        rows.append({
+            "trade_id": trade_id, "instrument": instrument, "side": side,
+            "filled_quantity": qty, "arrival_price": arrival,
+            "average_fill_price": fill, "reference_notional": reference_notional,
+            "implementation_shortfall_bps": slippage_bps,
+            "slippage_amount": slippage_amount,
+            "fees": fees, "fee_bps": fee_bps,
+            "total_cost_amount": (slippage_amount + fees) if fees is not None else None,
+            "total_cost_bps": (slippage_bps + fee_bps) if fee_bps is not None else None,
+            "spread_bps": spread_bps, "impact_bps": impact_bps,
+            "spread_amount": (spread_bps / 10000 * reference_notional
+                              if spread_bps is not None else None),
+            "impact_amount": (impact_bps / 10000 * reference_notional
+                              if impact_bps is not None else None),
+        })
 
+    def _weighted(key, subset):
+        total = sum(r["reference_notional"] for r in subset)
+        if not subset or total <= 0 or any(r[key] is None for r in subset):
+            return None
+        return sum(r[key] * r["reference_notional"] for r in subset) / total
+
+    def _bucket(subset):
+        return {
+            "trade_count": len(subset),
+            "filled_quantity": sum(r["filled_quantity"] for r in subset),
+            "reference_notional": sum(r["reference_notional"] for r in subset),
+            "slippage_amount": sum(r["slippage_amount"] for r in subset),
+            "weighted_implementation_shortfall_bps":
+                _weighted("implementation_shortfall_bps", subset),
+            "fees": (sum(r["fees"] for r in subset)
+                     if subset and all(r["fees"] is not None for r in subset) else None),
+            "weighted_total_cost_bps": _weighted("total_cost_bps", subset),
+            "weighted_spread_bps": _weighted("spread_bps", subset),
+            "weighted_impact_bps": _weighted("impact_bps", subset),
+        }
+
+    instruments: dict[str, list] = {}
+    for row in rows:
+        if row["instrument"] is not None:
+            instruments.setdefault(row["instrument"], []).append(row)
+    fee_known = sum(1 for r in rows if r["fees"] is not None)
+    quote_known = sum(1 for r in rows if r["spread_bps"] is not None)
+    return {
+        "status": "computed_caller_supplied_paper_fills" if rows else "unknown_no_trades",
+        "trades": rows,
+        "trade_count": len(rows),
+        "mean_implementation_shortfall_bps":
+            mean(x["implementation_shortfall_bps"] for x in rows) if rows else None,
+        "mean_is_unweighted": True,
+        **_bucket(rows),
+        "fee_coverage_complete": bool(rows) and fee_known == len(rows),
+        "missing_fee_trade_count": len(rows) - fee_known,
+        "spread_impact_coverage_complete": bool(rows) and quote_known == len(rows),
+        "missing_arrival_quote_trade_count": len(rows) - quote_known,
+        "instrument_attribution_complete":
+            bool(rows) and all(r["instrument"] is not None for r in rows),
+        "instruments": {k: _bucket(v) for k, v in sorted(instruments.items())},
+        "cost_convention": "positive cost is adverse; negative slippage is price improvement",
+        "benchmark_market_data_independently_verified": False,
+        "venue_best_execution_determined": False, "calibrated_tca": False,
+        "live_execution": False, "live_trading_authorized": False,
+    }
 
 def simulate_systemic_stress(exposures: list[dict[str, Any]], shocks: dict[str, float],
                              nav: float) -> dict[str, Any]:

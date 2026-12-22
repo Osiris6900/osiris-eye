@@ -1,13 +1,17 @@
-"""#389 square-root impact TCA (complements analyze_execution_quality)."""
+"""#389 square-root impact TCA (complements analyze_execution_quality).
+
+Research heuristic only: uncalibrated, paper-only, never live authorization.
+Strict numeric types (bool/str rejected); missing/invalid inputs fail closed.
+"""
 from typing import Dict
 import math
 
 
 def _finite(name, value):
-    if isinstance(value, bool) or not math.isfinite(float(value)):
-        raise ValueError(f"{name} must be finite")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(float(value)):
+        raise ValueError(f"{name} must be a finite number")
     return float(value)
-
 
 
 def square_root_impact(qty: float, adv: float, sigma: float, k: float = 0.5) -> float:
@@ -24,6 +28,8 @@ def square_root_impact(qty: float, adv: float, sigma: float, k: float = 0.5) -> 
 
 def estimate(qty: float, adv: float, sigma: float, price: float,
              commission_bps: float = 1.0, spread_bps: float = 2.0) -> Dict:
+    qty = _finite("qty", qty)
+    adv = _finite("adv", adv)
     price = _finite("price", price)
     commission_bps = _finite("commission_bps", commission_bps)
     spread_bps = _finite("spread_bps", spread_bps)
@@ -32,7 +38,24 @@ def estimate(qty: float, adv: float, sigma: float, price: float,
     if commission_bps < 0 or spread_bps < 0:
         raise ValueError("cost bps must be non-negative")
     impact = square_root_impact(qty, adv, sigma)
-    cost = (impact + spread_bps / 1e4 / 2 + commission_bps / 1e4) * price * qty
-    return {"estimated_cost": cost, "impact_bps": impact * 1e4,
-            "participation": qty / adv, "research_primitive": True,
+    half_spread_bps = spread_bps / 2
+    total_bps = impact * 1e4 + half_spread_bps + commission_bps
+    notional = price * qty
+    participation = qty / adv
+    return {"estimated_cost": total_bps / 1e4 * notional,
+            "impact_bps": impact * 1e4,
+            "half_spread_bps": half_spread_bps,
+            "commission_bps": commission_bps,
+            "total_cost_bps": total_bps,
+            "estimated_impact_cost": impact * notional,
+            "estimated_spread_cost": half_spread_bps / 1e4 * notional,
+            "estimated_commission_cost": commission_bps / 1e4 * notional,
+            "participation": participation,
+            # >100% of ADV: heuristic extrapolated far outside any plausible
+            # calibration range; flag it instead of presenting a clean number.
+            "participation_exceeds_adv": participation > 1,
+            "model_validity": ("extrapolated_participation_above_adv"
+                               if participation > 1 else "research_heuristic"),
+            "calibrated": False,
+            "research_primitive": True,
             "live_trading_authorized": False}

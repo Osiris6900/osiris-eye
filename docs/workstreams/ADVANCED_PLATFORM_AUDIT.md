@@ -63,6 +63,19 @@ acceptance; the blocker column names what still gates closure.
 No issue in this set is a pure master tracker (D); none is closable by docs
 alone (pure B). This file is the B-type reconciliation for the set.
 
+#389 round-5 slice (branch `r5/389`, base `33f07a2`): side-aware
+`execution_sim` shortfall (sell improvement no longer reported as cost),
+notional-weighted `analyze_execution_quality` with per-instrument buckets and
+arrival-quote spread/impact + fee decomposition (missing fees/quotes are
+unknown with coverage counts, never zero), strict-type research/prod
+square-root estimators with cost decomposition and participation>ADV
+extrapolation flag, and canonical-ledger TCA totals/per-side instrument
+buckets, decomposition-coverage flags and fill/order consistency checks.
+Regression suite: `services/quant-api/tests/test_r5_389_tca.py`. This does
+not close #389: closure still needs a real paper-fill dataset from a
+deployed paper broker (operator), independently verified arrival benchmarks,
+and independent verification; no live fills, `live_trading_authorized=false`.
+
 ## Verification (merged)
 
 Focused suites merged with #559: `services/quant-api/tests/test_advanced_market_services.py`,

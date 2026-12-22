@@ -17,16 +17,53 @@ def order_book(bids, asks):
     bd=sum(q for p,q in b); ad=sum(q for p,q in a); mid=(bp+ap)/2
     return {"best_bid":bp,"best_ask":ap,"spread_bps":(ap-bp)/mid*10000,"depth_imbalance":(bd-ad)/(bd+ad) if bd+ad else 0,"bid_depth":bd,"ask_depth":ad}
 
-def execution_sim(quantity, arrival_price, fills, fee_bps=0):
-    q,p,f=float(quantity),float(arrival_price),float(fee_bps)
-    if not all(isfinite(x) for x in (q,p,f)) or q<=0 or p<=0 or f<0: raise ValueError("invalid order inputs")
-    done=notional=0.0
+def execution_sim(quantity, arrival_price, fills, fee_bps=0, side="buy"):
+    """#389 paper-fill shortfall vs arrival; positive bps = adverse cost.
+
+    Side-aware (a sell filled above arrival is price improvement, not cost),
+    strict numeric types (bool/str rejected), fees included in the total
+    executed shortfall. Unfilled opportunity cost is unknown, not zero.
+    """
+    def num(name, value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not isfinite(float(value)):
+            raise ValueError(f"{name} must be a finite number")
+        return float(value)
+    q, p, f = num("quantity", quantity), num("arrival_price", arrival_price), num("fee_bps", fee_bps)
+    if isinstance(side, str):
+        side = side.lower()
+    if q <= 0 or p <= 0 or f < 0 or side not in ("buy", "sell"):
+        raise ValueError("invalid order inputs")
+    if not isinstance(fills, (list, tuple)):
+        raise ValueError("fills must be a list")
+    done = notional = 0.0
     for x in fills:
-        fq,fp=float(x["quantity"]),float(x["price"])
-        if not isfinite(fq+fp) or fq<0 or fp<=0 or done+fq>q+1e-9: raise ValueError("invalid or excess fills")
-        done+=fq; notional+=fq*fp
-    avg=notional/done if done else None
-    return {"filled_quantity":done,"fill_ratio":done/q,"average_fill_price":avg,"implementation_shortfall_bps":((avg-p)/p*10000 if avg else None),"estimated_fees":notional*f/10000,"unfilled_quantity":q-done,"live_execution":False}
+        if not isinstance(x, dict):
+            raise ValueError("each fill must be an object")
+        fq, fp = num("fill quantity", x.get("quantity")), num("fill price", x.get("price"))
+        if fq <= 0 or fp <= 0 or done + fq > q + 1e-9:
+            raise ValueError("invalid or excess fills")
+        done += fq; notional += fq * fp
+    avg = notional / done if done else None
+    direction = 1 if side == "buy" else -1
+    price_bps = direction * (avg - p) / p * 10000 if avg else None
+    fees = notional * f / 10000
+    reference_notional = done * p
+    fee_bps_effective = fees / reference_notional * 10000 if done else None
+    return {"side": side, "filled_quantity": done, "fill_ratio": done / q,
+            "average_fill_price": avg,
+            "implementation_shortfall_bps": price_bps,
+            "price_shortfall_bps": price_bps,
+            "slippage_amount": direction * (avg - p) * done if avg else None,
+            "estimated_fees": fees, "fee_bps_effective": fee_bps_effective,
+            "total_executed_shortfall_bps":
+                price_bps + fee_bps_effective if avg else None,
+            "total_executed_shortfall_amount":
+                direction * (avg - p) * done + fees if avg else None,
+            "unfilled_quantity": q - done,
+            "unfilled_opportunity_cost": None,
+            "unfilled_opportunity_cost_included": False,
+            "live_execution": False, "live_trading_authorized": False}
 
 def model_governance(reference,current,threshold=1):
     r=vals(reference,"reference",2); c=vals(current,"current",2); t=float(threshold)
