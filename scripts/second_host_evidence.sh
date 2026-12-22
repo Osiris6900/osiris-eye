@@ -16,6 +16,26 @@
 # not public-internet NAT traversal.
 set -u
 
+# Topology class from the peer multiaddr host part. Must stay in lockstep
+# with classify_peer() in scripts/check_second_host_evidence.py: only
+# 100.64.0.0/10 (RFC 6598 CGNAT, used by Tailscale) is overlay; RFC1918 /
+# link-local / reserved addresses are never "cross-host" evidence.
+classify_peer() {
+  case "$1" in
+    "") echo single-node ;;
+    /ip4/127.*|/ip6/::1/*) echo loopback ;;
+    /ip4/10.*|/ip4/192.168.*|/ip4/192.0.2.*|/ip4/198.51.100.*|/ip4/203.0.113.*|/ip4/198.1[89].*|/ip6/2001:db8:*|/ip6/2001:DB8:*|/ip4/172.1[6-9].*|/ip4/172.2[0-9].*|/ip4/172.3[01].*|/ip6/f[cd]*/*|/ip6/F[CD]*/*) echo private-lan ;;
+    /ip4/169.254.*|/ip6/fe[89ab]*/*|/ip6/FE[89AB]*/*|/ip4/0.*|/ip4/22[4-9].*|/ip4/2[3-5][0-9].*) echo link-local ;;
+    /ip4/100.6[4-9].*|/ip4/100.[7-9][0-9].*|/ip4/100.1[01][0-9].*|/ip4/100.12[0-7].*) echo overlay-candidate ;;
+    /ip4/*|/ip6/*) echo cross-host-candidate ;;
+    *) echo dns-unresolved ;;
+  esac
+}
+json_escape() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'
+}
+if [ "${1:-}" = "--classify" ]; then classify_peer "${2:-}"; exit 0; fi
+
 PEER=""
 SECONDS_RUN=30
 DR=0
@@ -72,13 +92,7 @@ if command -v tailscale >/dev/null 2>&1; then
   TAILSCALE_IP=$(tailscale ip -4 2>/dev/null | head -n 1)
 fi
 
-CLASS="single-node"
-case "$PEER" in
-  "") CLASS="single-node" ;;
-  *"/ip4/127."*|*"/ip6/::1/"*) CLASS="loopback" ;;
-  *"/ip4/100."*) CLASS="tailscale-overlay-candidate" ;;
-  *) CLASS="cross-host-candidate" ;;
-esac
+CLASS=$(classify_peer "$PEER")
 
 PORT="${OSIRIS_LISTEN_PORT:-4001}"
 HEALTH_PORT="${OSIRIS_HEALTH_PORT:-19090}"
@@ -118,8 +132,8 @@ done
 
 PEER_ID=$(grep -m1 '^peer_id=' "$LOG" 2>/dev/null | cut -d= -f2)
 LISTENER=$(grep -m1 'listener_ready' "$LOG" 2>/dev/null | sed 's/.*address=//')
-CONNECTED=$(grep -c 'peer_connected=' "$LOG" 2>/dev/null || echo 0)
-RELAYED=$(grep -m1 'peer_connection_path' "$LOG" 2>/dev/null | sed 's/.*relayed=//')
+CONNECTED=$(grep -c 'peer_connected=' "$LOG" 2>/dev/null); CONNECTED=${CONNECTED:-0}
+RELAYED=$(grep -m1 'peer_connection_path' "$LOG" 2>/dev/null | sed 's/.*relayed=//' | awk '{print $1}')
 [ -n "$RELAYED" ] || RELAYED="not-observed"
 
 cleanup; sleep 1; kill -9 "$NODE_PID" 2>/dev/null; trap - INT TERM
@@ -144,6 +158,9 @@ if [ "$HEALTH_OK" = 1 ] && [ -n "$PEER_ID" ]; then
   else RESULT="peer-not-connected"; EXIT=3; fi
 fi
 
+HOSTNAME_E=$(json_escape "$HOSTNAME_V"); UNAME_E=$(json_escape "$UNAME_V")
+LISTENER_E=$(json_escape "$LISTENER"); PEER_E=$(json_escape "$PEER")
+PEER_ID_E=$(json_escape "$PEER_ID"); TAILSCALE_E=$(json_escape "$TAILSCALE_IP")
 cat >"$OUT/evidence.json" <<EOF
 {
   "schema": "osiris.second-host-evidence.v1",
@@ -152,12 +169,12 @@ cat >"$OUT/evidence.json" <<EOF
   "result": "$RESULT",
   "live_trading_authorized": false,
   "paper_only": true,
-  "host": {"hostname": "$HOSTNAME_V", "uname": "$UNAME_V", "tailscale_ipv4": "$TAILSCALE_IP"},
+  "host": {"hostname": "$HOSTNAME_E", "uname": "$UNAME_E", "tailscale_ipv4": "$TAILSCALE_E"},
   "git_head": "$GIT_HEAD",
   "binary_sha256": "$BIN_SHA",
-  "peer_id": "$PEER_ID",
-  "listener_address": "$LISTENER",
-  "bootstrap_peer": "$PEER",
+  "peer_id": "$PEER_ID_E",
+  "listener_address": "$LISTENER_E",
+  "bootstrap_peer": "$PEER_E",
   "peer_connected_count": $CONNECTED,
   "connection_relayed": "$RELAYED",
   "health_ok": $HEALTH_OK,
@@ -165,7 +182,7 @@ cat >"$OUT/evidence.json" <<EOF
   "limitations": [
     "single run; not a soak, not independent review",
     "loopback class proves local wiring only",
-    "tailscale-overlay class proves overlay reachability, not public NAT traversal or relay/DCUtR acceptance",
+    "overlay-candidate class proves overlay reachability, not public NAT traversal or relay/DCUtR acceptance",
     "acceptance rows in docs/external-packets/366-405-second-host-acceptance-runbook.md still require independent hosts and reviewer"
   ]
 }
