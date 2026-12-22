@@ -80,6 +80,7 @@ PENDING_WORKFLOW_WIRING = {
     "scripts/test_check_second_host_matrix_evidence.py": _PENDING_REASON,
     "scripts/test_generate_release_sbom.py": _PENDING_REASON,
     "scripts/test_reproducible_release_build.py": _PENDING_REASON,
+    "scripts/test_encrypted_backup_dr.py": _PENDING_REASON,
     "scripts/test_token_rotation.py": _PENDING_REASON,
     "scripts/test_check_second_host_evidence.py": _PENDING_REASON,
     "scripts/test_master_integration_preflight.py": _PENDING_REASON,
