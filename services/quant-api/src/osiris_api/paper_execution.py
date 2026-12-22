@@ -23,7 +23,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Request
 
 from .decimal_safety import bounded_decimal, validate_decimal_bounds
 from .instrument_master import assess_order
@@ -4560,8 +4560,51 @@ def api_marks(p: dict = Body(...)):
 
 
 @router.post("/paper/execution/kill-switch")
-def api_kill_switch(p: dict = Body(...)):
-    return _guard(set_kill_switch, p.get("active"))
+def api_kill_switch(request: Request, p: dict = Body(...)):
+    """Engage freely (fail-safe direction); disengage needs risk_officer.
+
+    The shared API token that gates this router is also the read token,
+    so it must not by itself release a halted paper book -- including a
+    halt latched by the control plane, which deliberately never clears
+    it. Releasing requires an admin ``activate_kill_switch`` role token
+    in ``X-Osiris-Admin-Authorization: Bearer ...`` (the Authorization
+    header already carries the API token for the outer middleware).
+    Without admin configuration the release fails closed (503); the
+    operator-local library ``set_kill_switch`` remains the recovery
+    path. Every attempt is audit-logged like other admin actions.
+    """
+    active = p.get("active")
+    if active is True:
+        return _guard(set_kill_switch, True)
+    if active is not False:
+        return _guard(set_kill_switch, active)  # invalid state -> 422
+    from . import admin_centre
+    from .admin_centre import AdminAuth
+
+    auth = AdminAuth.from_environment()
+    if not auth.configured:
+        admin_centre.AUDIT_LOG.record(
+            "unknown", "activate_kill_switch", "deny",
+            "paper_kill_switch_release_admin_not_configured")
+        raise HTTPException(
+            status_code=503, detail="paper_kill_switch_release_not_configured")
+    role = auth.resolve(request.headers.get("x-osiris-admin-authorization", ""))
+    if role is None:
+        admin_centre.AUDIT_LOG.record(
+            "unknown", "activate_kill_switch", "deny",
+            "paper_kill_switch_release_authentication_required")
+        raise HTTPException(
+            status_code=401,
+            detail="paper_kill_switch_release_authentication_required")
+    if not admin_centre.authorize(role, "activate_kill_switch", authenticated=True):
+        admin_centre.AUDIT_LOG.record(
+            role, "activate_kill_switch", "deny",
+            "paper_kill_switch_release_permission_denied")
+        raise HTTPException(
+            status_code=403, detail="paper_kill_switch_release_permission_denied")
+    admin_centre.AUDIT_LOG.record(
+        role, "activate_kill_switch", "allow", "paper_kill_switch_released")
+    return _guard(set_kill_switch, False)
 
 
 @router.get("/paper/execution/snapshot")
