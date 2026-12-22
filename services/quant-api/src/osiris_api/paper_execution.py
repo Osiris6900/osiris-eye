@@ -1833,7 +1833,11 @@ def authorize_paper_submission(
                 started = _pretrade_monotonic()
             else:
                 fresh = _symbol_mark_fresh(conn, account, normalized, now)
-                kill = bool(account["kill_switch"])
+                # An explicitly engaged operator switch blocks broker
+                # approval too, not only internal fills: approval here is
+                # what lets the paper broker submit (#348/T16).
+                kill = (bool(account["kill_switch"])
+                        or paper_kill_switch_explicitly_engaged())
                 position, gross = _submission_exposures(
                     conn, account, side_name, normalized, quantity, price, now,
                 )
