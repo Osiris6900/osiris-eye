@@ -15,6 +15,7 @@ import json
 import re
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +30,46 @@ SHA40 = re.compile(r"^[0-9a-f]{40}$")
 CI_RUN_URL = re.compile(r"^https://github\.com/Osiris6900/osiris-eye/actions/runs/[1-9][0-9]*$")
 USE = re.compile(r"(?:^|[\s{\[,])['\"]?uses['\"]?\s*:\s*['\"]?([^\s#'\",}\]]+)", re.MULTILINE)
 CARGO_PACKAGES = ("hickory-proto", "hickory-resolver", "yamux", "paste")
+DIGEST64 = re.compile(r"^[0-9a-f]{64}$")
+# #371: these gates can only be satisfied by third parties / independent
+# hosts, so flipping the status string is never enough -- a structured,
+# candidate-bound independent signoff record is mandatory.
+EXTERNAL_SIGNOFF_GATES = {"T06", "T09", "T18", "T20"}
+SIGNOFF_FIELDS = {"reviewer", "organization", "candidate_commit",
+                  "artifact_sha256", "decision", "date"}
+PLACEHOLDER = re.compile(
+    r"^(pending|tbd|todo|n/?a|none|unknown|example|placeholder|self|"
+    r"operator|author|internal|osiris( eye)?)$", re.IGNORECASE)
+
+
+def _signoff_errors(item: dict) -> list[str]:
+    signoff = item.get("independent_signoff")
+    if not isinstance(signoff, dict) or set(signoff) != SIGNOFF_FIELDS:
+        return [f"{item.get('id')}: implemented status requires an "
+                "independent_signoff record (reviewer, organization, "
+                "candidate_commit, artifact_sha256, decision, date)"]
+    errors = []
+    for field in ("reviewer", "organization"):
+        value = signoff[field]
+        if (not isinstance(value, str) or len(value.strip()) < 3
+                or PLACEHOLDER.fullmatch(value.strip())):
+            errors.append(f"{item['id']}: signoff {field} must name an "
+                          "independent third party, not a placeholder")
+    if signoff["candidate_commit"] not in (item.get("evidence_commits") or []):
+        errors.append(f"{item['id']}: signoff candidate_commit must be one "
+                      "of evidence_commits")
+    if not isinstance(signoff["artifact_sha256"], str) or not DIGEST64.fullmatch(signoff["artifact_sha256"]):
+        errors.append(f"{item['id']}: signoff artifact_sha256 must be the "
+                      "SHA-256 of downloaded evidence bytes")
+    if signoff["decision"] != "approved_paper_only":
+        errors.append(f"{item['id']}: signoff decision must be approved_paper_only")
+    try:
+        signed = date.fromisoformat(signoff["date"])
+        if signed > date.today():
+            raise ValueError
+    except (TypeError, ValueError):
+        errors.append(f"{item['id']}: signoff date must be a past ISO date")
+    return errors
 
 
 def action_counts(root: Path) -> tuple[int, int, int]:
@@ -121,20 +162,37 @@ def validate(manifest: dict, facts: dict) -> list[str]:
             continue
         if item.get("acceptance_satisfied") is not (status == "Implemented with evidence"):
             errors.append(f"{item.get('id')}: acceptance_satisfied must match implemented status")
+        evidence = item.get("evidence")
+        commits = item.get("evidence_commits")
+        if evidence is not None and (
+            not isinstance(evidence, list)
+            or any(not isinstance(e, str) or not e.strip() for e in evidence)
+            or len(set(evidence)) != len(evidence)
+        ):
+            errors.append(f"{item.get('id')}: evidence must be unique non-empty strings")
+        if commits is not None and (
+            not isinstance(commits, list)
+            or any(not isinstance(c, str) or not SHA40.fullmatch(c) for c in commits)
+            or len(set(commits)) != len(commits)
+        ):
+            errors.append(f"{item.get('id')}: every evidence_commit must be a unique 40-character sha")
         if status == "Implemented with evidence":
-            evidence = item.get("evidence")
-            commits = item.get("evidence_commits")
-            if not isinstance(evidence, list) or not any(
+            if not isinstance(evidence, list) or not evidence or not any(
                 isinstance(entry, str) and CI_RUN_URL.fullmatch(entry)
                 for entry in evidence
             ):
                 errors.append(f"{item.get('id')}: implemented status requires a passing CI run URL")
-            if not isinstance(commits, list) or not any(isinstance(entry, str) and SHA40.fullmatch(entry) for entry in commits):
+            if not isinstance(commits, list) or not commits:
                 errors.append(f"{item.get('id')}: implemented status requires a merged commit SHA")
+            if item.get("id") in EXTERNAL_SIGNOFF_GATES:
+                errors.extend(_signoff_errors(item))
         elif not isinstance(item.get("blocker"), str) or not item["blocker"].strip():
             errors.append(f"{item.get('id')}: blocker required")
-        if not isinstance(item.get("open_prs"), list) or any(not isinstance(number, int) for number in item["open_prs"]):
-            errors.append(f"{item.get('id')}: open_prs must be integers")
+        open_prs = item.get("open_prs")
+        if (not isinstance(open_prs, list)
+                or any(type(number) is not int or number <= 0 for number in open_prs)
+                or len(set(open_prs)) != len(open_prs)):
+            errors.append(f"{item.get('id')}: open_prs must be unique positive integers")
     return errors
 
 
@@ -170,7 +228,7 @@ def validate_document(manifest: dict, document: str) -> list[str]:
     for item in manifest["items"]:
         matched = False
         for line in document.splitlines():
-            if item["id"] in line and item["status"] in line and item["tracker_item"] in line:
+            if line.lstrip().startswith("|") and item["id"] in line and item["status"] in line and item["tracker_item"] in line:
                 matched = True
                 break
         if not matched:
@@ -219,6 +277,11 @@ def main(argv: list[str] | None = None) -> int:
     if not commit_exists(manifest.get("baseline_commit", "")):
         errors.append("baseline_commit is not in this repository")
     if args.strict:
+        for item in manifest.get("items", []):
+            if item.get("status") == "Implemented with evidence":
+                for sha in item.get("evidence_commits") or []:
+                    if not commit_exists(sha):
+                        errors.append(f"{item.get('id')}: evidence commit {sha} is not in this repository")
         pending = [item["id"] for item in manifest.get("items", []) if item.get("status") != "Implemented with evidence"]
         if pending:
             errors.append("strict mode blocked by " + ", ".join(pending))
