@@ -27,7 +27,7 @@ class ReviewerScopePackTest(unittest.TestCase):
         self.assertFalse(result["t06_accepted"])
         self.assertFalse(result["independent_review_performed"])
         self.assertFalse(result["live_trading_authorized"])
-        self.assertGreaterEqual(result["paths_checked"], 13)
+        self.assertGreaterEqual(result["paths_checked"], 28)
 
     def test_claiming_acceptance_or_a_reviewer_fails(self):
         pack = self.load()
@@ -43,6 +43,23 @@ class ReviewerScopePackTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             pack_check.evaluate(pack, ROOT)
 
+    def test_shrinking_the_crypto_inventory_fails(self):
+        for mutate in (
+            lambda pack: pack["code"].__setitem__(
+                slice(None),
+                [c for c in pack["code"] if "p2p_e2ee.py" not in c["path"]]),
+            lambda pack: pack["read_first"].remove(
+                "services/p2p-node/vendor/netlink-packet-core/VENDOR.md"),
+            lambda pack: pack["code"].append(dict(pack["code"][0])),
+            lambda pack: pack["commands"].__setitem__(slice(None), ["true"]),
+            lambda pack: pack.__setitem__("in_flight_scaffolding", []),
+        ):
+            pack = self.load()
+            mutate(pack)
+            with self.assertRaises(ValueError):
+                pack_check.evaluate(pack, ROOT)
+
 
 if __name__ == "__main__":
     unittest.main()
+
