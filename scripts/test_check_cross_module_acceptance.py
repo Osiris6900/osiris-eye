@@ -125,6 +125,32 @@ class CrossModuleTests(unittest.TestCase):
         self.report["t19_gate_accepted"] = True
         self.assertTrue(validate(self.report, self.root))
 
+    def test_integer_cannot_impersonate_boolean_stage_claims(self):
+        self.rewrite_payload("rust_p2p_receipt", passed=1, live_execution_enabled=0,
+                             broker_order_submitted=0)
+        errors = validate(self.report, self.root)
+        self.assertTrue(any("payload passed" in x for x in errors), errors)
+        self.assertTrue(any("payload live_execution_enabled" in x for x in errors), errors)
+
+    def test_one_receipt_id_recycled_through_all_stages_fails(self):
+        previous = None
+        for name in STAGES:
+            self.rewrite_payload(name, input_receipt_id=previous,
+                                 output_receipt_id="receipt-0")
+            self.report["stages"][name]["input_receipt_id"] = previous
+            self.report["stages"][name]["output_receipt_id"] = "receipt-0"
+            previous = "receipt-0"
+        errors = validate(self.report, self.root)
+        self.assertTrue(any("reused across stages" in x for x in errors), errors)
+
+    def test_symlinked_stage_artifact_fails(self):
+        target = self.root / "paper_execution.json"
+        real = self.root / "real-paper.json"
+        target.rename(real)
+        target.symlink_to(real.name)
+        errors = validate(self.report, self.root)
+        self.assertTrue(any("symlink" in x for x in errors), errors)
+
     def test_empty_and_oversized_stage(self):
         file = self.root / "paper_execution.json"
         file.write_bytes(b"")
