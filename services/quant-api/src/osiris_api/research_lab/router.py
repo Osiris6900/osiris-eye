@@ -29,6 +29,7 @@ identifiers are rejected instead of coerced.  Paper-only throughout:
 ``live_trading_authorized`` stays false and no route submits orders.
 """
 import math
+import os
 import re
 from datetime import date
 
@@ -42,9 +43,88 @@ from . import (adversarial, backtest_integrity, calendar, causal, derivatives,
                expansion_next, federated, health, invariants, tenancy)
 
 router = APIRouter(prefix="/research-lab", tags=["research-lab"])
-_reg = registry.ExperimentRegistry()
 _tenants = tenancy.TenantGuard()
-_replay = reconcile.ReplayGuard()
+
+# --- Durable storage production wiring -----------------------------------
+# Stateful primitives (#400 experiments, #397 replay guard, #391 signal
+# ledger, strategy registry) persist to the append-only hash-chained
+# SQLite log at OSIRIS_RESEARCH_LAB_DB_PATH when configured, and
+# stateless runs (#388/#389/#392/#393/#394/#395/#396/#399) are recorded
+# there idempotently. A production-like OSIRIS_ENV without the path
+# fails closed (503) on stateful routes instead of silently keeping
+# audit/idempotency state in process memory; development keeps the
+# historical in-memory behaviour. #386 calendar already has its own
+# durable store. Paper-only throughout.
+_state_cache: dict = {}
+
+
+def _durable_store():
+    path = os.getenv("OSIRIS_RESEARCH_LAB_DB_PATH", "")
+    if not path:
+        return None
+    cached = _state_cache.get("store")
+    if cached is None or cached[0] != path:
+        from .durable_store import DurableResearchStore
+        try:
+            store = DurableResearchStore(path)
+            store.verify()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="durable_storage_unavailable") from exc
+        _state_cache.clear()
+        _state_cache["store"] = (path, store)
+        return store
+    return cached[1]
+
+
+def _production_like() -> bool:
+    from ..env_policy import is_development_env
+    return not is_development_env()
+
+
+def _stateful(name: str):
+    store = _durable_store()
+    if store is None and _production_like():
+        raise HTTPException(status_code=503,
+                            detail="durable_storage_not_configured")
+    key = (name, store.database_path if store else None)
+    if key not in _state_cache:
+        if name == "experiments":
+            from .durable_store import DurableExperimentRegistry
+            obj = DurableExperimentRegistry(store) if store \
+                else registry.ExperimentRegistry()
+        elif name == "replay":
+            from .durable_store import DurableReplayGuard
+            obj = DurableReplayGuard(store) if store \
+                else reconcile.ReplayGuard()
+        elif name == "signals":
+            from .durable_store import DurableSignalLedger
+            from ..signal_conflict_resolver import SignalConflictLedger
+            obj = DurableSignalLedger(store) if store \
+                else SignalConflictLedger()
+        elif name == "strategies":
+            from .durable_store import DurableStrategyRegistry
+            from .strategy_registry import StrategyRegistry
+            obj = DurableStrategyRegistry(store) if store \
+                else StrategyRegistry()
+        else:  # pragma: no cover - internal misuse
+            raise KeyError(name)
+        _state_cache[key] = obj
+    return _state_cache[key]
+
+
+def _record_run(namespace: str, inputs, result):
+    """Persist a stateless run when durable storage is configured."""
+    store = _durable_store()
+    if store is not None:
+        try:
+            store.record_run(namespace, inputs, result)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="durable_storage_unavailable") from exc
+    return result
 
 # Bounds for gated routes: deterministic primitives, but unbounded caller
 # lists are a CPU/memory denial-of-service against a shared process.
@@ -202,20 +282,23 @@ def r_diff(p: dict[str, Any] = Body(...)):
 @router.post("/experiments/record")
 def r_exp(p: dict[str, Any] = Body(...)):
     _require(p, "config", "metrics")
-    return _guarded(_reg.record, p["config"], p["metrics"])
+    return _guarded(_stateful("experiments").record,
+                    p["config"], p["metrics"])
 
 
 @router.post("/shadow/fill")
 def r_shadow(p: dict[str, Any] = Body(...)):
     _require(p, "side", "qty", "price")
-    return _guarded(shadow.shadow_fill, p["side"], p["qty"], p["price"])
+    result = _guarded(shadow.shadow_fill, p["side"], p["qty"], p["price"])
+    return _record_run("shadow_runs", p, result)
 
 
 @router.post("/lineage/hash")
 def r_lineage(p: dict[str, Any] = Body(...)):
     _require(p, "name", "inputs", "transform")
-    return {"hash": _guarded(lineage.feature_hash, p["name"], p["inputs"],
-                             p["transform"])}
+    result = {"hash": _guarded(lineage.feature_hash, p["name"],
+                               p["inputs"], p["transform"])}
+    return _record_run("lineage_runs", p, result)
 
 
 @router.post("/liquidity/amihud")
@@ -224,7 +307,9 @@ def r_liq(p: dict[str, Any] = Body(...)):
     # amihud coerces via float(): "0.01" strings must not launder through.
     _strict_numbers(p["returns"], "returns")
     _strict_numbers(p["volumes"], "volumes")
-    return {"amihud": _guarded(liquidity.amihud, p["returns"], p["volumes"])}
+    result = {"amihud": _guarded(liquidity.amihud, p["returns"],
+                                 p["volumes"])}
+    return _record_run("liquidity_runs", p, result)
 
 
 @router.post("/signals/vote")
@@ -246,7 +331,8 @@ def r_drift(p: dict[str, Any] = Body(...)):
     _strict_numbers(p["base"], "base")
     _strict_numbers(p["cur"], "cur")
     v = _guarded(drift.psi, p["base"], p["cur"])
-    return {"psi": v, "verdict": drift.verdict(v)}
+    return _record_run("drift_runs", p,
+                       {"psi": v, "verdict": drift.verdict(v)})
 
 
 @router.post("/risk/var")
@@ -263,7 +349,9 @@ def r_tca(p: dict[str, Any] = Body(...)):
     for field in ("qty", "adv", "sigma", "price"):
         if not _is_number(p[field]):
             _bad(f"{field} must be a finite number")
-    return _guarded(tca.estimate, p["qty"], p["adv"], p["sigma"], p["price"])
+    result = _guarded(tca.estimate, p["qty"], p["adv"], p["sigma"],
+                      p["price"])
+    return _record_run("tca_runs", p, result)
 
 
 @router.post("/portfolio/brinson")
@@ -274,7 +362,9 @@ def r_attr(p: dict[str, Any] = Body(...)):
             for item in p[field].values():
                 if not _is_number(item):
                     _bad(f"{field} values must be finite numbers")
-    return _guarded(attribution.brinson, p["wp"], p["wb"], p["rp"], p["rb"])
+    result = _guarded(attribution.brinson, p["wp"], p["wb"], p["rp"],
+                      p["rb"])
+    return _record_run("attribution_runs", p, result)
 
 
 @router.get("/command/snapshot")
@@ -293,8 +383,9 @@ def r_cmd():
 def r_cmd_aggregate(p: dict[str, Any] = Body(...)):
     _require(p, "modules")
     result = _guarded(command.snapshot, p["modules"])
-    return {**result, "source": "caller_supplied",
-            "independently_verified": False}
+    result = {**result, "source": "caller_supplied",
+              "independently_verified": False}
+    return _record_run("command_snapshots", p, result)
 
 
 @router.post("/capital/risk-budget")
@@ -763,8 +854,9 @@ def r_iam_session(p: dict[str, Any] = Body(...)):
 def r_liq_depth(p: dict[str, Any] = Body(...)):
     _fields(p, ("levels",))
     _strict_numbers(p["levels"], "levels")
-    return {"book_depth": _guarded(liquidity.book_depth, p["levels"]),
-            **_FLAGS}
+    result = {"book_depth": _guarded(liquidity.book_depth, p["levels"]),
+              **_FLAGS}
+    return _record_run("liquidity_runs", p, result)
 
 
 @router.post("/gated/reconcile/replay-admit", dependencies=_GATED)
@@ -773,11 +865,13 @@ def r_replay_admit(p: dict[str, Any] = Body(...)):
     _clean_id(p["msg_id"], "msg_id")
     if len(p["msg_id"]) > 128:
         _bad("msg_id too long")
-    if p["msg_id"] not in _replay.seen \
-            and len(_replay.seen) >= _MAX_REPLAY_IDS:
+    replay = _stateful("replay")
+    if p["msg_id"] not in replay.seen \
+            and len(replay.seen) >= _MAX_REPLAY_IDS:
         # Fail closed rather than evicting ids and re-admitting replays.
         raise HTTPException(status_code=503, detail="replay_guard_full")
-    return {"admitted": _guarded(_replay.admit, p["msg_id"]), **_FLAGS}
+    return {"admitted": _guarded(replay.admit, p["msg_id"]),
+            **_FLAGS}
 
 
 @router.post("/gated/experiments/get", dependencies=_GATED)
@@ -792,7 +886,7 @@ def r_exp_get(p: dict[str, Any] = Body(...)):
         _bad("experiment_id must be a 64-char hex id "
              "(or unambiguous legacy 16-char prefix)")
     try:
-        record = _reg.get(p["experiment_id"])
+        record = _stateful("experiments").get(p["experiment_id"])
     except ValueError:
         _bad("experiment_id legacy prefix is ambiguous")
     if record is None:
@@ -812,8 +906,9 @@ def r_risk_stress(p: dict[str, Any] = Body(...)):
     _clean_map(p["positions"], "positions")
     _clean_map(p["shocks"], "shocks")
     _scalar_numbers(p, "loss_limit")
-    return _guarded(risk.stress, p["positions"], p["shocks"],
-                    p.get("loss_limit"))
+    result = _guarded(risk.stress, p["positions"], p["shocks"],
+                      p.get("loss_limit"))
+    return _record_run("stress_runs", p, result)
 
 
 @router.post("/gated/execution/tca/square-root-impact", dependencies=_GATED)
@@ -824,7 +919,8 @@ def r_tca_impact(p: dict[str, Any] = Body(...)):
             _bad(f"{field} must be a finite number")
     impact = _guarded(tca.square_root_impact, p["qty"], p["adv"],
                       p["sigma"], p.get("k", 0.5))
-    return {"square_root_impact": impact, **_FLAGS}
+    return _record_run("tca_runs", p,
+                       {"square_root_impact": impact, **_FLAGS})
 
 
 # --- #391/#381 wiring: fail-closed resolver + strategy registry ----------
@@ -833,25 +929,14 @@ def r_tca_impact(p: dict[str, Any] = Body(...)):
 # and the only strategy route was the stateless transition verdict (no
 # immutable registry, evidence binding or rollback). Gated (RBAC) routes
 # expose the real primitives; both ledgers are in-process and bounded /
-# fail-closed, durable storage remains external. Paper-only throughout.
-_signal_ledger = None
-_strategy_registry = None
-
-
+# fail-closed; durable when OSIRIS_RESEARCH_LAB_DB_PATH is set
+# (production-like envs without it 503). Paper-only throughout.
 def _ledger():
-    global _signal_ledger
-    if _signal_ledger is None:
-        from ..signal_conflict_resolver import SignalConflictLedger
-        _signal_ledger = SignalConflictLedger()
-    return _signal_ledger
+    return _stateful("signals")
 
 
 def _strategies():
-    global _strategy_registry
-    if _strategy_registry is None:
-        from .strategy_registry import StrategyRegistry
-        _strategy_registry = StrategyRegistry()
-    return _strategy_registry
+    return _stateful("strategies")
 
 
 @router.post("/gated/signals/resolve-conflict", dependencies=_GATED)
@@ -920,6 +1005,23 @@ def r_strategy_get(p: dict[str, Any] = Body(...)):
     if record is None:
         raise HTTPException(status_code=404, detail="strategy_not_found")
     return {**record, **_FLAGS}
+
+
+@router.get("/gated/durable-storage/status", dependencies=_GATED)
+def r_durable_status():
+    """Honest durable-storage state; never claims unconfigured storage."""
+    store = _durable_store()
+    if store is None:
+        return {"durable": False, "configured": False,
+                "reason": "durable_storage_not_configured",
+                "production_like": _production_like(),
+                "stateful_routes_fail_closed": _production_like(),
+                **_FLAGS}
+    try:
+        return {"configured": True, **store.verify(), **_FLAGS}
+    except Exception as exc:
+        raise HTTPException(status_code=503,
+                            detail="durable_storage_unavailable") from exc
 
 
 # --- #728 expansion-next wiring (#413/#414/#415) ---------------------------
