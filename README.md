@@ -1,6 +1,8 @@
 # OSIRIS EYE — Institutional Quant Platform
 
-OSIRIS EYE is a research-first, multi-asset quantitative trading platform scaffold. The existing dashboard (`index.html`) is preserved. This repository adds a Python research/API layer, a Rust risk kernel, a TypeScript web app foundation, tests, and CI.
+OSIRIS EYE is a research-first, multi-asset quantitative trading platform scaffold. The dashboard lives in `apps/web` (Vite + React). This repository adds a Python research/API layer, a Rust risk kernel, a TypeScript web app foundation, tests, and CI.
+
+**New here? Start with [QUICKSTART.md](QUICKSTART.md)** — clone, one-command start (`bash scripts/quickstart.sh`), dashboard at http://127.0.0.1:5173/, keyless data, paper demo, stop, troubleshooting.
 
 > **Safety status:** research and paper-trading scaffold only. No live broker connection, exchange credentials, or order-routing is enabled. Research examples are synthetic; the connected paper pipeline can fetch public Coinbase market data and simulate fills. Do not use for live trading without independent validation, security review, broker/exchange integration, and applicable regulatory review.
 

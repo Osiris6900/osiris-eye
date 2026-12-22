@@ -18,7 +18,7 @@ Terminal 2 — dashboard:
 
 ```bash
 cd apps/web
-npm install
+npm ci
 # Optional when API is not on localhost:8000
 OSIRIS_API_TARGET=http://127.0.0.1:8000 npm run dev
 ```

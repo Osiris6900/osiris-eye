@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# One-command local start: quant API (paper-only) + web dashboard.
+# Usage: bash scripts/quickstart.sh [--api-only|--web-only]
+# Stop: Ctrl+C (both child processes are terminated).
+# Env: OSIRIS_API_PORT (8000), OSIRIS_WEB_PORT (5173),
+#      OSIRIS_QUICKSTART_SKIP_INSTALL=1 to skip pip/npm installs.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+API_PORT="${OSIRIS_API_PORT:-8000}"
+WEB_PORT="${OSIRIS_WEB_PORT:-5173}"
+MODE="${1:-all}"
+case "$MODE" in
+  all|--api-only|--web-only) ;;
+  *) echo "usage: bash scripts/quickstart.sh [--api-only|--web-only]" >&2; exit 2 ;;
+esac
+
+command -v python3 >/dev/null || { echo "python3 (>=3.11) not found" >&2; exit 1; }
+if [ "$MODE" != "--api-only" ]; then
+  command -v npm >/dev/null || { echo "npm (Node.js >=24) not found; use --api-only or install Node 24 LTS" >&2; exit 1; }
+fi
+
+VENV="$ROOT/services/quant-api/.venv"
+if [ "$MODE" != "--web-only" ]; then
+  if [ ! -x "$VENV/bin/python" ]; then
+    python3 -m venv "$VENV"
+  fi
+  if [ "${OSIRIS_QUICKSTART_SKIP_INSTALL:-0}" != "1" ]; then
+    "$VENV/bin/pip" install -q -e "$ROOT/services/quant-api"
+  fi
+fi
+if [ "$MODE" != "--api-only" ] && [ "${OSIRIS_QUICKSTART_SKIP_INSTALL:-0}" != "1" ] \
+   && [ ! -d "$ROOT/apps/web/node_modules" ]; then
+  (cd "$ROOT/apps/web" && npm ci)
+fi
+
+PIDS=()
+cleanup() {
+  trap - INT TERM EXIT
+  for pid in "${PIDS[@]:-}"; do
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+  done
+  wait 2>/dev/null || true
+}
+trap cleanup INT TERM EXIT
+
+if [ "$MODE" != "--web-only" ]; then
+  (cd "$ROOT/services/quant-api" && exec "$VENV/bin/uvicorn" osiris_api.main:app \
+      --host 127.0.0.1 --port "$API_PORT") &
+  PIDS+=($!)
+  echo "API:       http://127.0.0.1:$API_PORT/health  (docs: http://127.0.0.1:$API_PORT/docs)"
+fi
+if [ "$MODE" != "--api-only" ]; then
+  (cd "$ROOT/apps/web" && OSIRIS_API_TARGET="http://127.0.0.1:$API_PORT" \
+      exec npm run dev -- --host 127.0.0.1 --port "$WEB_PORT" --strictPort) &
+  PIDS+=($!)
+  echo "Dashboard: http://127.0.0.1:$WEB_PORT/"
+fi
+echo "Paper-only: live_trading_authorized=false. Press Ctrl+C to stop."
+
+# Exit (non-zero) as soon as any child dies, so failures are not hidden.
+set +e
+wait -n "${PIDS[@]}"
+STATUS=$?
+set -e
+if [ "$STATUS" -ne 0 ]; then
+  echo "quickstart: a child process exited with status $STATUS" >&2
+fi
+exit "$STATUS"
