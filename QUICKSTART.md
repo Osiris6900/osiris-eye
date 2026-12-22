@@ -81,8 +81,17 @@ are down, nothing is written — data is never invented.
 
 ## Paper demo (simulated fills, no real orders)
 
-Needs the API package installed (step 2 creates the venv). Offline fixture
-run first — deterministic, no network:
+Fastest end-to-end check — stdlib only, no install, deterministic synthetic
+fixture (not market data): signal → risk → paper order → PnL, with a
+fail-closed kill switch.
+
+```bash
+python3 scripts/paper_demo.py                 # buy+sell paper fills, PnL JSON
+python3 scripts/paper_demo.py --kill-switch   # refuses, exit 2, zero orders
+```
+
+Fuller acceptance run needs the API package installed (step 2 creates the
+venv). Offline fixture run first — deterministic, no network:
 
 ```bash
 services/quant-api/.venv/bin/python scripts/run_market_paper_acceptance.py \

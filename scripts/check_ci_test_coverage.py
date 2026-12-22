@@ -115,6 +115,7 @@ PENDING_WORKFLOW_WIRING = {
         "workflow step pending .github/workflows push permission, see "
         "docs/CI_WORKFLOW_WIRING_PENDING.md"
     ),
+    "scripts/test_paper_demo.py": _PENDING_REASON,
 }
 
 # Cargo manifests not built/tested by any workflow.
