@@ -94,6 +94,7 @@ PENDING_WORKFLOW_WIRING = {
     "scripts/test_reproducible_release_build.py": _PENDING_REASON,
     "scripts/test_token_rotation.py": _PENDING_REASON,
     "scripts/test_check_second_host_evidence.py": _PENDING_REASON,
+    "scripts/test_host_auto_evidence.py": _PENDING_REASON,
     "scripts/test_master_integration_preflight.py": _PENDING_REASON,
     "scripts/test_verify_paper_service_dr_artifacts.py": _PENDING_REASON,
     "scripts/test_p2p_sustained_relay_receipts.py": (
