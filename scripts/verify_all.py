@@ -63,6 +63,7 @@ ENGINEERING_CHECKS = [
     ("recovery-intakes", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_verify_cross_runner_dr_artifacts.py"], None),
     ("security-intake", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_external_crypto_review_intake.py"], None),
     ("vendor-intake", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_vendor_entitlement_evidence.py"], None),
+    ("issue-close-readiness", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_issue_close_readiness.py"], None),
     ("frontend-typecheck", ["npm", "run", "typecheck"], "apps/web"),
     ("frontend-tests", ["npm", "test"], "apps/web"),
     ("frontend-build", ["npm", "run", "build"], "apps/web"),
