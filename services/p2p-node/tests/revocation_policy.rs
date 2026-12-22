@@ -136,7 +136,7 @@ fn synced_revocation_blocks_decrypt_of_a_still_valid_sender_key() {
     let trusted = Some(HashSet::from([sender_peer]));
     let mut revoked = None;
     let mut decrypts = 0u32;
-    let recipient_secret = x25519_dalek::StaticSecret::from(recipient_transport.private_bytes());
+    let recipient_secret = x25519_dalek::StaticSecret::from(*recipient_transport.private_bytes());
     let admitted = run_if_peer_allowed(&sender_peer, &trusted, &revoked, || {
         decrypts += 1;
         decrypt_for_recipient(

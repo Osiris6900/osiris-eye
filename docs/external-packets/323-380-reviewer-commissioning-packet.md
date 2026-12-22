@@ -63,7 +63,15 @@ commit authorship ☐ report will be signed and reference the frozen SHA
 - Reviewer decision: ☐ approved ☐ approved_with_remediation ☐ rejected
 - Intake JSON written and checked:
   `python3 scripts/check_external_crypto_review_intake.py path/to/intake.json`
-  (shape/consistency only — does not verify the signature or independence)
+  (shape/consistency only — does not verify the signature or independence;
+  approval declarations must include the dated review record, signed report
+  plus finding register artifacts, full scope lines, and per-finding
+  remediation commit + retest for mitigated critical/high findings, and
+  must not carry placeholder/example values)
+- Vendored-crate disposition handed to the reviewer:
+  `services/p2p-node/vendor/netlink-packet-core/VENDOR.md` + `SHA256SUMS`,
+  verified by `python3 scripts/check_t01_residual.py` (hash agreement only;
+  upstream comparison is the reviewer's job)
 - Evidence record per `docs/evidence/independent-review.schema.json`
   retained at `docs/evidence/captured/independent-review.json`: ☐
 - Owner verification of reviewer identity + signature, method: __________
