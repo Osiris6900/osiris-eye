@@ -1,5 +1,6 @@
 import pytest
-from osiris_api.p2p_identity import P2PIdentityRegistry, generate_node_identity, sign_enrollment_challenge
+from osiris_api.p2p_identity import P2PIdentityRegistry
+from p2p_client_fixture import generate_node_identity, sign_enrollment_challenge
 
 def enroll(registry, identity):
     challenge = registry.create_challenge()
