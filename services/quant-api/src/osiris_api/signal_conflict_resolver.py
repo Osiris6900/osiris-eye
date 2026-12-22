@@ -305,27 +305,135 @@ def _record_sha256(record: dict[str, Any]) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+_RECORD_FIELDS = {
+    "schema", "policy_version", "policy", "instrument", "as_of_ms",
+    "decision_id", "inputs_sha256", "resolution_outcome", "resolution",
+    "refusal_reasons", "elected_strategy_ids", "elected_effective_weight",
+    "total_effective_weight", "signal_dispositions", "highest_priority",
+    "risk_override", "live_execution_authorized", "live_execution_enabled",
+    "orders_placed", "paper_only", "record_sha256",
+}
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def _decimal_text_ok(value: object, *, allow_none: bool) -> bool:
+    if value is None:
+        return allow_none
+    if not isinstance(value, str):
+        return False
+    try:
+        number = Decimal(value)
+    except DecimalException:
+        return False
+    return number.is_finite() and number >= 0 and _canonical_decimal(number) == value
+
+
 def verify_decision_record(record: object) -> bool:
-    """True only for an untampered record that still authorizes nothing live."""
-    if not isinstance(record, dict):
+    """True only for an untampered record that still authorizes nothing live.
+
+    The seal is unkeyed, so a resealed record must also be internally
+    consistent: exact field set, the current policy verbatim, typed
+    identifiers/hashes/weights, and outcome/reasons/elected-ids that agree
+    with each other. Previously a resealed record could carry extra
+    fields, a rewritten policy, ``orders_placed=0.0``, a non-hash
+    ``inputs_sha256``, or a "resolved" outcome alongside refusal reasons
+    and still verify.
+    """
+    if not isinstance(record, dict) or set(record) != _RECORD_FIELDS:
         return False
     if record.get("schema") != SCHEMA or record.get("policy_version") != POLICY_VERSION:
+        return False
+    if record.get("policy") != POLICY_VIEW:
         return False
     if record.get("live_execution_authorized") is not False:
         return False
     if record.get("live_execution_enabled") is not False:
         return False
-    if record.get("paper_only") is not True or record.get("orders_placed") != 0:
+    if record.get("paper_only") is not True or type(record.get("orders_placed")) is not int \
+            or record["orders_placed"] != 0:
+        return False
+    for field in ("instrument", "decision_id"):
+        if record[field] is not None and not _identifier(record[field]):
+            return False
+    if record["as_of_ms"] is not None and (
+            type(record["as_of_ms"]) is not int
+            or not 0 <= record["as_of_ms"] <= MAX_MS):
+        return False
+    if not isinstance(record["inputs_sha256"], str) \
+            or _HEX64.fullmatch(record["inputs_sha256"]) is None:
+        return False
+    if record["highest_priority"] is not None and (
+            type(record["highest_priority"]) is not int
+            or not 0 <= record["highest_priority"] <= MAX_PRIORITY):
+        return False
+    if record["risk_override"] is not None and not isinstance(record["risk_override"], dict):
+        return False
+    reasons, elected = record["refusal_reasons"], record["elected_strategy_ids"]
+    dispositions = record["signal_dispositions"]
+    if not isinstance(reasons, list) or len(reasons) > 256 or any(
+            not isinstance(reason, dict) or not _identifier(reason.get("code"))
+            for reason in reasons):
+        return False
+    if not isinstance(elected, list) or len(elected) > MAX_SIGNALS or any(
+            not _identifier(item) for item in elected) \
+            or elected != sorted(set(elected)):
+        return False
+    if not isinstance(dispositions, list) or len(dispositions) > MAX_SIGNALS:
+        return False
+    for row in dispositions:
+        if not isinstance(row, dict) or set(row) not in (
+                {"strategy_id", "model_id", "direction", "effective_weight",
+                 "disposition"},
+                {"strategy_id", "model_id", "direction", "effective_weight",
+                 "disposition", "priority"}):
+            return False
+        if not _identifier(row["strategy_id"]) or not _identifier(row["model_id"]) \
+                or row["direction"] not in _DIRECTIONS \
+                or row["disposition"] not in ("elected", "not_elected", "refused") \
+                or not _decimal_text_ok(row["effective_weight"], allow_none=False):
+            return False
+        if "priority" in row and (type(row["priority"]) is not int
+                                  or not 0 <= row["priority"] <= MAX_PRIORITY):
+            return False
+    if not _decimal_text_ok(record["elected_effective_weight"], allow_none=True) \
+            or not _decimal_text_ok(record["total_effective_weight"], allow_none=True):
         return False
     outcome, resolution = record.get("resolution_outcome"), record.get("resolution")
-    if outcome == "refused" and resolution is not None:
-        return False
-    if outcome == "resolved" and resolution not in _DIRECTIONS:
-        return False
-    if outcome not in ("refused", "resolved"):
+    if outcome == "refused":
+        if resolution is not None or not reasons or elected \
+                or record["elected_effective_weight"] is not None:
+            return False
+    elif outcome == "resolved":
+        if resolution not in _DIRECTIONS or reasons or not elected \
+                or record["instrument"] is None or record["as_of_ms"] is None \
+                or record["elected_effective_weight"] is None \
+                or record["total_effective_weight"] is None:
+            return False
+        elected_rows = [row for row in dispositions
+                        if row["disposition"] == "elected"]
+        if sorted(row["strategy_id"] for row in elected_rows) != elected \
+                or any(row["direction"] != resolution for row in elected_rows):
+            return False
+        # Weights must cross-sum against the dispositions they claim to
+        # summarize; a resealed record inflating its elected weight is
+        # not the decision the dispositions describe.
+        try:
+            with localcontext(_arithmetic_context()):
+                elected_sum = sum(
+                    (Decimal(row["effective_weight"]) for row in elected_rows),
+                    Decimal(0))
+                total_sum = sum(
+                    (Decimal(row["effective_weight"]) for row in dispositions),
+                    Decimal(0))
+        except DecimalException:
+            return False
+        if _canonical_decimal(elected_sum) != record["elected_effective_weight"] \
+                or _canonical_decimal(total_sum) != record["total_effective_weight"]:
+            return False
+    else:
         return False
     digest = record.get("record_sha256")
-    if not isinstance(digest, str) or len(digest) != 64:
+    if not isinstance(digest, str) or _HEX64.fullmatch(digest) is None:
         return False
     try:
         return _record_sha256(record) == digest
@@ -963,14 +1071,24 @@ def _audit_sha256(envelope: dict[str, Any]) -> str:
 def verify_audit_chain(envelopes: object) -> dict[str, Any]:
     """Verify sequence, hash linkage, and every decision record in a chain."""
     reasons: list[str] = []
-    if not isinstance(envelopes, list):
+    if not isinstance(envelopes, list) or not envelopes:
+        # An empty chain is no audit evidence; it must not verify as one.
         return {"valid": False, "records_checked": 0, "reasons": ["invalid_audit_chain"]}
     previous = GENESIS_RECORD_SHA256
+    envelope_fields = {
+        "schema", "audit_sequence", "decision_id", "inputs_sha256",
+        "previous_record_sha256", "record_sha256", "decision", "replayed",
+        "audit_sha256",
+    }
     for position, envelope in enumerate(envelopes, start=1):
-        if not isinstance(envelope, dict) or envelope.get("schema") != AUDIT_SCHEMA:
+        if not isinstance(envelope, dict) or set(envelope) != envelope_fields \
+                or envelope.get("schema") != AUDIT_SCHEMA \
+                or type(envelope.get("replayed")) is not bool \
+                or not _identifier(envelope.get("decision_id")):
             reasons.append("invalid_audit_envelope")
             continue
-        if envelope.get("audit_sequence") != position:
+        if type(envelope.get("audit_sequence")) is not int \
+                or envelope.get("audit_sequence") != position:
             reasons.append("audit_sequence_gap")
         if envelope.get("previous_record_sha256") != previous:
             reasons.append("audit_chain_broken")

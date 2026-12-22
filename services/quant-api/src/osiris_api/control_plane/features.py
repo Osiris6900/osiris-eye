@@ -21,9 +21,16 @@ def _finite_real(value: object) -> bool:
     if type(value) not in (int, float):
         return False
     try:
-        return math.isfinite(float(value))
+        as_float = float(value)
     except OverflowError:
         return False
+    if not math.isfinite(as_float):
+        return False
+    # cp_features.value is a SQLite REAL: an int beyond float precision
+    # (e.g. 2**53+1) would be silently rounded on store, so the served
+    # vector differs from the put value and an identical re-put then
+    # conflicts instead of deduplicating. Reject inexact ints.
+    return type(value) is float or as_float == value
 
 
 class FeatureStore:
@@ -62,7 +69,7 @@ class FeatureStore:
                 return {"duplicate": True}
             conn.execute(
                 "INSERT INTO cp_features VALUES (?,?,?,?,?,?)",
-                (feature, entity, event_ms, available_ms, value, source_hash),
+                (feature, entity, event_ms, available_ms, float(value), source_hash),
             )
         return {"duplicate": False}
 

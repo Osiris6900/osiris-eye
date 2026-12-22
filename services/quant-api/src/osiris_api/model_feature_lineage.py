@@ -186,6 +186,24 @@ def _lineage_body(
     }
 
 
+_RECORD_FIELDS = {
+    "schema", "model_id", "frozen_by", "snapshot_id", "snapshot_sha256",
+    "snapshot_dataset_sha256", "feature_names", "feature_policy",
+    "label_gap_ms", "label_policy", "reserve_tail", "reserved_tail_scored",
+    "reserved_row_count", "reserved_labels_visible_to_freezer",
+    "blinded_holdout", "training_row_count", "training_rows_sha256",
+    "labels_sha256", "holdout_rows", "ridge", "artifact_sha256",
+    "request_fingerprint", "evidence_class", "independent_model_approval",
+    "independent_leakage_review", "t11_accepted", "live_execution",
+    "live_trading_authorized", "lineage_sha256",
+}
+_HEX64 = set("0123456789abcdef")
+
+
+def _is_sha256(value: object) -> bool:
+    return isinstance(value, str) and len(value) == 64 and set(value) <= _HEX64
+
+
 def _verified_record(item: dict | None) -> dict:
     if not item or item.get("version") != 1 or not isinstance(item.get("value"), dict):
         raise ValueError("lineage_missing")
@@ -194,9 +212,46 @@ def _verified_record(item: dict | None) -> dict:
     if expected != digest(record):
         raise ValueError("lineage_tampered")
     record["lineage_sha256"] = expected
+    # The digest is unkeyed: a resealed record missing fields used to
+    # escape as KeyError (500) from _assert_model_matches, and extra
+    # fields / mistyped counts were served as frozen lineage. Require
+    # the exact shape freeze_model_feature_lineage writes.
+    try:
+        identifier(record["model_id"])
+        identifier(record["frozen_by"])
+        identifier(record["snapshot_id"])
+        names_ok = isinstance(record["feature_names"], list) and bool(
+            record["feature_names"]) and all(
+            identifier(name) for name in record["feature_names"])
+    except (KeyError, TypeError, ValueError):
+        names_ok = False
     if (
-        record.get("schema") != SCHEMA
+        set(record) != _RECORD_FIELDS
+        or not names_ok
+        or len(set(record["feature_names"])) != len(record["feature_names"])
+        or record.get("schema") != SCHEMA
         or record.get("evidence_class") != EVIDENCE_CLASS
+        or record.get("label_policy") != LABEL_POLICY
+        or not isinstance(record.get("feature_policy"), str)
+        or not record["feature_policy"]
+        or not _is_sha256(record.get("snapshot_sha256"))
+        or not _is_sha256(record.get("snapshot_dataset_sha256"))
+        or not _is_sha256(record.get("training_rows_sha256"))
+        or not _is_sha256(record.get("labels_sha256"))
+        or not _is_sha256(record.get("artifact_sha256"))
+        or not _is_sha256(record.get("request_fingerprint"))
+        or type(record.get("label_gap_ms")) is not int
+        or record["label_gap_ms"] < 1
+        or type(record.get("reserve_tail")) is not int
+        or record["reserve_tail"] < 0
+        or record.get("reserved_row_count") != record["reserve_tail"]
+        or type(record.get("training_row_count")) is not int
+        or not 12 <= record["training_row_count"] <= 10000
+        or type(record.get("holdout_rows")) is not int
+        or not 2 <= record["holdout_rows"] <= record["training_row_count"] // 2
+        or type(record.get("ridge")) not in (int, float)
+        or not math.isfinite(record["ridge"]) or record["ridge"] <= 0
+        or type(record.get("reserved_labels_visible_to_freezer")) is not bool
         or record.get("blinded_holdout") is not False
         or record.get("reserved_tail_scored") is not False
         or record.get("independent_model_approval") is not False

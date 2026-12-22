@@ -55,6 +55,7 @@ def _validated_quarantine(value: object, model_id: str) -> dict:
         or not isinstance(reasons, list)
         or not reasons
         or any(reason not in _ALERT_CODES for reason in reasons)
+        or len(set(reasons)) != len(reasons)
         or body.get("independent_review_required") is not True
         or body.get("live_execution") is not False
         or not _is_sha256(body.get("model_artifact_sha256"))
@@ -261,7 +262,21 @@ def _validated_report(value: object) -> dict:
             raise ValueError("invalid_model_drift_report")
         if quarantine is not None:
             _validated_quarantine(quarantine, body["model_id"])
-            if quarantine["model_artifact_sha256"] != body["model_artifact_sha256"]:
+            if quarantine["report_id"] == body["report_id"]:
+                # Quarantine created by this report must bind this
+                # artifact and only this report's critical codes.
+                critical_codes = {a["code"] for a in expected_alerts
+                                  if a["severity"] == "critical"}
+                if quarantine["model_artifact_sha256"] != body["model_artifact_sha256"] \
+                        or quarantine["evaluation_as_of_ms"] \
+                        != request["evaluation_as_of_ms"] \
+                        or not set(quarantine["reasons"]) <= critical_codes:
+                    raise ValueError("invalid_model_drift_report")
+            elif quarantine["evaluation_as_of_ms"] > request["evaluation_as_of_ms"]:
+                # A pre-existing quarantine (possibly bound to a prior
+                # artifact of the same model, which it must keep
+                # blocking) cannot postdate this evaluation. Previously
+                # any artifact mismatch made the stored report unreadable.
                 raise ValueError("invalid_model_drift_report")
         elif any(alert["severity"] == "critical" for alert in expected_alerts):
             # A critical alert always quarantines (or finds an existing
@@ -348,6 +363,12 @@ class ModelDriftMonitor:
         if len(labels) != len(candidate_rows):
             raise ValueError("drift_label_count_mismatch")
         evaluation_as_of_ms = request["evaluation_as_of_ms"]
+        # Drift is baseline -> candidate in time. A candidate window that
+        # overlaps or precedes the baseline compares the past against
+        # itself and can mint a "clean" report from stale data.
+        if min(row["as_of_ms"] for row in candidate_rows) <= max(
+                row["as_of_ms"] for row in baseline_rows):
+            raise ValueError("drift_candidate_not_after_baseline")
         for row in baseline_rows + candidate_rows:
             if row["as_of_ms"] > evaluation_as_of_ms:
                 raise ValueError("drift_snapshot_not_available_at_evaluation")
@@ -382,13 +403,18 @@ class ModelDriftMonitor:
             alerts.append({"code": "output_drift", "severity": "critical"})
         elif output_psi > PSI_WARNING_THRESHOLD:
             alerts.append({"code": "output_drift", "severity": "warning"})
-        candidate_mse = float(
-            sum(
-                (prediction - label["value"]) ** 2
-                for prediction, label in zip(candidate_predictions, labels)
+        try:
+            candidate_mse = float(
+                sum(
+                    (prediction - label["value"]) ** 2
+                    for prediction, label in zip(candidate_predictions, labels)
+                )
+                / len(labels)
             )
-            / len(labels)
-        )
+        except OverflowError:
+            # Extreme predictions overflow float ** 2; that is a
+            # fail-closed calibration defect, not a 500.
+            raise ValueError("drift_calibration_nonfinite") from None
         holdout_mse = artifact["holdout_mse"]
         if not _finite_nonnegative(candidate_mse) or not _finite_nonnegative(holdout_mse) \
                 or not _finite_nonnegative(artifact["baseline_mse"]):
@@ -542,6 +568,31 @@ class ModelDriftMonitor:
                 raise ValueError("quarantine_release_report_not_clean")
             if clean_as_of <= quarantine["evaluation_as_of_ms"]:
                 raise ValueError("quarantine_release_report_not_after_quarantine")
+            # evaluation_as_of_ms is caller-claimed: replaying a clean
+            # snapshot from before the drifted window with a future
+            # evaluation time must not release a quarantine. The clean
+            # candidate data itself must postdate the drifted candidate
+            # window that caused the quarantine. (Fetched on this
+            # transaction's connection; a nested transaction would lock.)
+            quarantine_report_raw = fetch(REPORTS, quarantine["report_id"])
+            clean_snapshot_raw = fetch("feature-snapshots",
+                                       report["candidate_snapshot_id"])
+            if quarantine_report_raw is None or clean_snapshot_raw is None:
+                raise ValueError("quarantine_release_candidate_not_after_quarantine")
+            quarantine_report = _validated_report(quarantine_report_raw)
+            drifted_snapshot_raw = fetch(
+                "feature-snapshots", quarantine_report["candidate_snapshot_id"])
+            if drifted_snapshot_raw is None:
+                raise ValueError("quarantine_release_candidate_not_after_quarantine")
+            clean_snapshot = FeatureStore._validated_snapshot(clean_snapshot_raw)
+            drifted_snapshot = FeatureStore._validated_snapshot(drifted_snapshot_raw)
+            if clean_snapshot["snapshot_sha256"] \
+                    != report["candidate_snapshot_sha256"] \
+                    or drifted_snapshot["snapshot_sha256"] \
+                    != quarantine_report["candidate_snapshot_sha256"] \
+                    or min(row["as_of_ms"] for row in clean_snapshot["rows"]) \
+                    <= max(row["as_of_ms"] for row in drifted_snapshot["rows"]):
+                raise ValueError("quarantine_release_candidate_not_after_quarantine")
             if reviewer_id == report["actor"]:
                 raise ValueError("quarantine_release_separation_of_duties")
             if released_at_ms < clean_as_of:
