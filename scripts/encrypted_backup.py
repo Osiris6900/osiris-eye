@@ -99,6 +99,8 @@ def _decode_key_material(raw: str) -> bytes:
         except (ValueError, binascii.Error):
             continue
         if len(decoded) == 32:
+            if len(set(decoded)) == 1:
+                raise BackupError("backup_key_weak_repeated_byte")
             return decoded
     raise BackupError("backup_key_must_be_32_bytes_hex_or_base64")
 
@@ -173,6 +175,9 @@ def _fsync_dir(directory: Path) -> None:
 def encrypt_backup(plaintext: bytes, key: bytes, source_name: str) -> bytes:
     if len(key) != 32:
         raise BackupError("backup_key_must_be_32_bytes_hex_or_base64")
+    if len(set(key)) == 1:
+        # All-zero / repeated-byte keys are public knowledge, not keys.
+        raise BackupError("backup_key_weak_repeated_byte")
     if not plaintext:
         raise BackupError("plaintext_empty_refusing_backup")
     header = {

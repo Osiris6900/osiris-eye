@@ -86,6 +86,12 @@ def aggregate_exposure(positions: Dict[str, float],
         return {"within_limit": False, "reason": "invalid_input",
                 "fail_closed": True, "paper_only": True,
                 "live_execution": False, "live_trading_authorized": False}
+    if len({k.strip() for k in positions}) != len(positions):
+        # "A" and " A " are one position; counting both would invent
+        # exposure (or, netted elsewhere, hide it). Refuse the book.
+        return {"within_limit": False, "reason": "invalid_input",
+                "fail_closed": True, "paper_only": True,
+                "live_execution": False, "live_trading_authorized": False}
     gross = sum(abs(float(v)) for v in positions.values())
     if not math.isfinite(gross):
         # Overflowed gross is a breach, but inf is not a publishable total.

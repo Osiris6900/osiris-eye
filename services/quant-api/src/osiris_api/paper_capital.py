@@ -60,9 +60,15 @@ def paper_capital_usage(as_of: object) -> dict[str, Any]:
                     # report can price: shorts are not permitted (sells are
                     # limited to holdings), so it is corrupt input, and
                     # abs()-pricing it would publish invented totals.
-                    if not row["symbol"].strip() or quantity < 0 or average < 0:
+                    if not isinstance(row["symbol"], str) \
+                            or not row["symbol"].strip() \
+                            or quantity < 0 or average < 0:
                         raise ValueError("corrupt_position")
                     if quantity != 0:
+                        if row["symbol"] in positions:
+                            # Duplicate position rows silently overwrote
+                            # each other, understating gross exposure.
+                            raise ValueError("corrupt_position")
                         positions[row["symbol"]] = (quantity, average)
                 marks = {
                     row["symbol"]: row
@@ -81,7 +87,9 @@ def paper_capital_usage(as_of: object) -> dict[str, Any]:
                     price = _dec(row["price"])
                     # A non-positive resting-buy price/leaves would subtract
                     # from gross exposure and hide a limit breach.
-                    if not row["symbol"].strip() or leaves <= 0 or price <= 0:
+                    if not isinstance(row["symbol"], str) \
+                            or not row["symbol"].strip() \
+                            or leaves <= 0 or price <= 0:
                         raise ValueError("corrupt_open_order")
                     if row["side"] == "BUY":
                         notion = Fraction(leaves) * Fraction(price)
@@ -99,7 +107,8 @@ def paper_capital_usage(as_of: object) -> dict[str, Any]:
                 exposure_limit = _dec(account["max_gross_exposure"])
                 position_limit = _dec(account["max_position_notional"])
                 loss_limit = _dec(account["max_daily_loss"])
-            except (ValueError, InvalidOperation, OverflowError, ArithmeticError):
+            except (ValueError, InvalidOperation, OverflowError,
+                    ArithmeticError, AttributeError, TypeError):
                 # Non-numeric / NaN / Infinity stored values used to raise
                 # out of the report (500) instead of failing closed.
                 report["reason"] = "corrupt_capital_inputs"

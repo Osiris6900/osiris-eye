@@ -12,7 +12,10 @@ from typing import Dict, Optional
 def _finite_number(value) -> Optional[float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    value = float(value)
+    try:
+        value = float(value)
+    except OverflowError:  # huge int is invalid input, never a crash
+        return None
     return value if math.isfinite(value) else None
 
 
@@ -65,13 +68,17 @@ def sequence_check(events) -> Dict:
         return {**fail("timestamp_regression"), "events": len(events)}
     ids = [event.get("event_id") for event in events]
     if any(event_id is not None for event_id in ids):
-        if any(not isinstance(i, str) or not i for i in ids):
+        if any(not isinstance(i, str) or not i or len(i) > 128
+               or any(ord(c) < 32 or ord(c) == 127 for c in i)
+               for i in ids):
             return {**fail("invalid_event_id"), "events": len(events)}
         if len(set(ids)) != len(ids):
             return {**fail("duplicate_event_id"), "events": len(events)}
     if any(seq is not None for seq in seqs):
         if any(isinstance(s, bool) or not isinstance(s, int) or s < 1
-               for s in seqs):
+               or s > 2**63 - 1 for s in seqs):
+            # seq persists in signed-64 stores downstream; an unbounded
+            # seq accepted here crashes/overflows that write later.
             return {**fail("invalid_seq"), "events": len(events)}
         if any(b <= a for a, b in zip(seqs, seqs[1:])):
             return {**fail("seq_regression_or_duplicate"),

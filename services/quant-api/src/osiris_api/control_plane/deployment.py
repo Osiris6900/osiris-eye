@@ -187,6 +187,12 @@ class RolloutController:
         prod_id, canary_id = getattr(production, "identity", None), getattr(canary, "identity", None)
         if prod_id is not None and prod_id == canary_id:
             raise ValueError("distinct_canary_and_production_targets_required")
+        prod_ns = getattr(production, "namespace", None)
+        canary_ns = getattr(canary, "namespace", None)
+        if isinstance(prod_ns, str) and prod_ns and prod_ns == canary_ns:
+            # Same namespace, different deployment name is not staging/
+            # production separation: one namespace credential reaches both.
+            raise ValueError("distinct_canary_and_production_targets_required")
         prod_token, canary_token = getattr(production, "token", None), getattr(canary, "token", None)
         if isinstance(prod_token, str) and prod_token and prod_token == canary_token:
             # One credential for both targets defeats environment separation:
@@ -266,8 +272,12 @@ class RolloutController:
         ):
             raise ValueError("signed_research_release_required")
         now = self.clock()
+        try:
+            clock_finite = math.isfinite(now)
+        except (OverflowError, TypeError):
+            clock_finite = False
         if (not isinstance(now, (int, float)) or isinstance(now, bool)
-                or not math.isfinite(now)):
+                or not clock_finite):
             # NaN compares False against both expiry bounds, so a NaN
             # clock would have waved an expired release through.
             raise ValueError("untrusted_clock")
