@@ -81,7 +81,10 @@ try:
         # A's subscription event confirms that the remote B peer has joined
         # the observation topic. GossipSub does not guarantee a symmetric
         # subscription event is emitted to both processes at the same time.
-        wait_for(lambda name, line: name == "node-a" and line.startswith("gossipsub_subscribed peer="), 30, "GossipSub subscription from node B")
+        # Must be the observations topic specifically: key-bindings /
+        # revocations subscriptions arrive on the same connection and
+        # matching any topic lets publishing race the observations mesh.
+        wait_for(lambda name, line: name == "node-a" and line.startswith("gossipsub_subscribed peer=") and "topic=osiris/observations/1" in line, 30, "GossipSub observations subscription from node B")
         # Allow a heartbeat for the mesh to settle before publishing.
         time.sleep(2.0)
         # Feed a real P2P node through the validated unified Python bridge.
