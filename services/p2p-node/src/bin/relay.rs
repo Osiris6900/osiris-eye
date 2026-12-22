@@ -25,9 +25,35 @@ struct RelayBehaviour {
 fn acceptable_observed_address(address: &Multiaddr) -> bool {
     use libp2p::multiaddr::Protocol;
     let protocols: Vec<_> = address.iter().collect();
+    // Loopback/link-local/CGNAT/reserved observed
+    // addresses are never this relay's reachable external address:
+    // advertising one redirects reservation clients at internal
+    // services (e.g. a metadata endpoint) and burns one of the few
+    // observed-address slots. Public and RFC1918/ULA LAN addresses
+    // stay acceptable so a LAN relay still advertises usefully; the
+    // Noise handshake binds the dial to this relay's PeerId either way.
     let host_ok = match protocols.first() {
-        Some(Protocol::Ip4(ip)) => !ip.is_unspecified() && !ip.is_multicast(),
-        Some(Protocol::Ip6(ip)) => !ip.is_unspecified() && !ip.is_multicast(),
+        Some(Protocol::Ip4(ip)) => {
+            let [a, b, c, _] = ip.octets();
+            !(ip.is_unspecified()
+                || ip.is_multicast()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || a == 0
+                || (a == 100 && (64..128).contains(&b)) // CGNAT
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (b == 18 || b == 19))
+                || a >= 240)
+        }
+        Some(Protocol::Ip6(ip)) => {
+            let seg = ip.segments();
+            !(ip.is_unspecified()
+                || ip.is_multicast()
+                || ip.is_loopback()
+                || (seg[0] & 0xffc0) == 0xfe80 // link-local
+                || (seg[0] & 0xffc0) == 0xfec0 // site-local (deprecated)
+                || ip.to_ipv4().is_some()) // v4-mapped/compatible forms
+        }
         _ => false,
     };
     host_ok
@@ -76,7 +102,7 @@ fn env_per_peer_limit(name: &str, default: usize) -> Result<usize, Box<dyn Error
 
 #[cfg(test)]
 mod tests {
-    use super::libp2p_per_peer_limit;
+    use super::{acceptable_observed_address, libp2p_per_peer_limit};
 
     #[test]
     fn exact_operator_limits_account_for_libp2p_pre_insertion_comparison() {
@@ -97,6 +123,35 @@ mod tests {
         assert!(!acceptable_observed_address(&addr("/ip4/224.0.0.1/tcp/4001")));
         assert!(!acceptable_observed_address(&addr("/ip4/203.0.113.7/tcp/0")));
         assert!(!acceptable_observed_address(&addr("/ip4/203.0.113.7/tcp/4001/p2p-circuit")));
+    }
+
+
+    #[test]
+    fn observed_address_rejects_internal_and_non_routable_targets() {
+        for raw in [
+            "/ip4/8.8.8.8/tcp/4001",
+            "/ip4/192.168.1.20/tcp/4001", // LAN relay stays advertiseable
+            "/ip4/10.0.0.5/tcp/4001",
+            "/ip6/2606:4700:4700::1111/tcp/4001",
+            "/ip6/fd00::5/tcp/4001",
+        ] {
+            assert!(acceptable_observed_address(&raw.parse().unwrap()), "{raw}");
+        }
+        for raw in [
+            "/ip4/127.0.0.1/tcp/2375",
+            "/ip4/169.254.169.254/tcp/80",
+            "/ip4/0.0.0.0/tcp/4001",
+            "/ip4/100.64.0.1/tcp/4001",
+            "/ip4/224.0.0.1/tcp/4001",
+            "/ip4/8.8.8.8/tcp/0",
+            "/ip6/::1/tcp/4001",
+            "/ip6/fe80::1/tcp/4001",
+            "/ip6/::ffff:127.0.0.1/tcp/4001",
+            "/dns4/relay.example/tcp/4001",
+            "/ip4/8.8.8.8/tcp/4001/p2p-circuit",
+        ] {
+            assert!(!acceptable_observed_address(&raw.parse().unwrap()), "{raw}");
+        }
     }
 
     #[test]
