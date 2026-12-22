@@ -722,7 +722,22 @@ def paper_status(*, now: datetime | None = None) -> dict[str, Any]:
         except (ValueError, ArithmeticError, sqlite3.Error, OSError):
             result["reconciliation"] = {"passed": False, "breaks": ["account_unavailable"]}
         return result
-    ledger = paper_ledger_snapshot()
+    try:
+        ledger = paper_ledger_snapshot()
+    except (ValueError, ArithmeticError, sqlite3.Error, OSError) as exc:
+        # A corrupt or aliased legacy ledger withholds every balance, exactly
+        # like a failed canonical reconciliation. Never fall back, never sum.
+        reason = str(exc) if str(exc).startswith("legacy_ledger_corrupt:") else "account_unavailable"
+        return {
+            "schema": PAPER_SCHEMA, "generated_at": current.isoformat(),
+            "source_ledger": "legacy_synthetic", "mode": "synthetic-paper-only",
+            "initialized": True, "cash": None, "positions": None,
+            "fill_count": None, "recent_fills": None, "pnl": None,
+            "cost_basis_gross": None, "market_value": None, "open_orders": None,
+            "open_orders_reason": "account_unavailable", "marks_available": False,
+            "reconciliation": {"passed": False, "breaks": [reason]},
+            "live_trading_authorized": False,
+        }
     initialized = bool(ledger.get("initialized"))
     positions = ledger.get("positions", []) if initialized else []
     recent = ledger.get("recent_fills", []) if initialized else []
@@ -741,6 +756,9 @@ def paper_status(*, now: datetime | None = None) -> dict[str, Any]:
         "market_value": ledger.get("market_value") if initialized else None,
         "open_orders": None,
         "open_orders_reason": "not_stored",
+        "reconciliation": ledger.get("reconciliation") or {
+            "passed": False, "breaks": ["account_not_initialized"],
+        },
         "marks_available": bool(
             initialized and ledger.get("pnl") and ledger["pnl"].get("unrealized") is not None
         ),
@@ -880,6 +898,19 @@ def _paper_operational_view(paper: Mapping[str, Any] | None, *, allowed: bool) -
                 kill_switch_active=kill_switch,
                 reconciliation_passed=False,
             )
+    legacy_report = paper.get("reconciliation") if source == "legacy_synthetic" else None
+    legacy_passed = (
+        legacy_report.get("passed") if isinstance(legacy_report, Mapping) else None
+    )
+    if source == "legacy_synthetic" and legacy_passed is False and paper.get("initialized") is True:
+        return _blank_paper(
+            "reconciliation_unavailable",
+            source_ledger=source,
+            mode=mode,
+            initialized=True,
+            kill_switch_active=kill_switch,
+            reconciliation_passed=False,
+        )
     if paper.get("initialized") is not True:
         return _blank_paper(
             "not_initialized",
@@ -887,7 +918,7 @@ def _paper_operational_view(paper: Mapping[str, Any] | None, *, allowed: bool) -
             mode=mode,
             initialized=False,
             kill_switch_active=kill_switch,
-            reconciliation_passed=True if source == "canonical_execution" else None,
+            reconciliation_passed=True if source == "canonical_execution" else legacy_passed,
         )
     cash = _decimal_text(paper.get("cash"))
     pnl = paper.get("pnl") if isinstance(paper.get("pnl"), Mapping) else {}
@@ -923,7 +954,7 @@ def _paper_operational_view(paper: Mapping[str, Any] | None, *, allowed: bool) -
         unrealized_pnl=unrealized,
         equity=equity,
         kill_switch_active=kill_switch,
-        reconciliation_passed=True if source == "canonical_execution" else None,
+        reconciliation_passed=True if source == "canonical_execution" else legacy_passed,
     )
 
 
@@ -1754,9 +1785,18 @@ def risk_status(
             flags.append({"kind": "paper_reconciliation_failed", "key": "canonical",
                           "severity": "critical",
                           "message": "Paper account reconciliation failed; accounting unavailable"})
-        if paper.get("kill_switch_active") is True:
-            flags.append({"kind": "paper_execution_halted", "key": "canonical",
-                          "severity": "critical", "message": "Paper execution kill switch is active"})
+    elif (
+        paper.get("source_ledger") == "legacy_synthetic"
+        and paper.get("initialized") is True
+        and isinstance(paper.get("reconciliation"), Mapping)
+        and paper["reconciliation"].get("passed") is not True
+    ):
+        flags.append({"kind": "paper_reconciliation_failed", "key": "legacy",
+                      "severity": "critical",
+                      "message": "Paper account reconciliation failed; accounting unavailable"})
+    if paper.get("source_ledger") == "canonical_execution" and paper.get("kill_switch_active") is True:
+        flags.append({"kind": "paper_execution_halted", "key": "canonical",
+                      "severity": "critical", "message": "Paper execution kill switch is active"})
     flags.extend(flags_from_peer_metrics(network.get("local_peer_metrics")))
     market_value = paper.get("market_value")
     return {

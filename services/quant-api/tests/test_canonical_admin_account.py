@@ -55,9 +55,13 @@ def record_run(submitted):
     })
 
 
-def test_canonical_account_replaces_a_divergent_legacy_view_without_merging_it(account):
+def test_canonical_account_replaces_a_divergent_legacy_view_without_merging_it(account, monkeypatch):
+    # Legacy history predates the canonical transition; once the canonical
+    # ledger is configured the legacy ledger is frozen archive (#364).
+    monkeypatch.delenv("OSIRIS_PAPER_EXECUTION_DB")
     durable_paper_ledger.initialize_account("9999")
     durable_paper_ledger.synthetic_fill("legacy-fill", "OTHER", "BUY", "1", "10")
+    monkeypatch.setenv("OSIRIS_PAPER_EXECUTION_DB", str(account))
     record_run(order())
     stamp = datetime.now(UTC).isoformat()
     mark_to_market({"BTC-USD": "110"}, observed_at=stamp, now=stamp)
@@ -136,6 +140,7 @@ def test_kill_switch_is_shared_with_the_admin_risk_view(account):
 
 def test_missing_canonical_database_never_falls_back_or_creates_files(tmp_path, monkeypatch):
     monkeypatch.setenv("OSIRIS_PAPER_LEDGER_DB", str(tmp_path / "legacy.sqlite3"))
+    monkeypatch.delenv("OSIRIS_PAPER_EXECUTION_DB", raising=False)
     durable_paper_ledger.initialize_account("9999")
     missing = tmp_path / "absent" / "execution.sqlite3"
     monkeypatch.setenv("OSIRIS_PAPER_EXECUTION_DB", str(missing))
