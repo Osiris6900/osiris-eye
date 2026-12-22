@@ -112,18 +112,21 @@ inconsistent. The checks derive expected counts from the current lock inputs;
 they do not require a fixed number of advisories after remediation.
 
 The retained report is `docs/P2P_DEPENDENCY_ADVISORIES.json`, queried at
-`2026-12-22T08:52:05Z` with source commit
-`8a917487c54d83ac9e5ebb2880bf73adb884c338` (main after #693/#695/#696/#700/#702/#703/#704 merged;
-#701 mt3/r5-348 merge-train rebind at that tip). That commit contains every hashed
-input: all four Cargo locks (including `services/p2p-node/fuzz/Cargo.lock`),
-the npm lock, `services/quant-api/pyproject.toml`,
-and `services/quant-api/requirements-lock.txt`. The query covered 661 packages
-(498 crates.io, 139 npm, 24 PyPI) and returned 0 vulnerability groups and
-0 maintenance-only groups; `--fail-on-vulnerability` exited 0. Python
-deployment coverage is `scanned`, not `unresolved`. `libsqlite3-sys` 0.39.1,
-`rusqlite` 0.41.1, `pastey` 0.2.3, and `vite` 8.3.7 were in that query and
-were not matched. parse5 is pinned to 8.1.1 via npm override
-`^8.1.1` (GHSA-wp8c-jm64-5g84).
+`2026-12-22T11:47:48Z` with source commit
+`79c1a7142ff005d1d14c924c07ed8f2e7262ac41` (an ancestor of `main`).
+That commit contains every hashed input: all five Cargo locks
+(`apps/angel-desktop/Cargo.lock`, `crates/native-feed/Cargo.lock`,
+`crates/risk-kernel/Cargo.lock`, `services/p2p-node/Cargo.lock`, and
+`services/p2p-node/fuzz/Cargo.lock`), the npm lock,
+`services/quant-api/pyproject.toml`, and
+`services/quant-api/requirements-lock.txt` (8 inputs; every recorded
+SHA-256 re-verified byte-identical against `main` at
+`ea2fd7e1ad480c9d80a1fb42d1f8b448255dac62` on 2026-12-22, so the inputs
+are not stale). The query covered 867 packages
+(704 crates.io, 139 npm, 24 PyPI) and returned 0 vulnerability groups and
+0 maintenance-only groups. Python deployment coverage is `scanned`, not
+`unresolved`. This is point-in-time OSV matching, not final-candidate
+audit/SBOM/provenance acceptance; T01 stays Partial.
 
 The previous retained report recorded source commit
 `c6649a79c8d20a13332b11d112b1f243ca38bf95`. That commit is not an ancestor of
