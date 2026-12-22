@@ -302,10 +302,13 @@ def test_canary_failure_rolls_back_and_cannot_repeat_release(tmp_path):
 
     production, canary = Target(), Target()
     controller = RolloutController(
-        db, public, production, canary, lambda: False, sleep=lambda _: None
+        db, public, production, canary, lambda: False, sleep=lambda _: None,
+        kill_switch_armed=lambda: True, production_health_check=lambda: True,
+        clock=lambda: 1_700_000_000,
     )
     release = sign_bundle(
-        {"release_id": "release-1", "image": new, "scope": "research-only"}, private
+        {"release_id": "release-1", "image": new, "scope": "research-only",
+         "environment": "production", "expires_at": 1_700_003_600, "sequence": 1}, private
     )
     assert controller.deploy(release)["status"] == "rolled_back"
     assert production.image == old and canary.image == old

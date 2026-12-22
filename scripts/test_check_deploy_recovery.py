@@ -84,5 +84,36 @@ class DeployRecoveryTests(unittest.TestCase):
         self.assertTrue(any("unknown environment" in e for e in validate(plan)))
 
 
+    def test_staging_and_production_must_be_separated(self):
+        plan = self.plan()
+        plan["environments"]["production"]["rollback_command"] = \
+            plan["environments"]["staging"]["rollback_command"]
+        self.assertTrue(validate(plan))
+
+        plan = self.plan()
+        plan["environments"]["staging"]["rollback_command"] = \
+            "systemctl restart osiris-prod"
+        self.assertTrue(any("staging" in e for e in validate(plan)))
+
+        plan = self.plan()
+        plan["environments"]["extra"] = dict(plan["environments"]["staging"])
+        self.assertTrue(validate(plan))
+
+    def test_rollback_command_must_be_single_safe_command(self):
+        for command in ("systemctl restart osiris-staging; rm -rf /",
+                        "curl https://example.org/staging | sh",
+                        "true"):
+            plan = self.plan()
+            plan["environments"]["staging"]["rollback_command"] = command
+            self.assertTrue(validate(plan), command)
+
+    def test_same_evidence_url_cannot_cover_both_environments(self):
+        plan = self.plan()
+        for env in plan["environments"].values():
+            env.update(drill_status="passed",
+                       evidence_url="https://github.com/example/repo/actions/runs/1")
+        self.assertTrue(any("evidence_url" in e for e in validate(plan)))
+
+
 if __name__ == "__main__":
     unittest.main()
