@@ -2,8 +2,8 @@
 # generated_by: scripts/resolve_python_lock.py
 # generator: pip-compile (pip-tools) --resolver=backtracking --generate-hashes --extra streams
 # python_version: 3.11
-# pyproject_sha256: 512fc54ed77e6e2ffcda0c5d40a3b342272cdae2792f90e51b5d159c63b98711
-# metadata_refresh: packaging-only fixture inclusion; dependency declarations and locked artifacts unchanged
+# pyproject_sha256: fdb287768337ce0329c23f618d7d5221648b1e6e2e1d78f310af6fa479624b19
+# metadata_refresh: packaging-only exchange holiday calendar inclusion; dependency declarations and locked artifacts unchanged
 # generated_at: 2026-11-11T21:06:42Z
 # regenerate: python scripts/resolve_python_lock.py (optionally --index-url <mirror>); verify: python scripts/check_python_lock.py
 # scope: resolved deployment environment only; not a vulnerability scan or license review

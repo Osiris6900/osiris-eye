@@ -6,7 +6,8 @@ converged empty-state reconciliations. Missing/invalid input is a 422.
 """
 from datetime import date
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi.responses import JSONResponse
 from typing import Any
 from . import (experiment_service, command_service, reconcile_service,
                liquidity_service, attribution_service, shadow_service,
@@ -40,8 +41,25 @@ def r_exp(p: dict[str, Any] = Body(...)):
 
 @router.get("/command/health")
 def r_cmd():
-    return command_service.aggregate_health(
-        [{"status": "ok"}, {"status": "ok"}])
+    # There is no live service registry behind this router, so a GET cannot
+    # honestly report health. It used to aggregate two hardcoded
+    # {"status": "ok"} entries and always answer "healthy". Fail closed:
+    # unknown, until a real registry is wired. Callers who have actual
+    # checks can aggregate them explicitly via POST.
+    return JSONResponse(status_code=503, content={
+        "overall_status": "unknown",
+        "reason": "service_health_registry_not_configured",
+        "healthy": None, "degraded": None, "total": None,
+        "live_trading_authorized": False})
+
+
+@router.post("/command/health")
+def r_cmd_aggregate(p: dict[str, Any] = Body(...)):
+    _require(p, "services")
+    result = _guarded(command_service.aggregate_health, p["services"])
+    # Caller-supplied statuses are aggregated, not verified.
+    return {**result, "source": "caller_supplied",
+            "independently_verified": False}
 
 
 @router.post("/reconcile/run")
@@ -108,5 +126,17 @@ def r_stress(p: dict[str, Any] = Body(...)):
 
 
 @router.get("/calendar/next-open")
-def r_cal():
-    return calendar_service.next_open_day(date.today(), set(), "XNYS")
+def r_cal(exchange: str = Query(default="XNYS", min_length=1, max_length=16),
+          on: str | None = Query(default=None, max_length=10)):
+    # Seeded holiday calendar, venue-local today, fail closed outside
+    # coverage. This used to assume an empty holiday set (every weekday
+    # open, including Christmas) in the server's local timezone.
+    try:
+        start = date.fromisoformat(on) if on is not None \
+            else calendar_service.venue_today(exchange)
+        return calendar_service.next_open_day_seeded(start, exchange)
+    except ValueError as exc:
+        code = str(exc)
+        status = 503 if code in ("exchange_calendar_unavailable",
+                                 "exchange_calendar_out_of_range") else 422
+        raise HTTPException(status_code=status, detail=code) from exc

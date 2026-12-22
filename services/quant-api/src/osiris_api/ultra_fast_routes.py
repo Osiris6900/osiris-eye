@@ -34,7 +34,7 @@ async def websocket_ticks(websocket: WebSocket, symbol: str):
     # HTTP middleware does not protect websocket handshakes.
     token = os.getenv("OSIRIS_API_TOKEN", "")
     supplied = websocket.headers.get("authorization", "")
-    if not token or not hmac.compare_digest(
+    if len(token) < 16 or not hmac.compare_digest(
             supplied.encode("utf-8"), f"Bearer {token}".encode("utf-8")):
         await websocket.close(code=1008)
         return

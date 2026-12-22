@@ -37,7 +37,7 @@ def test_api_rejects_non_ascii_bearer_header_without_server_error(monkeypatch):
 
 
 def test_api_rejects_wrong_header_with_unicode_configured_token(monkeypatch):
-    monkeypatch.setenv("OSIRIS_API_TOKEN", "secret-\u00e9")
+    monkeypatch.setenv("OSIRIS_API_TOKEN", "secret-\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9")
     with TestClient(app, raise_server_exceptions=False) as api:
         response = api.get("/platform/modules", headers={"Authorization": "Bearer wrong"})
     assert response.status_code == 401
