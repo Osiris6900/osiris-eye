@@ -133,5 +133,14 @@ class MarketDataGateway:
             "symbol": normalized_symbol, "bars_returned": len(bars), "bars": bars,
             "entitlement": "public_data_no_broker_entitlement" if adapter.mode == "public"
             else "operator_reference_present_not_independently_verified",
+            # Keyless/public access is not a licence: no redistribution or
+            # peer relay is authorized by fetching through this gateway.
+            "provenance": {
+                "access": "keyless" if adapter.mode == "public" else adapter.mode,
+                "licensed": False,
+                "vendor_rights_verified": False,
+                "redistribution_authorized": False,
+                "relay_to_peers_authorized": False,
+            },
             "live_execution": False,
         }

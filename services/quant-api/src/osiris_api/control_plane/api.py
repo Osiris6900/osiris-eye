@@ -286,6 +286,22 @@ def test_connection_options(request: Request, response: Response, payload: dict 
     return dashboard_response(result, request, response)
 
 
+@router.post("/connections/test-keyless")
+def test_keyless_connection(request: Request, response: Response, payload: dict = Body(...)):
+    db = database()
+    principal(request, db, "operations")
+    if set(payload) != {"expected_version"}:
+        raise HTTPException(422, "invalid_connection_test_request")
+    try:
+        result = Connections(db).test_keyless(**payload)
+    except ValueError as error:
+        code = str(error)
+        status = (409 if code == "version_conflict" else 503 if code ==
+                  "keyless_connection_unavailable" else 422)
+        raise HTTPException(status, code) from None
+    return dashboard_response(result, request, response)
+
+
 @router.get("/market/bars")
 def dashboard_bars(
     request: Request, response: Response,
