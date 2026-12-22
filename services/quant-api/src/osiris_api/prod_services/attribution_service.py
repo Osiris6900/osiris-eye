@@ -5,6 +5,8 @@ allocation+selection+interaction reconciles to Rp-Rb per period, including
 benchmark-only segments. Arithmetic period sums are reported as such; they
 are not geometrically linked compounded returns.
 """
+import math
+
 from ..research_lab.attribution import brinson
 
 
@@ -24,6 +26,8 @@ def brinson_multi_period(periods: list) -> dict:
             totals[key] += result[key]
         detail.append(result)
     totals["total_active"] = sum(totals.values())
+    if not all(math.isfinite(v) for v in totals.values()):
+        raise ValueError("multi-period attribution result is not finite")
     totals["periods"] = len(periods)
     totals["linking"] = "arithmetic"
     totals["reconciliation_residual"] = max(

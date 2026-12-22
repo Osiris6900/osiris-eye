@@ -21,13 +21,16 @@ _VENUE_TIMEZONES = {"XNYS": "America/New_York", "NSE": "Asia/Kolkata"}
 
 
 def next_open_day(d: date, holidays: set, exchange: str) -> dict:
-    if not isinstance(d, date):
+    if isinstance(d, datetime) or not isinstance(d, date):
         raise ValueError("date required")
     if not isinstance(exchange, str) or not exchange.strip():
         raise ValueError("exchange required")
-    n = d + timedelta(days=1)
-    while not is_open(n, holidays):
-        n += timedelta(days=1)
+    try:
+        n = d + timedelta(days=1)
+        while not is_open(n, holidays):
+            n += timedelta(days=1)
+    except OverflowError as exc:  # date.max: fail closed, never crash
+        raise ValueError("date out of range") from exc
     return {"next_open": n.isoformat(), "exchange": exchange,
             "days_skip": (n - d).days, "live_trading_authorized": False}
 
@@ -53,7 +56,9 @@ def next_open_day_seeded(d: date, exchange: str,
     from ..exchange_holiday_calendar import (
         calendar, session_early_close, session_holiday_reason)
 
-    if not isinstance(d, date):
+    if isinstance(d, datetime) or not isinstance(d, date):
+        # A datetime compared against seeded date coverage raised
+        # TypeError; reject it as invalid input instead.
         raise ValueError("date required")
     if not isinstance(exchange, str) or not exchange.strip():
         raise ValueError("exchange required")

@@ -39,10 +39,15 @@ SCENARIO_LIBRARY = {
 
 
 def _number(name, item):
-    if isinstance(item, bool) or not isinstance(item, (int, float)) \
-            or not math.isfinite(item):
+    if isinstance(item, bool) or not isinstance(item, (int, float)):
         raise ValueError(f"{name} must be a finite number")
-    return float(item)
+    try:
+        number = float(item)
+    except OverflowError:  # huge int: invalid input, never a crash
+        raise ValueError(f"{name} must be a finite number") from None
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be a finite number")
+    return number
 
 
 def _finite_map(name, value):
