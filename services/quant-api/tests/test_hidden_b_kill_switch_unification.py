@@ -85,6 +85,9 @@ def test_explicit_engage_blocks_working_fill(db, monkeypatch):
 
 def test_explicit_engage_blocks_synthetic_fill(tmp_path, monkeypatch):
     monkeypatch.setenv("OSIRIS_PAPER_LEDGER_DB", str(tmp_path / "ledger.sqlite3"))
+    # Earlier suites may leak the canonical execution DB env; the legacy
+    # ledger is frozen while it is configured, so isolate this test.
+    monkeypatch.delenv("OSIRIS_PAPER_EXECUTION_DB", raising=False)
     initialize_account("1000")
     monkeypatch.setenv("OSIRIS_PAPER_KILL_SWITCH", "engaged")
     with pytest.raises(ValueError, match="kill_switch_active"):
