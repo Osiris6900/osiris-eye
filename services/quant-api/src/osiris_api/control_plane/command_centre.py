@@ -29,6 +29,13 @@ from .peer_telemetry import observation_from_report
 OPERATOR_ROLES = frozenset({"operator", "security_admin"})
 _TRACE_ID = re.compile(r"[0-9a-f]{32}\Z")
 _MAX_ROWS = 1000
+# Peer telemetry older than this is stale, not "recorded": an ancient
+# snapshot must never let the centre report no_known_incidents.
+PEER_TELEMETRY_MAX_AGE_MS = 300_000
+_PEER_TELEMETRY_MAX_FUTURE_MS = 60_000
+_SPAN_KEYS = {"traceId", "spanId", "name", "startTimeUnixNano",
+              "endTimeUnixNano", "attributes", "status"}
+_SPAN_ID = re.compile(r"[0-9a-f]{16}\Z")
 
 
 def valid_trace_id(value: object) -> str:
@@ -40,7 +47,13 @@ def valid_trace_id(value: object) -> str:
 
 def _telemetry(db: Database) -> tuple[list[dict], list[dict]]:
     alerts, traces = [], []
-    for row in db.list("telemetry-outbox", limit=_MAX_ROWS):
+    rows = db.list("telemetry-outbox", limit=_MAX_ROWS)
+    if len(rows) >= _MAX_ROWS:
+        # A full page may be truncated: pending counts / corrupt rows
+        # beyond it would be silently hidden. Fail closed instead of
+        # understating pending alerts.
+        raise ValueError("command_centre_telemetry_truncated")
+    for row in rows:
         value = row["value"]
         if not isinstance(value, dict) or set(value) != {"kind", "payload", "delivered"} \
                 or type(value["delivered"]) is not bool \
@@ -65,6 +78,21 @@ def _telemetry(db: Database) -> tuple[list[dict], list[dict]]:
                 name = identifier(payload.get("name"))
             except ValueError:
                 raise ValueError("command_centre_telemetry_corrupt") from None
+            # Exact OTLP span shape the observability writer emits;
+            # a span missing ids/timestamps is corrupt, not a trace.
+            if set(payload) != _SPAN_KEYS \
+                    or not isinstance(payload["spanId"], str) \
+                    or not _SPAN_ID.fullmatch(payload["spanId"]) \
+                    or payload["spanId"] == "0" * 16 \
+                    or not isinstance(payload["attributes"], list) \
+                    or not isinstance(payload["status"], dict) \
+                    or not all(isinstance(payload[k], str)
+                               and payload[k].isdigit()
+                               for k in ("startTimeUnixNano",
+                                         "endTimeUnixNano")) \
+                    or int(payload["endTimeUnixNano"]) \
+                    < int(payload["startTimeUnixNano"]):
+                raise ValueError("command_centre_telemetry_corrupt")
             if trace_id != row["id"]:
                 raise ValueError("command_centre_telemetry_corrupt")
             traces.append({"trace_id": trace_id, "name": name,
@@ -76,22 +104,46 @@ def _telemetry(db: Database) -> tuple[list[dict], list[dict]]:
     return alerts, traces
 
 
-def _node_health(db: Database, incidents: dict) -> dict:
+def _node_health(db: Database, incidents: dict, now: float) -> dict:
     stored = db.get("peer-telemetry", "latest")
     if stored is None:
         peer = {"state": "unknown", "reason": "peer_telemetry_not_recorded",
-                "observation": None}
+                "observation": None, "captured_ms": None, "age_ms": None,
+                "max_age_ms": PEER_TELEMETRY_MAX_AGE_MS}
     else:
-        report = stored["value"].get("report") \
-            if isinstance(stored.get("value"), dict) else None
+        value = stored["value"] if isinstance(stored.get("value"), dict) else {}
+        captured = value.get("captured_ms")
         try:
-            peer = {"state": "recorded", "reason": None,
-                    "observation": observation_from_report(report)}
+            observation = observation_from_report(value.get("report"))
         except (ValueError, TypeError, AttributeError, KeyError):
+            observation = None
+        if observation is None or type(captured) is not int or captured < 0:
             peer = {"state": "unknown", "reason": "peer_telemetry_invalid",
-                    "observation": None}
+                    "observation": None, "captured_ms": None, "age_ms": None,
+                    "max_age_ms": PEER_TELEMETRY_MAX_AGE_MS}
+        else:
+            age_ms = int(now * 1000) - captured
+            if age_ms < -_PEER_TELEMETRY_MAX_FUTURE_MS:
+                peer = {"state": "unknown",
+                        "reason": "peer_telemetry_from_future",
+                        "observation": None, "captured_ms": captured,
+                        "age_ms": age_ms,
+                        "max_age_ms": PEER_TELEMETRY_MAX_AGE_MS}
+            elif age_ms > PEER_TELEMETRY_MAX_AGE_MS:
+                peer = {"state": "stale", "reason": "peer_telemetry_stale",
+                        "observation": observation, "captured_ms": captured,
+                        "age_ms": age_ms,
+                        "max_age_ms": PEER_TELEMETRY_MAX_AGE_MS}
+            else:
+                peer = {"state": "recorded", "reason": None,
+                        "observation": observation, "captured_ms": captured,
+                        "age_ms": max(age_ms, 0),
+                        "max_age_ms": PEER_TELEMETRY_MAX_AGE_MS}
     metrics = {}
-    for row in db.list("metrics", limit=_MAX_ROWS):
+    metric_rows = db.list("metrics", limit=_MAX_ROWS)
+    if len(metric_rows) >= _MAX_ROWS:
+        raise ValueError("command_centre_telemetry_truncated")
+    for row in metric_rows:
         value = row["value"]
         if not isinstance(value, dict) or set(value) != {"count", "duration_ms"} \
                 or type(value["count"]) is not int or value["count"] < 0 \
@@ -119,9 +171,12 @@ def command_centre_snapshot(db: Database, *, role: str,
         raise ValueError("invalid_command_centre_store")
     correlation = valid_trace_id(trace_id) if trace_id is not None \
         else secrets.token_hex(16)
+    now = clock()
+    if type(now) not in (int, float) or not math.isfinite(now) or now < 0:
+        raise ValueError("invalid_command_centre_clock")
     incidents = IncidentService(db).status()
     alerts, traces = _telemetry(db)
-    node = _node_health(db, incidents)
+    node = _node_health(db, incidents, float(now))
     pending_alerts = [a for a in alerts if not a["delivered"]]
     open_incidents = incidents["open_incidents"]
     critical = bool(
@@ -140,7 +195,7 @@ def command_centre_snapshot(db: Database, *, role: str,
         else "no_open_incidents_recorded")
     return {
         "schema": "osiris.command_centre.v1",
-        "generated_at": clock(),
+        "generated_at": float(now),
         "role": role,
         "trace_id": correlation,
         "overall_status": overall,

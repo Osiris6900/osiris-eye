@@ -202,3 +202,42 @@ def test_gate_denies_downgrade_noop_and_malformed_versions(current, target):
                          environment="staging", kill_switch_armed=True)
     assert not result["allow"]
     assert result["live_trading_authorized"] is False
+
+
+def test_nan_clock_cannot_bypass_signed_release_expiry(tmp_path):
+    controller, key, _db, production, canary = make(tmp_path)
+    controller.clock = lambda: float("nan")
+    with pytest.raises(ValueError, match="untrusted_clock"):
+        controller.deploy(bundle(key, expires_at=NOW - 99999))
+    assert production.calls == canary.calls == []
+
+
+def test_canary_failure_does_not_touch_production(tmp_path):
+    controller, key, _db, production, canary = make(
+        tmp_path, canary_health=lambda: False)
+    result = controller.deploy(bundle(key))
+    assert result["status"] == "rolled_back"
+    assert production.calls == []  # never applied, never "rolled back"
+    assert canary.image == OLD
+
+
+def test_corrupt_rollout_state_denies_before_claim(tmp_path):
+    controller, key, db, production, canary = make(tmp_path)
+    db.put("rollout-state", "production",
+           {"highest_claimed_sequence": 1, "highest_promoted_sequence": 9})
+    with pytest.raises(ValueError, match="release_state_corrupt"):
+        controller.deploy(bundle(key, sequence=2))
+    assert production.calls == canary.calls == []
+
+
+def test_kubernetes_target_rejects_bad_port_and_namespace():
+    class Transport:
+        def request(self, *a, **k):
+            return {}
+
+    with pytest.raises(ValueError, match="https_kubernetes_origin"):
+        KubernetesTarget(Transport(), "https://cluster.invalid:99999",
+                         "prod", "osiris-research-api", "research", "T")
+    with pytest.raises(ValueError, match="dns_label"):
+        KubernetesTarget(Transport(), "https://cluster.invalid",
+                         "Prod_NS", "osiris-research-api", "research", "T")
