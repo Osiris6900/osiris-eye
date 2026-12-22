@@ -1,4 +1,10 @@
-"""Durable paper ledger accounting and idempotency regression tests."""
+"""Durable paper ledger accounting and idempotency regression tests.
+
+These exercise the legacy ledger standalone, so each test clears
+OSIRIS_PAPER_EXECUTION_DB: once the canonical ledger is configured the
+legacy ledger is frozen archive-only (#364), and an execution DB leaked
+into the environment by an earlier test must not freeze these writes.
+"""
 import pytest
 
 from osiris_api.durable_paper_ledger import initialize_account, snapshot, synthetic_fill
@@ -6,6 +12,7 @@ from osiris_api.durable_paper_ledger import initialize_account, snapshot, synthe
 
 def test_synthetic_fills_survive_new_connections(tmp_path, monkeypatch):
     monkeypatch.setenv("OSIRIS_PAPER_LEDGER_DB", str(tmp_path / "paper.sqlite3"))
+    monkeypatch.delenv("OSIRIS_PAPER_EXECUTION_DB", raising=False)
     initialize_account("1000")
     assert synthetic_fill("buy-1", "BTC", "BUY", "2", "100", "1")["status"] == "synthetic_fill"
     assert snapshot()["cash"] == "799"
@@ -26,6 +33,7 @@ def test_synthetic_fills_survive_new_connections(tmp_path, monkeypatch):
 
 def test_reject_unfunded_and_uninitialized(tmp_path, monkeypatch):
     monkeypatch.setenv("OSIRIS_PAPER_LEDGER_DB", str(tmp_path / "empty.sqlite3"))
+    monkeypatch.delenv("OSIRIS_PAPER_EXECUTION_DB", raising=False)
     with pytest.raises(ValueError, match="account_not_initialized"):
         synthetic_fill("x", "BTC", "BUY", 1, 100)
     initialize_account(10)
@@ -36,6 +44,7 @@ def test_reject_unfunded_and_uninitialized(tmp_path, monkeypatch):
 
 def test_malformed_side_and_symbol_are_rejected(tmp_path, monkeypatch):
     monkeypatch.setenv("OSIRIS_PAPER_LEDGER_DB", str(tmp_path / "bad.sqlite3"))
+    monkeypatch.delenv("OSIRIS_PAPER_EXECUTION_DB", raising=False)
     initialize_account("1000")
     with pytest.raises(ValueError, match="invalid_side"):
         synthetic_fill("bad-side", "BTC", None, "1", "100")
@@ -46,6 +55,7 @@ def test_malformed_side_and_symbol_are_rejected(tmp_path, monkeypatch):
 
 def test_sell_fee_cannot_create_negative_cash_proceeds(tmp_path, monkeypatch):
     monkeypatch.setenv("OSIRIS_PAPER_LEDGER_DB", str(tmp_path / "fee.sqlite3"))
+    monkeypatch.delenv("OSIRIS_PAPER_EXECUTION_DB", raising=False)
     initialize_account("1000")
     synthetic_fill("buy", "BTC", "BUY", "1", "100")
     with pytest.raises(ValueError, match="fee_exceeds_sell_proceeds"):

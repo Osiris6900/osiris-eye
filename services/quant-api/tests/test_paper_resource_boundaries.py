@@ -97,7 +97,8 @@ def test_bad_partial_fill_does_not_change_the_working_order(ledger_paths, field)
 
 
 @pytest.mark.parametrize("field", ["quantity", "price", "fee"])
-def test_legacy_fill_uses_the_same_resource_boundaries(ledger_paths, field):
+def test_legacy_fill_uses_the_same_resource_boundaries(ledger_paths, field, monkeypatch):
+    monkeypatch.delenv("OSIRIS_PAPER_EXECUTION_DB")
     legacy.initialize_account("1000")
     before = legacy.snapshot()
     with pytest.raises(ValueError, match="decimal_precision_out_of_range"):
@@ -125,7 +126,7 @@ def test_mark_rejection_preserves_existing_positions_and_marks(ledger_paths):
     assert execution.snapshot() == before
 
 
-def test_normal_exact_decimals_and_legacy_float_contract_are_preserved(ledger_paths):
+def test_normal_exact_decimals_and_legacy_float_contract_are_preserved(ledger_paths, monkeypatch):
     assert (
         execution.initialize_paper_account("1000.000000000000000001")["cash"]
         == "1000.000000000000000001"
@@ -136,6 +137,7 @@ def test_normal_exact_decimals_and_legacy_float_contract_are_preserved(ledger_pa
     assert state["positions"][0]["quantity"] == "0.000000000000000001"
     assert execution.reconcile()["passed"] is True
     assert bounded_decimal("1e-200") == Decimal("1e-200")
+    monkeypatch.delenv("OSIRIS_PAPER_EXECUTION_DB")
     assert legacy.initialize_account(1000.25)["cash"] == "1000.25"
     legacy.synthetic_fill("normal", "BTC", "BUY", 1.5, 100.0)
     assert Decimal(legacy.snapshot()["cash"]) == Decimal("850.25")
