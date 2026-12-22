@@ -49,12 +49,22 @@ _PEM_PRIVATE_TRUNCATED = re.compile(
 )
 _BEARER = re.compile(r"(?i)\b(Bearer|Basic|Session)\s+\S+")
 _INLINE_SECRET = re.compile(
-    r"(?i)[\"']?\b(api[_-]?key|x-api-key|access[_-]?token|auth[_-]?token"
+    # (?<![A-Za-z0-9]) rather than \b: a keyword after an underscore
+    # prefix segment (aws_secret_..., db_password_...) has no word
+    # boundary before it, yet is exactly the name that carries a secret.
+    r"(?i)[\"']?(?<![A-Za-z0-9])((?:api[_-]?key|x-api-key|access[_-]?token|auth[_-]?token"
     r"|refresh[_-]?token|token|password|passwd|secret(?:[_-]?key)?"
     r"|private[_-]?key|client[_-]?secret|authorization|credential"
     r"|(?:master|signing|encryption|decryption|access|session|auth|hmac)"
     r"[_-]?key|totp(?:[_-]?seed)?|mfa(?:[_-]?(?:code|seed|secret))?|otp"
-    r"|auth|bearer|session(?:[_-]?id|[_-]?token)?|cookie)\b[\"']?(\s*[:=]\s*)"
+    r"|auth|bearer|session(?:[_-]?id|[_-]?token)?|cookie)"
+    # A secret name need not be the final segment: aws_secret_access_key,
+    # app_token_value, db_password_hash and private_key_pem all carry the
+    # credential after a trailing secret-ish segment, and the bare \b
+    # after the keyword missed every one of them. Benign suffixes such
+    # as token_count / secret_question stay untouched.
+    r"(?:[_-](?:access|value|hash|pem|material|seed|code|key|secret|token))*)"
+    r"\b[\"']?(\s*[:=]\s*)"
     # JSON literals are not secret values: "token":null (e.g. the RFC3161
     # stub in audit anchors) must not trip contains_secret artifact gates.
     # A value merely starting with those letters (token=nullabc) still

@@ -36,7 +36,9 @@ def risk_budget(strategies: List[Dict], total_budget: float,
         if not isinstance(sid, str) or not sid.strip():
             raise ValueError("strategy id required")
         sid = sid.strip()  # "s1" and " s1" are one strategy, one cap
-        if sid in weights:
+        if any(sid.casefold() == known.casefold() for known in weights):
+            # "S1" and "s1" are likewise one strategy: case variants
+            # each drew a full capped allocation, doubling the cap.
             raise ValueError("duplicate strategy id")
         if "risk_share" not in strategy:
             raise ValueError("risk_share required for every strategy")
@@ -86,9 +88,10 @@ def aggregate_exposure(positions: Dict[str, float],
         return {"within_limit": False, "reason": "invalid_input",
                 "fail_closed": True, "paper_only": True,
                 "live_execution": False, "live_trading_authorized": False}
-    if len({k.strip() for k in positions}) != len(positions):
-        # "A" and " A " are one position; counting both would invent
-        # exposure (or, netted elsewhere, hide it). Refuse the book.
+    if len({k.strip().casefold() for k in positions}) != len(positions):
+        # "A", " A " and "a" are one position; counting variants as
+        # separate names would invent exposure (or, netted elsewhere,
+        # hide it). Refuse the book.
         return {"within_limit": False, "reason": "invalid_input",
                 "fail_closed": True, "paper_only": True,
                 "live_execution": False, "live_trading_authorized": False}
