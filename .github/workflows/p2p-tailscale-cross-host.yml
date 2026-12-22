@@ -35,6 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - name: Connect runner to Tailscale
@@ -45,7 +46,7 @@ jobs:
       - name: Build P2P node
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
-        run: cargo build --release --manifest-path services/p2p-node/Cargo.toml
+        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
       - name: Start listener and publish endpoint for Host B
         env:
           RUNNER_TEMP: ${{ runner.temp }}
@@ -59,7 +60,7 @@ jobs:
           test -n "$TAILSCALE_IP"
           nohup env \
             OSIRIS_NODE_KEY="$NODE_KEY" \
-            OSIRIS_LISTEN_ADDR="/ip4/0.0.0.0/tcp/4001" \
+            OSIRIS_LISTEN_ADDR="/ip4/$TAILSCALE_IP/tcp/4001" \
             OSIRIS_EXTERNAL_ADDRS="/ip4/$TAILSCALE_IP/tcp/4001" \
             OSIRIS_HEALTH_HTTP_ADDR="127.0.0.1:$HEALTH_PORT" \
             "$BIN" >"$NODE_LOG" 2>&1 </dev/null &
@@ -92,12 +93,13 @@ jobs:
           path: ${{ runner.temp }}/p2p-endpoint.json
           if-no-files-found: error
           retention-days: 1
-      - name: Wait for Host B readiness after its build and network diagnosis
+      - name: Download validated Host B readiness
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 scripts/p2p_workflow_coordination.py wait-artifact \
-            --name "p2p-host-b-ready-${{ github.run_id }}-${{ github.run_attempt }}" --timeout 600
+          python3 scripts/p2p_workflow_coordination.py download-artifact \
+            --name "p2p-host-b-ready-${{ github.run_id }}-${{ github.run_attempt }}" \
+            --destination "$RUNNER_TEMP/p2p-host-b-ready.json" --timeout 600
       - name: Wait for Host B observation to arrive
         run: |
           set -euo pipefail
@@ -161,6 +163,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - name: Connect runner to Tailscale
@@ -171,14 +174,7 @@ jobs:
       - name: Build P2P node
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
-        run: cargo build --release --manifest-path services/p2p-node/Cargo.toml
-      - name: Wait until Host A uploads its endpoint
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          python3 scripts/p2p_workflow_coordination.py wait-artifact \
-            --name "p2p-endpoint-${{ github.run_id }}-${{ github.run_attempt }}" --timeout 600
+        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
       - name: Download Host A endpoint (retry until blob is readable)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -236,7 +232,8 @@ jobs:
           mkfifo "$FIFO"
           OSIRIS_NODE_KEY="$NODE_KEY" \
           OSIRIS_BOOTSTRAP_PEERS="$BOOTSTRAP" \
-          OSIRIS_LISTEN_ADDR="/ip4/0.0.0.0/tcp/0" \
+          HOST_B_IP="$(tailscale ip -4 | head -n1)"; test -n "$HOST_B_IP"
+          OSIRIS_LISTEN_ADDR="/ip4/$HOST_B_IP/tcp/0" \
           OSIRIS_HEALTH_HTTP_ADDR="127.0.0.1:19091" \
             "$BIN" < "$FIFO" >"$NODE_LOG" 2>&1 &
           NODE_PID=$!
@@ -270,17 +267,12 @@ jobs:
           for sequence in $(seq 1 "$MESSAGE_COUNT"); do
             PAYLOAD="tailscale cross-host p2p stress probe $sequence"
             DIGEST="$(printf '%s' "$PAYLOAD" | sha256sum | cut -d' ' -f1)"
-            printf '{"schema":"osiris.observation.v1","instrument":"OSIRIS-TAILSCALE-STRESS","observed_at":"2026-11-03T11:00:00Z","provider":"osiris-tailscale-ci","payload_sha256":"%s","payload":"%s"}\n' "$DIGEST" "$PAYLOAD" >&3
+            OBSERVED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            printf '{"schema":"osiris.observation.v1","instrument":"OSIRIS-TAILSCALE-STRESS","observed_at":"%s","provider":"osiris-tailscale-ci","payload_sha256":"%s","payload":"%s"}\n' "$OBSERVED_AT" "$DIGEST" "$PAYLOAD" >&3
             sleep 0.25
           done
           echo "Host B published $MESSAGE_COUNT stress messages to Host A."
           exec 3>&-
-      - name: Wait for Host A to verify every published observation
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 scripts/p2p_workflow_coordination.py wait-artifact \
-            --name "p2p-host-a-finished-${{ github.run_id }}-${{ github.run_attempt }}" --timeout 600
       - name: Download Host A completion (retry until blob is readable)
         env:
           GH_TOKEN: ${{ github.token }}
