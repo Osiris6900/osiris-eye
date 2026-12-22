@@ -31,14 +31,14 @@
   "query": {
     "batch_size": 100,
     "batches": 7,
-    "queried_at": "2026-12-22T01:56:24Z",
+    "queried_at": "2026-12-22T08:30:45Z",
     "querybatch_url": "https://api.osv.dev/v1/querybatch",
     "service": "OSV",
     "vulnerability_url_template": "https://api.osv.dev/v1/vulns/{id}"
   },
   "schema": "osiris.dependency-advisory-report.v1",
   "source": {
-    "commit": "2b9c67495c72f20687874cf4c10776f7a55674da",
+    "commit": "dbb00300a26bb75140abe6944b18d3c88794930c",
     "inputs": {
       "apps/web/package-lock.json": {
         "sha256": "79e6e80193980bc69d4db082a4da4fdab852c0ad6d4d19119d0e5f506e76bd8e"
