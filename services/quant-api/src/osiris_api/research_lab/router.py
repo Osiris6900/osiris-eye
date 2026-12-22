@@ -311,7 +311,8 @@ def r_life(p: dict[str, Any] = Body(...)):
                     backtest_passed=p.get("backtest_passed", False),
                     risk_approved=p.get("risk_approved", False),
                     shadow_passed=p.get("shadow_passed", False),
-                    approved_by=p.get("approved_by"), version=p.get("version"))
+                    approved_by=p.get("approved_by"), version=p.get("version"),
+                    requested_by=p.get("requested_by"))
 
 
 @router.post("/clock/evaluate")
