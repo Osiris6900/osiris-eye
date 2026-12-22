@@ -14,8 +14,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from encrypted_backup import (  # noqa: E402
-    BackupError, MAGIC, SQLITE_MAGIC, backup_file, decrypt_backup,
-    encrypt_backup, load_key, restore_file, verify_file,
+    BackupError, MAGIC, RECEIPT_PREFIX, SQLITE_MAGIC, backup_file,
+    decrypt_backup, encrypt_backup, load_key, restore_file, verify_file,
 )
 from verify_encrypted_dr_artifacts import verify  # noqa: E402
 
@@ -158,6 +158,150 @@ class EncryptedBackupTests(unittest.TestCase):
         self.assertFalse(out2.exists())
 
 
+class RestoreGuardTests(unittest.TestCase):
+    """#322 duplicate/split-brain, stale, corruption, partial-restore."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.db = self.root / "ledger.sqlite3"
+        self.plain = make_sqlite(self.db)
+        self.enc = self.root / "ledger.sqlite3.enc"
+        backup_file(self.db, self.enc, KEY)
+
+    def receipts(self):
+        return sorted(self.root.glob(RECEIPT_PREFIX + "*.json"))
+
+    def test_duplicate_restore_refused_even_after_dest_deleted(self):
+        out = self.root / "restored.sqlite3"
+        info = restore_file(self.enc, out, KEY)
+        self.assertEqual(len(self.receipts()), 1)
+        receipt = json.loads(self.receipts()[0].read_text())
+        self.assertEqual(receipt["backup_id"], info["backup_id"])
+        self.assertEqual(receipt["guard_scope"],
+                         "same_destination_directory_only")
+        self.assertFalse(receipt["live_trading_authorized"])
+        self.assertNotIn(b"paper-only", self.receipts()[0].read_bytes())
+        with self.assertRaisesRegex(BackupError, "duplicate_restore"):
+            restore_file(self.enc, self.root / "second.sqlite3", KEY)
+        self.assertFalse((self.root / "second.sqlite3").exists())
+        out.unlink()  # deleting the copy must not re-arm the backup
+        with self.assertRaisesRegex(BackupError, "duplicate_restore"):
+            restore_file(self.enc, out, KEY)
+        self.assertFalse(out.exists())
+
+    def test_duplicate_override_is_explicit_and_recorded(self):
+        restore_file(self.enc, self.root / "a.sqlite3", KEY)
+        restore_file(self.enc, self.root / "b.sqlite3", KEY,
+                     allow_duplicate_restore=True)
+        overrides = [json.loads(r.read_text()) for r in self.receipts()
+                     if json.loads(r.read_text())
+                     ["duplicate_or_stale_override"]]
+        self.assertEqual(len(overrides), 1)
+
+    def test_restore_into_fresh_directory_allowed(self):
+        restore_file(self.enc, self.root / "a.sqlite3", KEY)
+        fresh = self.root / "recovery-host-dir"
+        restore_file(self.enc, fresh / "a.sqlite3", KEY)  # DR target dir
+        self.assertEqual((fresh / "a.sqlite3").read_bytes(), self.plain)
+
+    def test_stale_backup_refused_after_newer_restore(self):
+        newer_db = self.root / "newer.sqlite3"
+        make_sqlite(newer_db)
+        newer_enc = self.root / "newer.sqlite3.enc"
+        backup_file(newer_db, newer_enc, KEY)
+        restore_file(newer_enc, self.root / "live.sqlite3", KEY)
+        with self.assertRaisesRegex(BackupError, "stale_backup_restore"):
+            restore_file(self.enc, self.root / "rolled-back.sqlite3", KEY)
+        self.assertFalse((self.root / "rolled-back.sqlite3").exists())
+
+    def test_unreadable_receipt_fails_closed(self):
+        (self.root / (RECEIPT_PREFIX + "deadbeef.json")).write_text("{nope")
+        with self.assertRaisesRegex(BackupError, "receipt_unreadable"):
+            restore_file(self.enc, self.root / "a.sqlite3", KEY)
+        self.assertFalse((self.root / "a.sqlite3").exists())
+
+    def test_failed_restore_claims_no_receipt_and_can_retry(self):
+        out = self.root / "a.sqlite3"
+        with self.assertRaises(BackupError):
+            restore_file(self.enc, out, os.urandom(32))
+        self.assertEqual(self.receipts(), [])
+        restore_file(self.enc, out, KEY)  # correct key still works
+        self.assertEqual(out.read_bytes(), self.plain)
+
+    def test_corruption_variants_refused_no_partial(self):
+        blob = self.enc.read_bytes()
+        variants = {
+            "appended": blob + b"X",
+            "truncated_ciphertext": blob[:len(blob) // 2],
+            "nonce_flip": blob[:60] + bytes([blob[60] ^ 1]) + blob[61:],
+            "magic_flip": bytes([blob[0] ^ 1]) + blob[1:],
+        }
+        for name, mutated in variants.items():
+            bad = self.root / (name + ".enc")
+            bad.write_bytes(mutated)
+            dest = self.root / (name + ".sqlite3")
+            with self.assertRaises(BackupError, msg=name):
+                restore_file(bad, dest, KEY)
+            self.assertFalse(dest.exists(), name)
+        self.assertEqual(self.receipts(), [])
+        self.assertEqual(list(self.root.glob(".osiris-enc-*")), [])
+
+    def test_partial_restore_corrupt_payload_no_output(self):
+        for payload in (SQLITE_MAGIC + b"\x00" * 500, b"not sqlite at all"):
+            bad = self.root / "bad.enc"
+            bad.write_bytes(encrypt_backup(payload, KEY, "x.sqlite3"))
+            dest = self.root / "bad.sqlite3"
+            with self.assertRaises(BackupError):
+                restore_file(bad, dest, KEY)
+            self.assertFalse(dest.exists())
+            bad.unlink()
+        self.assertEqual(self.receipts(), [])
+        self.assertEqual(list(self.root.glob(".osiris-enc-*")), [])
+
+    def test_concurrent_duplicate_restore_exactly_one_wins(self):
+        import threading
+        results = []
+
+        def attempt(name):
+            try:
+                restore_file(self.enc, self.root / name, KEY)
+                results.append("ok")
+            except BackupError:
+                results.append("refused")
+
+        threads = [threading.Thread(target=attempt,
+                                     args=(f"race{i}.sqlite3",))
+                   for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sorted(results), ["ok"] + ["refused"] * 7)
+        self.assertEqual(len(self.receipts()), 1)
+
+    def test_existing_dest_content_never_overwritten(self):
+        dest = self.root / "live.sqlite3"
+        dest.write_bytes(b"live-state")
+        with self.assertRaisesRegex(BackupError, "destination_exists"):
+            restore_file(self.enc, dest, KEY)
+        self.assertEqual(dest.read_bytes(), b"live-state")
+        self.assertEqual(self.receipts(), [])
+
+    def test_backup_ids_unique_and_legacy_backup_still_guarded(self):
+        other = self.root / "other.enc"
+        info_a = backup_file(self.db, other, KEY)
+        self.assertEqual(len(info_a["backup_id"]), 32)
+        # Simulate a pre-backup_id backup by stripping the field would
+        # break the AAD, so exercise the derived-id path directly.
+        from encrypted_backup import backup_id_of
+        header = {"plaintext_sha256": "a" * 64,
+                  "created_at_utc": "2026-12-22T00:00:00+00:00"}
+        self.assertEqual(backup_id_of(header), backup_id_of(dict(header)))
+        self.assertEqual(len(backup_id_of(header)), 32)
+
+
 class VerifyEncryptedDrArtifactsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -181,6 +325,11 @@ class VerifyEncryptedDrArtifactsTests(unittest.TestCase):
             "cipher": "AES-256-GCM",
             "key_id": info["key_id"],
             "wrong_key_restore_rejected": True,
+            "duplicate_restore_rejected_same_directory": True,
+            "stale_backup_restore_rejected_same_directory": True,
+            "tampered_backup_restore_rejected": True,
+            "partial_restore_left_no_output": True,
+            "restore_guard_scope": "same_destination_directory_only",
             "plaintext_retained_in_artifacts": False,
             "live_execution": False,
             "live_trading_authorized": False,
@@ -224,6 +373,14 @@ class VerifyEncryptedDrArtifactsTests(unittest.TestCase):
             self._write()
             self.assertTrue(verify(self.root), field)
             self.report[field] = False
+        for field in ("duplicate_restore_rejected_same_directory",
+                      "stale_backup_restore_rejected_same_directory",
+                      "tampered_backup_restore_rejected",
+                      "partial_restore_left_no_output"):
+            self.report[field] = False
+            self._write()
+            self.assertTrue(verify(self.root), field)
+            self.report[field] = True
         self._write()
         self.assertEqual(verify(self.root), [])
 

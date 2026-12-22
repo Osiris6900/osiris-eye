@@ -16,6 +16,20 @@ File format::
 The magic, length and header JSON are bound as GCM additional data, so
 any header edit (timestamp, plaintext hash, key id) breaks decryption.
 
+Restore guards (same state directory): a successful restore atomically
+claims a receipt file ``.osiris-restore-receipt-<backup_id>.json`` in the
+destination directory *before* the plaintext is published. Restoring the
+same backup again into that directory (duplicate / split-brain writer),
+or restoring a backup older than one already restored there (stale
+rollback/replay), is refused unless the operator passes the explicit
+``allow_duplicate_restore`` override. A crash after the claim leaves the
+receipt behind, so a retry fails closed for operator investigation
+instead of silently creating a second live copy. The guard is scoped to
+one destination directory on one host: it cannot fence a restore into a
+different directory or host, and stale ordering uses the backup header
+timestamp, so cross-host split-brain still needs the writer lease /
+independent-host drill. Receipts contain hashes/ids only, no plaintext.
+
 This is local tooling. An encrypted backup produced and restored on one
 host is NOT independent-host disaster-recovery evidence (#379/#322);
 that still requires a second physical machine and measured RTO/RPO.
@@ -31,6 +45,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import sqlite3
 import stat
 import struct
@@ -47,6 +62,8 @@ KEY_ENV = "OSIRIS_BACKUP_KEY"
 NONCE_LEN = 12
 MAX_HEADER_LEN = 65536
 SQLITE_MAGIC = b"SQLite format 3\x00"
+RECEIPT_PREFIX = ".osiris-restore-receipt-"
+RECEIPT_SCHEMA = "osiris.encrypted-backup.restore-receipt.v1"
 
 
 class BackupError(RuntimeError):
@@ -102,10 +119,26 @@ def _atomic_write(dest: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, dest)
+        # Publish without overwrite: link(2) fails if dest appeared since
+        # the existence check, closing the TOCTOU window os.replace left.
+        try:
+            os.link(tmp, dest)
+        except FileExistsError as exc:
+            raise BackupError(
+                "destination_exists_refusing_overwrite") from exc
+        tmp.unlink()
+        _fsync_dir(dest.parent)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def _fsync_dir(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def encrypt_backup(plaintext: bytes, key: bytes, source_name: str) -> bytes:
@@ -115,6 +148,7 @@ def encrypt_backup(plaintext: bytes, key: bytes, source_name: str) -> bytes:
         raise BackupError("plaintext_empty_refusing_backup")
     header = {
         "schema": SCHEMA,
+        "backup_id": secrets.token_hex(16),
         "cipher": CIPHER,
         "key_id": key_fingerprint(key),
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -153,10 +187,45 @@ def _parse(blob: bytes) -> tuple[dict, bytes, bytes]:
         raise BackupError("unsupported_backup_schema_or_cipher")
     if header.get("live_trading_authorized") is not False:
         raise BackupError("live_trading_flag_not_false")
+    backup_id = header.get("backup_id")
+    if backup_id is not None and not (
+            isinstance(backup_id, str) and len(backup_id) == 32
+            and all(c in "0123456789abcdef" for c in backup_id)):
+        raise BackupError("invalid_backup_id")
+    size = header.get("plaintext_size")
+    if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+        raise BackupError("invalid_plaintext_size")
+    digest = header.get("plaintext_sha256")
+    if not (isinstance(digest, str) and len(digest) == 64
+            and all(c in "0123456789abcdef" for c in digest)):
+        raise BackupError("invalid_plaintext_sha256")
+    _header_created_at(header)  # fail closed on unparseable timestamp
     payload = rest[4 + header_len:]
     if len(payload) < NONCE_LEN + 16:  # nonce + GCM tag minimum
         raise BackupError("truncated_backup")
     return header, MAGIC + rest[:4 + header_len], payload
+
+
+def _header_created_at(header: dict) -> datetime:
+    raw = header.get("created_at_utc")
+    if not isinstance(raw, str):
+        raise BackupError("invalid_backup_created_at")
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise BackupError("invalid_backup_created_at") from exc
+    if parsed.tzinfo is None:
+        raise BackupError("invalid_backup_created_at")
+    return parsed
+
+
+def backup_id_of(header: dict) -> str:
+    """Header backup_id, or a derived id for pre-backup_id backups."""
+    if header.get("backup_id"):
+        return header["backup_id"]
+    seed = (header["plaintext_sha256"] + "|"
+            + header["created_at_utc"]).encode("utf-8")
+    return hashlib.sha256(seed).hexdigest()[:32]
 
 
 def decrypt_backup(blob: bytes, key: bytes) -> tuple[dict, bytes]:
@@ -202,8 +271,10 @@ def backup_file(source: Path, dest: Path, key: bytes) -> dict:
     if source.suffix in (".sqlite3", ".db") or plaintext.startswith(SQLITE_MAGIC):
         verify_sqlite_bytes(plaintext)
     blob = encrypt_backup(plaintext, key, source.name)
+    header, _, _ = _parse(blob)
     _atomic_write(dest, blob)
     return {
+        "backup_id": backup_id_of(header),
         "backup_file": dest.name,
         "backup_sha256": hashlib.sha256(blob).hexdigest(),
         "plaintext_sha256": hashlib.sha256(plaintext).hexdigest(),
@@ -213,18 +284,96 @@ def backup_file(source: Path, dest: Path, key: bytes) -> dict:
     }
 
 
+def _claim_restore_receipt(dest: Path, header: dict,
+                           allow_duplicate_restore: bool) -> Path:
+    """Atomically claim this backup's restore in dest's directory.
+
+    Refuses duplicate restores and stale rollbacks (a newer backup was
+    already restored here). Unreadable receipts fail closed: without
+    them, neither property can be proven. Returns the receipt path.
+    """
+    directory = dest.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    backup_id = backup_id_of(header)
+    created = _header_created_at(header)
+    if not allow_duplicate_restore:
+        for receipt in sorted(directory.glob(RECEIPT_PREFIX + "*.json")):
+            if receipt.is_symlink() or not receipt.is_file():
+                raise BackupError("restore_receipt_unsafe_fail_closed")
+            try:
+                prior = json.loads(receipt.read_text(encoding="utf-8"))
+                prior_created = datetime.fromisoformat(
+                    prior["backup_created_at_utc"])
+                prior_id = prior["backup_id"]
+                if prior.get("schema") != RECEIPT_SCHEMA or \
+                        prior_created.tzinfo is None:
+                    raise ValueError("bad receipt")
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                raise BackupError(
+                    "restore_receipt_unreadable_fail_closed") from exc
+            if prior_id == backup_id:
+                raise BackupError("duplicate_restore_refused")
+            if prior_created > created:
+                raise BackupError("stale_backup_restore_refused")
+    suffix = backup_id + (("-override-" + secrets.token_hex(4))
+                          if allow_duplicate_restore else "")
+    receipt_path = directory / (RECEIPT_PREFIX + suffix + ".json")
+    payload = {
+        "schema": RECEIPT_SCHEMA,
+        "backup_id": backup_id,
+        "backup_created_at_utc": header["created_at_utc"],
+        "plaintext_sha256": header["plaintext_sha256"],
+        "restored_file": dest.name,
+        "restored_at_utc": datetime.now(timezone.utc).isoformat(),
+        "key_id": header["key_id"],
+        "duplicate_or_stale_override": bool(allow_duplicate_restore),
+        "guard_scope": "same_destination_directory_only",
+        "live_trading_authorized": False,
+    }
+    try:
+        fd = os.open(receipt_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                     0o600)
+    except FileExistsError as exc:
+        raise BackupError("duplicate_restore_refused") from exc
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        _fsync_dir(directory)
+    except BaseException:
+        receipt_path.unlink(missing_ok=True)
+        raise
+    return receipt_path
+
+
 def restore_file(source: Path, dest: Path, key: bytes,
-                 expect_sqlite: bool = True) -> dict:
+                 expect_sqlite: bool = True,
+                 allow_duplicate_restore: bool = False) -> dict:
     if source.is_symlink() or not source.is_file():
         raise BackupError("source_missing_or_symlink")
     if dest.exists() or dest.is_symlink():
         raise BackupError("destination_exists_refusing_overwrite")
+    # Decrypt + integrity-check fully in memory before claiming the
+    # restore, so a refused restore leaves no dest, receipt or temp
+    # file and may be retried with the correct key/bytes.
     header, plaintext = decrypt_backup(source.read_bytes(), key)
     if expect_sqlite:
         verify_sqlite_bytes(plaintext)
-    _atomic_write(dest, plaintext)
+    receipt = _claim_restore_receipt(dest, header, allow_duplicate_restore)
+    try:
+        _atomic_write(dest, plaintext)
+    except BaseException:
+        if not dest.exists():
+            # Publish provably did not happen; release the claim so the
+            # operator can retry. A hard crash cannot run this cleanup,
+            # leaving the receipt as a fail-closed marker instead.
+            receipt.unlink(missing_ok=True)
+        raise
     return {
+        "backup_id": backup_id_of(header),
         "restored_file": dest.name,
+        "restore_receipt_file": receipt.name,
         "plaintext_sha256": header["plaintext_sha256"],
         "plaintext_size": header["plaintext_size"],
         "backup_created_at_utc": header["created_at_utc"],
@@ -241,6 +390,7 @@ def verify_file(source: Path, key: bytes, expect_sqlite: bool = True) -> dict:
         verify_sqlite_bytes(plaintext)
     return {
         "verified": True,
+        "backup_id": backup_id_of(header),
         "plaintext_sha256": header["plaintext_sha256"],
         "plaintext_size": header["plaintext_size"],
         "backup_created_at_utc": header["created_at_utc"],
@@ -259,6 +409,13 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--key-file", type=Path, default=None)
         if name != "backup":
             p.add_argument("--allow-non-sqlite", action="store_true")
+        if name == "restore":
+            p.add_argument(
+                "--allow-duplicate-restore", action="store_true",
+                help="operator override: allow duplicate/stale restore "
+                     "into a directory that already restored this or a "
+                     "newer backup (split-brain risk; recorded in the "
+                     "restore receipt)")
     gen = sub.add_parser("keygen", help="write a new 32-byte key file (0600)")
     gen.add_argument("dest", type=Path)
     args = parser.parse_args(argv)
@@ -273,8 +430,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "backup":
             result = backup_file(args.source, args.dest, key)
         elif args.command == "restore":
-            result = restore_file(args.source, args.dest, key,
-                                  expect_sqlite=not args.allow_non_sqlite)
+            result = restore_file(
+                args.source, args.dest, key,
+                expect_sqlite=not args.allow_non_sqlite,
+                allow_duplicate_restore=args.allow_duplicate_restore)
         else:
             result = verify_file(args.source, key,
                                  expect_sqlite=not args.allow_non_sqlite)

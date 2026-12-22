@@ -44,6 +44,15 @@ python3 scripts/verify_encrypted_dr_artifacts.py /tmp/osiris-enc-dr \
   --key-file /tmp/osiris-backup.key --require-key
 ```
 
+Restore guards: restoring the same backup twice into one destination
+directory, or an older backup after a newer one was restored there, is
+refused via an atomic restore-receipt claim
+(`.osiris-restore-receipt-<backup_id>.json`, hashes/ids only). The
+operator override is `--allow-duplicate-restore` and is recorded in the
+receipt. The guard is same-directory/same-host only — it does not fence
+a restore into a different directory or host, so the two-machine drill
+below must still prove host A rejoin/split-brain behaviour separately.
+
 `--output-dir` is required on the DR exercise scripts (including the encrypted drill) and must be a
 fresh directory outside the checkout (a reused directory is refused).
 They import `osiris_api`, so run with the quant-api package installed or

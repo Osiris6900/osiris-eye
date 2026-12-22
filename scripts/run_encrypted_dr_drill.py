@@ -12,7 +12,13 @@ restore from the encrypted backup only, and measure:
 - RPO (time): failure time minus backup completion (recovery point).
 
 Also proves fail-closed behaviour in-drill: a wrong key cannot restore,
-and the retained artifact contains no plaintext SQLite bytes.
+a tampered backup cannot restore, a corrupt-SQLite payload leaves no
+partial output, restoring the same backup twice into the same directory
+is refused (duplicate/split-brain guard), restoring an older backup
+after the recovery point is refused (stale rollback guard), and the
+retained artifact contains no plaintext SQLite bytes. The duplicate/
+stale guard is scoped to one destination directory on this host; it is
+not cross-host fencing.
 
 Scope honesty: this is single-host evidence only.
 ``independent_hosts_verified`` is always false and no SLO is certified;
@@ -35,8 +41,8 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from encrypted_backup import (  # noqa: E402
-    BackupError, backup_file, key_fingerprint, load_key, restore_file,
-    SQLITE_MAGIC,
+    BackupError, RECEIPT_PREFIX, SQLITE_MAGIC, backup_file,
+    encrypt_backup, key_fingerprint, load_key, restore_file,
 )
 
 from osiris_api.paper_execution import (  # noqa: E402
@@ -83,6 +89,8 @@ def run(output: Path, key: bytes, rto_target_s: float | None = None,
         backup = output / "local-paper-backup.sqlite3.enc"
         os.environ["OSIRIS_PAPER_EXECUTION_DB"] = str(primary)
         initialize_paper_account("1000")
+        older_backup = root / "older-backup.sqlite3.enc"
+        backup_file(primary, older_backup, key)
         fill1 = submit_paper_order(
             client_order_id="enc-dr-fixture-1", symbol="BTC", side="BUY",
             quantity="1", price="100", fee="1",
@@ -140,6 +148,38 @@ def run(output: Path, key: bytes, rto_target_s: float | None = None,
             raise RuntimeError("restored_ledger_differs_from_at_backup_snapshot")
         healthy_mono = time.monotonic()
 
+        # Fail-closed scenarios, after the RTO clock stops so they do
+        # not inflate the measured recovery time. Each must refuse and
+        # leave no destination file behind.
+        def _refused(source: Path, dest: Path, use_key: bytes) -> bool:
+            try:
+                restore_file(source, dest, use_key)
+            except BackupError:
+                return not dest.exists()
+            return False
+
+        duplicate_dest = root / "duplicate-restore.sqlite3"
+        duplicate_rejected = _refused(backup, duplicate_dest, key)
+        stale_dest = root / "stale-restore.sqlite3"
+        stale_rejected = _refused(older_backup, stale_dest, key)
+        tampered = root / "tampered.sqlite3.enc"
+        blob = bytearray(backup.read_bytes())
+        blob[-1] ^= 1
+        tampered.write_bytes(bytes(blob))
+        tampered_dest = root / "tampered-restore.sqlite3"
+        tampered_rejected = _refused(tampered, tampered_dest, key)
+        corrupt = root / "corrupt-payload.sqlite3.enc"
+        corrupt.write_bytes(encrypt_backup(
+            SQLITE_MAGIC + b"\x00" * 500, key, "corrupt.sqlite3"))
+        corrupt_dest = root / "corrupt-restore.sqlite3"
+        receipts_before = set(root.glob(RECEIPT_PREFIX + "*.json"))
+        partial_rejected = _refused(corrupt, corrupt_dest, key) and \
+            set(root.glob(RECEIPT_PREFIX + "*.json")) == receipts_before \
+            and not list(root.glob(".osiris-enc-*"))
+        if not (duplicate_rejected and stale_rejected
+                and tampered_rejected and partial_rejected):
+            raise RuntimeError("fail_closed_scenario_not_refused")
+
         rto_s = round(healthy_mono - failure_mono, 6)
         rpo_events = before_failure["fill_count"] - restored["fill_count"]
         rpo_time_s = round((failure_wall - backup_done_wall).total_seconds(), 6)
@@ -159,6 +199,11 @@ def run(output: Path, key: bytes, rto_target_s: float | None = None,
             "cipher": "AES-256-GCM",
             "key_id": key_fingerprint(key),
             "wrong_key_restore_rejected": True,
+            "duplicate_restore_rejected_same_directory": duplicate_rejected,
+            "stale_backup_restore_rejected_same_directory": stale_rejected,
+            "tampered_backup_restore_rejected": tampered_rejected,
+            "partial_restore_left_no_output": partial_rejected,
+            "restore_guard_scope": "same_destination_directory_only",
             "plaintext_retained_in_artifacts": False,
             "live_execution": False,
             "live_trading_authorized": False,
