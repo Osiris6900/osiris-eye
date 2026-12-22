@@ -19,6 +19,11 @@ from urllib.parse import urlsplit
 REQUIRED = ("staging", "production")
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 EVIDENCE_FIELDS = ("evidence_url", "commit_sha", "host_class", "recovered_healthy")
+# A rollback plan must name its own environment: a staging command that
+# restarts production (or vice versa) is a separation failure, not a plan.
+_ENV_MARKERS = {"staging": ("staging",), "production": ("production", "prod")}
+_SHELL_META = set(";&|`$<>()\n\r")
+_DANGEROUS = ("rm ", "curl", "wget", "live_trading", "enable-live", "mkfs", "dd ")
 
 
 def _valid_evidence_url(value: object) -> bool:
@@ -51,6 +56,9 @@ def validate(plan: dict) -> list[str]:
     else:
         for name in sorted(set(envs) - set(REQUIRED)):
             errors.append(f"unknown environment {name!r}")
+        if set(envs) != set(REQUIRED):
+            errors.append("environments must be exactly staging and production")
+        commands, evidence = {}, {}
         for name in REQUIRED:
             env = envs.get(name)
             if not isinstance(env, dict):
@@ -59,6 +67,20 @@ def validate(plan: dict) -> list[str]:
             rollback = env.get("rollback_command")
             if not isinstance(rollback, str) or not rollback.strip():
                 errors.append(f"{name} rollback_command required")
+            else:
+                commands[name] = rollback.strip()
+                lowered = rollback.lower()
+                if any(char in _SHELL_META for char in rollback) or any(
+                    token in lowered for token in _DANGEROUS
+                ):
+                    errors.append(f"{name} rollback_command must be a single safe command")
+                if not any(marker in lowered for marker in _ENV_MARKERS[name]):
+                    errors.append(f"{name} rollback_command must name the {name} environment")
+                other = "production" if name == "staging" else "staging"
+                if name == "staging" and any(m in lowered for m in _ENV_MARKERS[other]):
+                    errors.append("staging rollback_command must not target production")
+            if env.get("evidence_url") is not None:
+                evidence[name] = env.get("evidence_url")
             status = env.get("drill_status")
             if status not in ("not_run", "passed", "failed"):
                 errors.append(f"{name} drill_status must be not_run, passed, or failed")
@@ -79,6 +101,10 @@ def validate(plan: dict) -> list[str]:
                     errors.append(
                         f"{name} {status} drill must not carry evidence fields: "
                         + ", ".join(stale))
+        if len(commands) == 2 and commands["staging"] == commands["production"]:
+            errors.append("staging and production rollback_commands must differ")
+        if len(evidence) == 2 and evidence["staging"] == evidence["production"]:
+            errors.append("staging and production evidence_url must differ")
     if plan.get("executes_commands") is not False:
         errors.append("executes_commands must be false")
     return errors

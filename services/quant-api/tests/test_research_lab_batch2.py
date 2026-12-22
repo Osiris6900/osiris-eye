@@ -25,7 +25,8 @@ def test_iam():
     assert iam.can(["reader"], "reader")["granted"]
     assert not iam.can([], "admin")["granted"]
 def test_deploy():
-    assert deploy.gate("1.0", "1.1", pinned=True, rollback_available=True)["allow"]
+    assert deploy.gate("1.0", "1.1", pinned=True, rollback_available=True,
+                        environment="staging", kill_switch_armed=True)["allow"]
     assert not deploy.gate("1.0", "1.1", pinned=False, rollback_available=False)["allow"]
 def test_compliance():
     ev = [{"type": "cancel", "ts": 0}, {"type": "cancel", "ts": 1}, {"type": "cancel", "ts": 2},
