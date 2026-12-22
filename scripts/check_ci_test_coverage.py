@@ -78,19 +78,24 @@ _PENDING_REASON = (
 )
 PENDING_WORKFLOW_WIRING = {
     "scripts/test_check_second_host_matrix_evidence.py": _PENDING_REASON,
-    "scripts/test_encrypted_backup_dr.py": _PENDING_REASON,
+    "scripts/test_encrypted_backup_dr.py": (
+        "executed transitively in ci.yml python job via "
+        "run_paper_service_dr_exercise.py (with the encrypted DR drill + "
+        "artifact verifier); direct workflow step pending "
+        ".github/workflows push permission, see "
+        "docs/CI_WORKFLOW_WIRING_PENDING.md"
+    ),
     "scripts/test_generate_release_sbom.py": _PENDING_REASON,
     "scripts/test_reproducible_release_build.py": _PENDING_REASON,
-    "scripts/test_encrypted_backup_dr.py": _PENDING_REASON,
     "scripts/test_token_rotation.py": _PENDING_REASON,
     "scripts/test_check_second_host_evidence.py": _PENDING_REASON,
     "scripts/test_master_integration_preflight.py": _PENDING_REASON,
     "scripts/test_verify_paper_service_dr_artifacts.py": _PENDING_REASON,
     "scripts/test_p2p_sustained_relay_receipts.py": (
-        "same-host multi-process harness verified passing locally "
-        "2026-12-22 (sustained relay receipts + relay kill/restart); "
-        "workflow wiring pending .github/workflows push permission, "
-        "to run in ci.yml next to test_p2p_core_relay_e2ee.py"
+        "same-host multi-process harness executed transitively in "
+        "ci.yml rust job via test_p2p_core_relay_e2ee.py; direct "
+        "workflow step pending .github/workflows push permission, see "
+        "docs/CI_WORKFLOW_WIRING_PENDING.md"
     ),
 }
 

@@ -343,12 +343,57 @@ def run(output: Path) -> dict:
     return report
 
 
+def run_encrypted_dr_checks() -> None:
+    """Transitive CI wiring for the encrypted-backup DR suite + drill (#734).
+
+    scripts/test_encrypted_backup_dr.py and scripts/run_encrypted_dr_drill.py
+    have no direct ci.yml step yet because the automation GitHub App cannot
+    push .github/workflows changes; the direct steps are prepared in
+    docs/CI_WORKFLOW_WIRING_PENDING.md for an owner push. Until then this
+    already-gating exercise executes them so a regression in the
+    duplicate/stale restore guards or the measured local drill fails CI.
+    Single-host only: independent_hosts_verified stays false, T18 is not
+    accepted, and PAPER-ONLY throughout.
+    """
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(ROOT / "services" / "quant-api" / "src"), str(ROOT)])
+    scripts = ROOT / "scripts"
+    with tempfile.TemporaryDirectory(prefix="osiris-enc-dr-ci-") as tmp:
+        base = Path(tmp)
+        key_file = base / "backup.key"
+        commands = [
+            [sys.executable, str(scripts / "test_encrypted_backup_dr.py")],
+            [sys.executable, str(scripts / "encrypted_backup.py"),
+             "keygen", str(key_file)],
+            [sys.executable, str(scripts / "run_encrypted_dr_drill.py"),
+             "--output-dir", str(base / "drill"),
+             "--key-file", str(key_file),
+             "--rto-target-s", "60", "--rpo-target-events", "1"],
+            [sys.executable, str(scripts / "verify_encrypted_dr_artifacts.py"),
+             str(base / "drill"), "--key-file", str(key_file),
+             "--require-key"],
+        ]
+        for command in commands:
+            completed = subprocess.run(
+                command, cwd=ROOT, env=env, capture_output=True,
+                text=True, timeout=300)
+            sys.stdout.write(completed.stdout)
+            sys.stderr.write(completed.stderr)
+            if completed.returncode != 0:
+                raise RuntimeError(
+                    f"encrypted DR check failed ({Path(command[1]).name}) "
+                    f"with exit code {completed.returncode}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
     try:
         result = run(args.output_dir)
+        if result["passed"]:
+            run_encrypted_dr_checks()
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(json.dumps({"passed": False, "error": str(error), "t18_release_gate_accepted": False}))
         return 1

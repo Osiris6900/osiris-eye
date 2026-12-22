@@ -82,7 +82,11 @@ remain Partial pending genuine independent-host evidence). The outage probe
 is not retransmitted automatically; a missing acknowledgement stays
 `unconfirmed`, consistent with [P2P_DELIVERY_RECEIPTS.md](P2P_DELIVERY_RECEIPTS.md).
 
-CI wiring note: the harness is registered in
-`PENDING_WORKFLOW_WIRING` in `scripts/check_ci_test_coverage.py` because the
-automation GitHub App cannot push `.github/workflows` changes; wiring it
-into `ci.yml` next to the core-relay step is pending an owner push.
+CI wiring note: the harness runs in CI transitively — the gating
+`scripts/test_p2p_core_relay_e2ee.py` step in the `ci.yml` rust job executes
+it as a subprocess and fails the job if it fails. It stays registered in
+`PENDING_WORKFLOW_WIRING` in `scripts/check_ci_test_coverage.py` because it
+has no direct workflow step yet: the automation GitHub App cannot push
+`.github/workflows` changes, so the direct step next to the core-relay step
+is prepared in `docs/CI_WORKFLOW_WIRING_PENDING.md` for an owner push, at
+which point the pending entry and the transitive call are removed.

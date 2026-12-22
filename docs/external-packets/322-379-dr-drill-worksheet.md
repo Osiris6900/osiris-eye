@@ -109,5 +109,14 @@ or independent-host DR, and a green dispatch is not T18.
 - Drill lead signature/date: ____________________
 - Independent observer signature/date: ____________________
 
+CI regression note: the local encrypted drill, its artifact verifier, and
+`scripts/test_encrypted_backup_dr.py` (duplicate/stale restore guards) run
+in CI transitively via the gating `run_paper_service_dr_exercise.py` step
+in the `ci.yml` python job, so a local-drill regression fails CI. Direct
+workflow steps are prepared in `docs/CI_WORKFLOW_WIRING_PENDING.md` for an
+owner push (the automation GitHub App cannot push `.github/workflows`).
+This is single-host regression protection only — it is not the two-machine
+drill above and verifies no independent host.
+
 T18 stays Partial until a drill like this passes on genuinely independent
 hosts with accepted backup custody and the bundle is independently reviewed.
