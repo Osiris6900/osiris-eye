@@ -8,6 +8,7 @@ export type Dashboard = {
   live_trading_authorized: false; research_access: 'allowed' | 'denied';
   network: Row; feeds: Row; paper: Row | null; risk: Row | null; pipeline: Row | null;
   portfolio?: Row | null;
+  keyless_archive?: Row | null;
   peer_metrics?: Row | null;
   providers: Provider[];
   connection_options?: { version: number; preferences: ConnectionPreferences };
@@ -42,6 +43,49 @@ export function authorizationHeader(value: string): string {
 function instant(value: unknown): number {
   return typeof value === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;
 }
+/**
+ * Keyless archive summary (GET /control-plane/dashboard `keyless_archive`,
+ * same shape as GET /control-plane/connections/keyless-archive).
+ * Honest labels are mandatory: keyless public data is never licensed,
+ * never relayed to peers and never authorizes live trading. A summary
+ * claiming otherwise, or claiming signal use while stale / unverified /
+ * empty, is rejected whole rather than rendered as usable data.
+ */
+export function validKeylessArchive(value: unknown): boolean {
+  const a = object(value);
+  if (!a || a.schema !== 'osiris.keyless-archive-summary.v1' ||
+      a.licensed !== false || a.relay_to_peers_authorized !== false ||
+      a.live_trading_authorized !== false ||
+      (a.redistribution_authorized !== undefined && a.redistribution_authorized !== false) ||
+      (a.vendor_rights_verified !== undefined && a.vendor_rights_verified !== false) ||
+      (a.live_execution !== undefined && a.live_execution !== false) ||
+      (a.access !== undefined && a.access !== 'keyless') ||
+      typeof a.available !== 'boolean' || typeof a.chain_verified !== 'boolean' ||
+      typeof a.fresh !== 'boolean' || typeof a.signals_allowed !== 'boolean' ||
+      typeof a.records !== 'number' || !Number.isSafeInteger(a.records) || a.records < 0 ||
+      a.available !== (a.records > 0) ||
+      !['fresh', 'stale', 'unavailable'].includes(String(a.freshness_status)) ||
+      a.fresh !== (a.freshness_status === 'fresh') ||
+      // Backend contract: signals are allowed exactly when fresh, and
+      // fresh requires a verified, non-empty archive.
+      a.signals_allowed !== a.fresh ||
+      (a.fresh && (!a.chain_verified || !a.available)) ||
+      !Array.isArray(a.stale_series) || a.stale_series.length > 64 ||
+      !a.stale_series.every(s => typeof s === 'string' && s.length <= 128) ||
+      (a.fresh && a.stale_series.length > 0) ||
+      !Array.isArray(a.series) || a.series.length > 64) return false;
+  return a.series.every(item => {
+    const s = object(item);
+    return !!s && typeof s.provider === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(s.provider) &&
+      typeof s.symbol === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/.test(s.symbol) &&
+      typeof s.bars === 'number' && Number.isSafeInteger(s.bars) && s.bars >= 0 &&
+      typeof s.fresh === 'boolean' && s.stale === !s.fresh &&
+      // A stale series must withhold its usable close (diagnosis only).
+      (s.fresh || s.usable_close === null || s.usable_close === undefined) &&
+      (s.usable_close === null || s.usable_close === undefined ||
+        (typeof s.usable_close === 'number' && Number.isFinite(s.usable_close) && s.usable_close > 0));
+  });
+}
 export function parseDashboard(value: unknown): Dashboard {
   const data = object(value);
   if (data && data.connection_options !== undefined) {
@@ -63,6 +107,17 @@ export function parseDashboard(value: unknown): Dashboard {
       (data.research_access === 'allowed' && !researchRoles.includes(data.role)) ||
       (data.role === 'viewer' && data.research_access !== 'denied') ||
       !object(data.network) || !object(data.feeds) ||
+      // Network status is the /admin/network/status projection: when it
+      // names a schema it must be that schema, and it must never claim
+      // live trading is authorized.
+      (object(data.network)?.schema !== undefined &&
+        object(data.network)?.schema !== 'osiris.admin_network_status.v1') ||
+      object(data.network)?.live_trading_authorized === true ||
+      // Keyless archive is research data: absent/null is tolerated for
+      // older backends (panel shows unavailable), but a present summary
+      // must carry the honest unlicensed/no-relay labels (above).
+      (data.keyless_archive !== undefined && data.keyless_archive !== null &&
+        !validKeylessArchive(data.keyless_archive)) ||
       // Provider-backed data only: a provider entry must name a unique
       // provider in a paper-safe mode (a "live" mode is rejected whole,
       // matching the backend gateway) with at least one asset class.
@@ -78,7 +133,7 @@ export function parseDashboard(value: unknown): Dashboard {
           p.supported_asset_classes.every(c => typeof c === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(c));
       }) || !Number.isFinite(instant(data.generated_at)) || Math.abs(Date.now() - instant(data.generated_at)) > 60_000 ||
       (data.research_access === 'allowed' && ![data.paper, data.risk, data.pipeline].every(object)) ||
-      (data.research_access === 'denied' && [data.paper, data.risk, data.pipeline, data.portfolio ?? null].some(item => item !== null))) {
+      (data.research_access === 'denied' && [data.paper, data.risk, data.pipeline, data.portfolio ?? null, data.keyless_archive ?? null].some(item => item !== null))) {
     throw new Error('Invalid or expired dashboard response.');
   }
   return data as Dashboard;

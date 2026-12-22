@@ -29,11 +29,17 @@ function PaperAccount({ data }: { data: Dashboard }) {
       <p>Ledger reconciliation: PASS · {paper.kill_switch_active === true ? 'Paper execution halted' : paper.kill_switch_active === false ? 'Paper account only' : 'Paper halt state unavailable'}</p>
       {paper.marks_available !== true && <p>Fresh marks unavailable. Unrealized P&amp;L and equity are withheld.</p>}
       {typeof paper.valuation_as_of === 'string' && <p>Valuation as of: {paper.valuation_as_of}</p>}
-      <div className="dashboard-table"><table><caption>Canonical positions</caption><thead><tr><th>Symbol</th><th>Quantity</th><th>Average cost</th></tr></thead>
-        <tbody>{rows(paper.positions).map((position, i) => <tr key={i}><td>{textValue(position.symbol)}</td><td>{amount(position.quantity)}</td><td>{amount(position.average_cost)}</td></tr>)}</tbody></table></div>
-      {rows(paper.positions).length === 0 && <p>No paper positions recorded.</p>}
-      <div className="dashboard-table"><table><caption>Recent paper fills</caption><thead><tr><th>Symbol</th><th>Side</th><th>Quantity</th><th>Price</th></tr></thead>
+      {/* A missing/malformed positions list is unavailable, never an
+          empty book: only a real empty array may say "no positions". */}
+      {Array.isArray(paper.positions) ? <>
+        <p>Open paper positions: {count(paper.positions.length)}</p>
+        <div className="dashboard-table"><table><caption>Canonical positions</caption><thead><tr><th>Symbol</th><th>Quantity</th><th>Average cost</th></tr></thead>
+          <tbody>{rows(paper.positions).map((position, i) => <tr key={i}><td>{textValue(position.symbol)}</td><td>{amount(position.quantity)}</td><td>{amount(position.average_cost)}</td></tr>)}</tbody></table></div>
+        {paper.positions.length === 0 && <p>No paper positions recorded.</p>}
+      </> : <p role="status">Paper positions unavailable in this snapshot. An empty book is not assumed.</p>}
+      {Array.isArray(paper.recent_fills) ? <div className="dashboard-table"><table><caption>Recent paper fills</caption><thead><tr><th>Symbol</th><th>Side</th><th>Quantity</th><th>Price</th></tr></thead>
         <tbody>{rows(paper.recent_fills).map((fill, i) => <tr key={i}><td>{textValue(fill.symbol)}</td><td>{textValue(fill.side)}</td><td>{amount(fill.quantity)}</td><td>{amount(fill.price)}</td></tr>)}</tbody></table></div>
+        : <p>Recent paper fills unavailable in this snapshot.</p>}
     </>}
     <p className="muted">Simulated ledger values. No broker account or real money is represented.</p>
   </Panel>;
@@ -88,6 +94,30 @@ function Feeds({ data }: { data: Dashboard }) {
     <p className="muted">Adapter configuration does not verify upstream connectivity, real-time coverage or redistribution rights.</p>
   </Panel>;
 }
+function KeylessArchive({ data }: { data: Dashboard }) {
+  const archive = object(data.keyless_archive);
+  const series = rows(archive?.series);
+  const usable = archive?.signals_allowed === true && archive.fresh === true && archive.chain_verified === true;
+  return <Panel title="Keyless archive (local, unlicensed)">
+    {data.research_access === 'denied' ? <p>Access denied for this role.</p> : !archive ?
+      <p role="status">Keyless archive summary unavailable. Run a keyless ingest, then refresh; no data is invented.</p> : <>
+      <Metrics values={[
+        ['Archive records', count(archive.records)],
+        ['Hash chain', archive.chain_verified === true ? 'Verified' : 'Not verified'],
+        ['Freshness', textValue(archive.freshness_status)],
+        ['Signals', usable ? 'Allowed (fresh keyless data)' : 'Withheld (stale, missing or unverified)'],
+        ['Licensed', 'No (licensed=false)'],
+        ['Peer relay', 'Not authorized'],
+      ]}/>
+      {archive.available !== true && <p>No keyless bars archived yet. Expected series are shown as missing, not as data.</p>}
+      {archive.chain_verified !== true && <p role="alert">Archive chain is not verified. Its contents are withheld from signals.</p>}
+      <div className="dashboard-table"><table><caption>Keyless archive series</caption><thead><tr><th>Provider</th><th>Symbol</th><th>Bars</th><th>Latest bar (UTC)</th><th>State</th><th>Usable close</th></tr></thead>
+        <tbody>{series.map((row, i) => <tr key={i}><td>{textValue(row.provider)}</td><td>{textValue(row.symbol)}</td><td>{count(row.bars)}</td><td>{textValue(row.latest_event_time)}</td><td>{row.fresh === true ? 'Fresh' : 'Stale / missing'}</td><td>{usable && row.fresh === true && typeof row.usable_close === 'number' ? String(row.usable_close) : 'Withheld'}</td></tr>)}</tbody></table></div>
+      {series.length === 0 && <p>No keyless series reported in this snapshot.</p>}
+    </>}
+    <p className="muted">Local research archive only (Coinbase/Kraken public candles). Not licensed, not redistributable, never relayed to peers, and never a live-trading authorization. Paper-only.</p>
+  </Panel>;
+}
 function Network({ data }: { data: Dashboard }) {
   const node = object(data.network.local_live_node), peers = object(data.network.peer_health), outbox = object(data.network.outbox);
   const captured = data.peer_metrics?.captured_ms, report = object(data.peer_metrics?.report);
@@ -101,6 +131,8 @@ function Network({ data }: { data: Dashboard }) {
       ['Local connected peers', node?.status === 'observed' ? count(node.connected_peers) : 'Unavailable'],
       ['Pending observations', outbox?.available === true ? count(outbox.pending) : 'Unavailable'],
       ['P2P ingestion', typeof data.network.ingestion_enabled === 'boolean' ? data.network.ingestion_enabled ? 'Enabled' : 'Disabled' : 'Unavailable'],
+      ['Network status', data.network.schema === 'osiris.admin_network_status.v1' ? 'Backend projection' : 'Unavailable'],
+      ['Live trading', data.network.live_trading_authorized === false ? 'Not authorized (paper-only)' : 'Unavailable'],
     ]}/>
     {recent ? <>
       <p>Local peer report captured: {new Date(captured).toISOString()}</p>
@@ -263,6 +295,7 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
         {['Dashboard', 'Paper Trading'].includes(page) && <Portfolio data={data}/>}
         {['Dashboard', 'Risk Management'].includes(page) && <Risk data={data}/>}
         {['Dashboard', 'Global Markets', 'Live Markets'].includes(page) && <Feeds data={data}/>}
+        {['Dashboard', 'Global Markets'].includes(page) && <KeylessArchive data={data}/>}
         {page === 'Dashboard' && <Network data={data}/>}
         {['Dashboard', 'AI Signals', 'Paper Trading'].includes(page) && <Signals data={data}/>}
       </div>

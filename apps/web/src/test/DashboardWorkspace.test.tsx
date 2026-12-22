@@ -26,7 +26,19 @@ vi.mock('../LiveCryptoTape', () => ({ default: () => <section aria-label="Live c
 const snapshot = () => ({
   schema: 'osiris.dashboard.v1', generated_at: new Date().toISOString(), role: 'analyst',
   live_trading_authorized: false, research_access: 'allowed',
-  network: { ingestion_enabled: false, local_live_node: { status: 'unavailable' }, peer_health: { status: 'unavailable' } },
+  network: { schema: 'osiris.admin_network_status.v1', live_trading_authorized: false,
+    ingestion_enabled: false, local_live_node: { status: 'unavailable' }, peer_health: { status: 'unavailable' } },
+  keyless_archive: { schema: 'osiris.keyless-archive-summary.v1', access: 'keyless',
+    available: true, chain_verified: true, records: 8, freshness_status: 'stale',
+    fresh: false, signals_allowed: false, stale_series: ['kraken-public:ETH-USD'],
+    licensed: false, redistribution_authorized: false, relay_to_peers_authorized: false,
+    live_trading_authorized: false, live_execution: false,
+    series: [
+      { provider: 'coinbase-public', symbol: 'BTC-USD', bars: 2, latest_event_time: new Date().toISOString(),
+        latest_close: 100.5, usable_close: 100.5, fresh: true, stale: false, reason: 'fresh' },
+      { provider: 'kraken-public', symbol: 'ETH-USD', bars: 0, latest_event_time: null,
+        latest_close: null, usable_close: null, fresh: false, stale: true, reason: 'missing_series' },
+    ] },
   feeds: { adapter_count: 0, suspended_count: 0, stale_review_count: 0, adapters: [] },
   providers: [{ provider: 'coinbase-public', mode: 'synthetic', available: true, supported_asset_classes: ['crypto'] }],
   paper: { source_ledger: 'canonical_execution', initialized: true, reconciliation: { passed: true },
@@ -185,10 +197,10 @@ it('rejects a viewer payload that claims research access or carries balances whi
 });
 
 it('renders viewer health while withholding all research views and market requests', async () => {
-  const data = { ...snapshot(), role: 'viewer', research_access: 'denied', paper: null, risk: null, pipeline: null };
+  const data = { ...snapshot(), role: 'viewer', research_access: 'denied', paper: null, risk: null, pipeline: null, keyless_archive: null };
   fetcher.mockResolvedValue(response(data)); render(<Connected/>);
   await screen.findByRole('region', { name: 'Network telemetry' });
-  expect(screen.getAllByText('Access denied for this role.')).toHaveLength(4);
+  expect(screen.getAllByText('Access denied for this role.')).toHaveLength(5);
   expect(screen.queryByRole('button', { name: 'Load price history' })).not.toBeInTheDocument();
 });
 
@@ -325,7 +337,7 @@ it('unknown paper cash renders ?? placeholder, never a fabricated zero', async (
 });
 
 it('withholds the sentiment panel and its request from a viewer', async () => {
-  const data = { ...snapshot(), role: 'viewer', research_access: 'denied', paper: null, risk: null, pipeline: null };
+  const data = { ...snapshot(), role: 'viewer', research_access: 'denied', paper: null, risk: null, pipeline: null, keyless_archive: null };
   fetcher.mockResolvedValue(response(data));
   render(<Connected page="News & Sentiment"/>);
   expect(await screen.findByText('Access denied for this role.')).toBeInTheDocument();
@@ -346,4 +358,82 @@ it('rejects provider entries that are not paper-safe provider-backed data', () =
     ],
     [{ provider: 'coinbase-public', mode: 'public', available: true, supported_asset_classes: ['crypto', 'crypto'] }],
   ]) expect(() => parseDashboard({ ...base, providers })).toThrow();
+});
+
+it('renders the keyless archive with honest labels and withholds usable closes while stale', async () => {
+  fetcher.mockResolvedValue(response(snapshot()));
+  render(<Connected/>);
+  const panel = await screen.findByRole('region', { name: 'Keyless archive (local, unlicensed)' });
+  expect(within(panel).getByText('No (licensed=false)')).toBeInTheDocument();
+  expect(within(panel).getByText('Not authorized')).toBeInTheDocument();
+  expect(within(panel).getByText(/Signals/)).toBeInTheDocument();
+  expect(within(panel).getByText(/Withheld \(stale, missing or unverified\)/)).toBeInTheDocument();
+  expect(within(panel).getByText('coinbase-public')).toBeInTheDocument();
+  expect(within(panel).getByText('Stale / missing')).toBeInTheDocument();
+  // Even the fresh series close stays withheld until every series is fresh.
+  expect(within(panel).queryByText('100.5')).not.toBeInTheDocument();
+  expect(within(panel).getAllByText('Withheld')).toHaveLength(2);
+  expect(within(panel).getByText(/never relayed to peers/)).toBeInTheDocument();
+  const network = screen.getByRole('region', { name: 'Network telemetry' });
+  expect(within(network).getByText('Not authorized (paper-only)')).toBeInTheDocument();
+  expect(within(network).getByText('Backend projection')).toBeInTheDocument();
+});
+
+it('shows a usable close only for a fresh, verified, signal-allowed archive', async () => {
+  const data = snapshot();
+  Object.assign(data.keyless_archive, {
+    freshness_status: 'fresh', fresh: true, signals_allowed: true, stale_series: [],
+    series: [{ provider: 'coinbase-public', symbol: 'BTC-USD', bars: 2,
+      latest_event_time: new Date().toISOString(), latest_close: 100.5,
+      usable_close: 100.5, fresh: true, stale: false, reason: 'fresh' }],
+  });
+  fetcher.mockResolvedValue(response(data));
+  render(<Connected/>);
+  const panel = await screen.findByRole('region', { name: 'Keyless archive (local, unlicensed)' });
+  expect(within(panel).getByText('100.5')).toBeInTheDocument();
+  expect(within(panel).getByText(/Allowed \(fresh keyless data\)/)).toBeInTheDocument();
+  expect(within(panel).getByText('No (licensed=false)')).toBeInTheDocument();
+});
+
+it('rejects keyless or network payloads that claim licensing, relay, signals or live trading', () => {
+  const base = snapshot();
+  for (const patch of [
+    { licensed: true }, { relay_to_peers_authorized: true },
+    { live_trading_authorized: true }, { redistribution_authorized: true },
+    { signals_allowed: true }, // stale archive claiming signal use
+    { fresh: true, freshness_status: 'fresh', signals_allowed: true, chain_verified: false, stale_series: [] },
+    { records: 0 }, // available=true with no records
+  ]) expect(() => parseDashboard({
+    ...base, keyless_archive: { ...base.keyless_archive, ...patch },
+  })).toThrow();
+  // Viewer/denied payloads must not carry the research archive at all.
+  expect(() => parseDashboard({
+    ...base, role: 'viewer', research_access: 'denied',
+    paper: null, risk: null, pipeline: null,
+  })).toThrow();
+  for (const network of [
+    { ...base.network, live_trading_authorized: true },
+    { ...base.network, schema: 'osiris.something-else.v9' },
+  ]) expect(() => parseDashboard({ ...base, network })).toThrow();
+  // Older backends without the archive still parse; panel shows unavailable.
+  const { keyless_archive: _dropped, ...older } = base;
+  expect(parseDashboard(older).keyless_archive).toBeUndefined();
+});
+
+it('distinguishes unavailable paper positions from an empty paper book', async () => {
+  const missing = snapshot();
+  (missing.paper as Record<string, unknown>).positions = null;
+  fetcher.mockResolvedValue(response(missing));
+  const view = render(<Connected/>);
+  const account = await screen.findByRole('region', { name: 'Canonical paper account' });
+  expect(within(account).getByText(/Paper positions unavailable/)).toBeInTheDocument();
+  expect(within(account).queryByText('No paper positions recorded.')).not.toBeInTheDocument();
+  view.unmount();
+  const empty = snapshot();
+  empty.paper.positions = [];
+  fetcher.mockResolvedValue(response(empty));
+  render(<Connected/>);
+  const emptyAccount = await screen.findByRole('region', { name: 'Canonical paper account' });
+  expect(within(emptyAccount).getByText('No paper positions recorded.')).toBeInTheDocument();
+  expect(within(emptyAccount).getByText(/Open paper positions:/)).toHaveTextContent('0');
 });

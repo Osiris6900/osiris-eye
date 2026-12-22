@@ -79,6 +79,17 @@ Archive path: `OSIRIS_KEYLESS_ARCHIVE_PATH`, else
 If one provider is down the result is `status: degraded` naming it; if all
 are down, nothing is written — data is never invented.
 
+The dashboard's **Keyless archive (local, unlicensed)** panel shows this
+archive (records, hash-chain state, per-series freshness) next to the
+canonical paper positions and network telemetry. Stale/missing series
+withhold their usable close and signals; the panel never upgrades the
+`licensed=false` / no-peer-relay labels. The same projections are at
+`GET /control-plane/dashboard` (`keyless_archive`, `paper.positions`,
+`network`), `GET /control-plane/connections/keyless-archive`,
+`GET /control-plane/connections/keyless-freshness`,
+`GET /admin/paper` and `GET /admin/network/status` (authenticated;
+research data needs a research role, viewers get health only).
+
 ## Paper demo (simulated fills, no real orders)
 
 Needs the API package installed (step 2 creates the venv). Offline fixture
