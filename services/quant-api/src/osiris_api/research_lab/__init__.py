@@ -6,3 +6,4 @@ from . import capital, lifecycle, clock, quality, secrets, iam, deploy, complian
 from . import strategy_registry
 from . import invariants, derivatives, federated, adversarial, backtest_integrity, tenancy, causal, health
 from . import platform414
+from . import expansion_next

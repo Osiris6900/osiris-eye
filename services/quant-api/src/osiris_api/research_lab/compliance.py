@@ -35,8 +35,12 @@ def _evidence_digest(events, params) -> str:
 
 
 def _valid_number(value) -> bool:
-    return not isinstance(value, bool) \
-        and isinstance(value, (int, float)) and math.isfinite(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # huge int is invalid evidence, never a crash
+        return False
 
 
 def review(events, cancel_ratio_threshold: float = 0.8,

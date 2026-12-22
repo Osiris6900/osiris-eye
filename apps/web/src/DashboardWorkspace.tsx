@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { amount, balanceAmount, Bars, count, Dashboard, object, Provider, readApi, parseBars, parseSignalProvenance, rows, textValue, useDashboard } from './dashboardData';
 import LiveCryptoTape from './LiveCryptoTape';
 import { SourceViews } from './SourceViews';
+import { IntelligencePanel } from './IntelligencePanel';
 import './dashboardWorkspace.css';
 
 function Panel({ title, children }: { title: string; children: React.ReactNode }) {
@@ -269,7 +270,7 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
       {['Options Chain', 'Market Regime', 'News & Sentiment'].includes(page) && data.research_access !== 'allowed' ? <p>Access denied for this role.</p> : <>
         {page === 'Options Chain' && <SourceViews kind="options" authorization={authorization}/>}
         {page === 'Market Regime' && <MarketBars authorization={authorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider} diagnostic/>}
-        {page === 'News & Sentiment' && <SourceViews kind="news" authorization={authorization}/>}
+        {page === 'News & Sentiment' && <><SourceViews kind="news" authorization={authorization}/><IntelligencePanel authorization={authorization}/></>}
       </>}
       {page === 'Dashboard' && <p className="muted">Options, volatility surfaces, regime labels, news and strategy performance appear only when an evidenced source is connected. Research results are available in Reports.</p>}
     </>}

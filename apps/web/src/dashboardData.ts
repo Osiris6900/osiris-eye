@@ -63,10 +63,19 @@ export function parseDashboard(value: unknown): Dashboard {
       (data.research_access === 'allowed' && !researchRoles.includes(data.role)) ||
       (data.role === 'viewer' && data.research_access !== 'denied') ||
       !object(data.network) || !object(data.feeds) ||
-      !Array.isArray(data.providers) || !data.providers.every(item => {
+      // Provider-backed data only: a provider entry must name a unique
+      // provider in a paper-safe mode (a "live" mode is rejected whole,
+      // matching the backend gateway) with at least one asset class.
+      !Array.isArray(data.providers) || data.providers.length > 64 ||
+      new Set(data.providers.map(item => object(item)?.provider)).size !== data.providers.length ||
+      !data.providers.every(item => {
         const p = object(item);
-        return p && typeof p.provider === 'string' && typeof p.mode === 'string' && typeof p.available === 'boolean' &&
-          Array.isArray(p.supported_asset_classes) && p.supported_asset_classes.every(c => typeof c === 'string');
+        return p && typeof p.provider === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(p.provider) &&
+          ['public', 'synthetic', 'sandbox'].includes(String(p.mode)) && typeof p.available === 'boolean' &&
+          Array.isArray(p.supported_asset_classes) && p.supported_asset_classes.length > 0 &&
+          p.supported_asset_classes.length <= 32 &&
+          new Set(p.supported_asset_classes).size === p.supported_asset_classes.length &&
+          p.supported_asset_classes.every(c => typeof c === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(c));
       }) || !Number.isFinite(instant(data.generated_at)) || Math.abs(Date.now() - instant(data.generated_at)) > 60_000 ||
       (data.research_access === 'allowed' && ![data.paper, data.risk, data.pipeline].every(object)) ||
       (data.research_access === 'denied' && [data.paper, data.risk, data.pipeline, data.portfolio ?? null].some(item => item !== null))) {

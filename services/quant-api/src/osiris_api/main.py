@@ -108,12 +108,18 @@ async def require_api_token(request: Request, call_next):
     if request.url.path == "/health":
         return await call_next(request)
     if request.url.path.startswith(
-            ("/admin/", "/control-plane/", "/research-lab/gated/")):
+            ("/admin/", "/control-plane/", "/research-lab/gated/",
+             "/api/v1/intelligence/dashboard/",
+             "/api/v1/intelligence/sentiment/")):
         # These routers enforce their own fail-closed per-role RBAC
         # (admin #180; research-lab gated routes require read_research,
-        # so viewer is denied); exempt them here so their 401/403/503
-        # semantics are not masked by the single-token check.  The
-        # original /research-lab/* routes keep the token contract.
+        # so viewer is denied; dashboard sentiment #363 requires the
+        # control-plane research-read/research scopes, so viewer is
+        # denied there too); exempt them here so their 401/403/503
+        # semantics are not masked by the single-token check, and so a
+        # role token is never mistaken for the shared API token.  The
+        # original /research-lab/* routes and the satellite simulation
+        # keep the token contract.
         return await call_next(request)
 
     configured_token = os.getenv("OSIRIS_API_TOKEN", "")

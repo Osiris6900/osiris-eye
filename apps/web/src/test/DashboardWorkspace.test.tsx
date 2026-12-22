@@ -323,3 +323,27 @@ it('unknown paper cash renders ?? placeholder, never a fabricated zero', async (
   expect(within(account).queryByText('not-money')).not.toBeInTheDocument();
   expect(within(account).queryByText('0.00')).not.toBeInTheDocument();
 });
+
+it('withholds the sentiment panel and its request from a viewer', async () => {
+  const data = { ...snapshot(), role: 'viewer', research_access: 'denied', paper: null, risk: null, pipeline: null };
+  fetcher.mockResolvedValue(response(data));
+  render(<Connected page="News & Sentiment"/>);
+  expect(await screen.findByText('Access denied for this role.')).toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Research intelligence' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'News & sentiment sources' })).not.toBeInTheDocument();
+  expect(fetcher.mock.calls.map(call => String(call[0]))).toEqual(['/api/control-plane/dashboard']);
+});
+
+it('rejects provider entries that are not paper-safe provider-backed data', () => {
+  const base = snapshot();
+  for (const providers of [
+    [{ provider: 'live-feed', mode: 'live', available: true, supported_asset_classes: ['crypto'] }],
+    [{ provider: '', mode: 'public', available: true, supported_asset_classes: ['crypto'] }],
+    [{ provider: 'coinbase-public', mode: 'public', available: true, supported_asset_classes: [] }],
+    [
+      { provider: 'coinbase-public', mode: 'public', available: true, supported_asset_classes: ['crypto'] },
+      { provider: 'coinbase-public', mode: 'synthetic', available: true, supported_asset_classes: ['crypto'] },
+    ],
+    [{ provider: 'coinbase-public', mode: 'public', available: true, supported_asset_classes: ['crypto', 'crypto'] }],
+  ]) expect(() => parseDashboard({ ...base, providers })).toThrow();
+});

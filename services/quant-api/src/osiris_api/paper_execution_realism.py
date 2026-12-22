@@ -267,6 +267,34 @@ def scenario_order_terms(scenario: Any) -> dict[str, Any]:
     adverse = execution > reference if side == "BUY" else execution < reference
     if not adverse:
         raise ValueError("scenario_price_not_adverse_to_reference")
+    # Internal-consistency binding: the economics fields evaluate_scenario
+    # emits must agree with each other, so a tampered filled quantity /
+    # price cannot ride on stale notional, adverse_bps or participation.
+    # (A fully self-consistent forgery is still caller-supplied data; this
+    # catches inconsistent edits and out-of-profile participation.)
+    profile = profile_for(scenario.get("asset_class"))
+    notional = _decimal(scenario.get("notional"), "notional", positive=True)
+    expected_notional = filled * execution
+    if abs(notional - expected_notional) > max(
+            Decimal("0.00000001"), expected_notional * Decimal("1e-9")):
+        raise ValueError("scenario_notional_inconsistent")
+    adverse_bps = _decimal(scenario.get("adverse_bps"), "adverse_bps",
+                           positive=True)
+    implied_bps = abs(execution - reference) / reference * 10_000
+    if abs(adverse_bps - implied_bps) > max(
+            Decimal("0.000001"), implied_bps * Decimal("1e-6")):
+        raise ValueError("scenario_adverse_bps_inconsistent")
+    participation_bps = _decimal(
+        scenario.get("participation_bps"), "participation_bps",
+        positive=True)
+    if participation_bps > profile["participation_cap_bps"]:
+        raise ValueError("scenario_participation_above_cap")
+    max_adverse = (
+        Fraction(Decimal(profile["half_spread_floor_bps"]))
+        + Fraction(Decimal(profile["impact_coefficient_bps"]))
+        * _sqrt_fraction(Fraction(participation_bps) / 10_000))
+    if Fraction(adverse_bps) > max_adverse + Fraction(1, 10**6):
+        raise ValueError("scenario_adverse_bps_above_profile")
     floor = assumption_floor_check(
         asset_class=scenario.get("asset_class"), fee=format(fee, "f"),
         notional=format(filled * execution, "f"),

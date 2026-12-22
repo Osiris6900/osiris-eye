@@ -6,13 +6,17 @@ never renormalized back up (renormalizing 0.6/0.4 at a 0.4 cap used to
 hand each strategy 50% of budget). Unallocated budget stays unallocated.
 """
 import math
-from decimal import Decimal, ROUND_FLOOR
+from decimal import ROUND_FLOOR, Decimal, localcontext
 from typing import Dict, List
 
 
 def _finite(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) \
-        and math.isfinite(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # huge int is invalid input, never a crash
+        return False
 
 
 def risk_budget(strategies: List[Dict], total_budget: float,
@@ -49,13 +53,19 @@ def risk_budget(strategies: List[Dict], total_budget: float,
     # could lift a single allocation above its capped weight. A budget
     # control must never allocate more than the cap or the total.
     cent = Decimal("0.01")
-    allocations = {
-        k: float((Decimal(str(v)) * Decimal(str(total_budget)))
-                 .quantize(cent, rounding=ROUND_FLOOR))
-        for k, v in weights.items()}
-    allocated = float(sum(Decimal(str(v)) for v in allocations.values()))
-    unallocated = float((Decimal(str(total_budget)) - Decimal(str(allocated)))
-                        .quantize(cent, rounding=ROUND_FLOOR))
+    # Default Decimal context (28 digits) raised InvalidOperation for
+    # budgets >= ~1e26 when quantizing to cents; size precision to the
+    # budget so large-but-finite paper budgets floor instead of crashing.
+    with localcontext() as ctx:
+        ctx.prec = 400
+        allocations = {
+            k: float((Decimal(str(v)) * Decimal(str(total_budget)))
+                     .quantize(cent, rounding=ROUND_FLOOR))
+            for k, v in weights.items()}
+        allocated = float(sum(Decimal(str(v)) for v in allocations.values()))
+        unallocated = float(
+            (Decimal(str(total_budget)) - Decimal(str(allocated)))
+            .quantize(cent, rounding=ROUND_FLOOR))
     return {"allocations": allocations, "weights": weights,
             "allocated": allocated,
             "unallocated": unallocated,
