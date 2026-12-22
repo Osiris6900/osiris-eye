@@ -101,7 +101,17 @@ def test_canonical_values_match_and_corrupt_refresh_withholds_finances(api, tmp_
     assert data["portfolio"]["symbols"] == [{
         "symbol": "BTC-USD", "realized_pnl": "0", "fees": "2",
         "unrealized_pnl": "18", "price_movement": "20",
+        "slippage": None, "fills": 1, "slippage_fill_count": 0,
     }]
+    # Untagged fill: strategy row is explicit, slippage uncovered (#395).
+    assert data["portfolio"]["strategies"] == [{
+        "strategy_id": None, "realized_pnl": "0", "fees": "2",
+        "realized_price_movement": "2", "slippage": None, "fills": 1,
+        "slippage_fill_count": 0,
+    }]
+    assert data["portfolio"]["slippage"] is None
+    assert data["portfolio"]["fill_count"] == 1
+    assert data["portfolio"]["strategy_tagged_fill_count"] == 0
     assert data["portfolio"]["price_movement"] == "20"
     with sqlite3.connect(tmp_path / "paper.sqlite3") as db:
         db.execute("UPDATE paper_exec_meta SET cash='999999'")

@@ -108,15 +108,20 @@ def status(request: Request):
 
 
 def portfolio_attribution(as_of: str) -> dict:
-    """Symbol P&L from the existing paper book. Missing books stay unavailable.
+    """Symbol/strategy P&L from the existing paper book (#395).
 
-    This does not create a ledger, tag a strategy, or estimate slippage.
+    Missing books stay unavailable. This does not create a ledger, tag a
+    strategy, or estimate slippage: strategy rows and slippage come only
+    from tags/references journaled in the canonical ledger, with coverage
+    counts so partial attribution is never presented as complete.
     """
     from ..paper_attribution import paper_book_attribution
 
     blank = {
         "state": "unavailable", "reason": "not_configured", "symbols": [],
         "realized_pnl": None, "fees": None, "unrealized_pnl": None, "price_movement": None,
+        "strategies": [], "slippage": None, "fill_count": 0,
+        "strategy_tagged_fill_count": 0, "slippage_fill_count": 0,
         "strategy_attributed": False, "slippage_attributed": False,
         "reconciled_to_account": False, "live_execution": False,
         "source": "paper_book", "as_of": as_of,
@@ -152,10 +157,24 @@ def portfolio_attribution(as_of: str) -> dict:
             return blank
         symbols.append({key: row.get(key) for key in (
             "symbol", "realized_pnl", "fees", "unrealized_pnl", "price_movement",
+            "slippage", "fills", "slippage_fill_count",
         )})
     view["symbols"] = symbols
-    for key in ("realized_pnl", "fees", "unrealized_pnl", "price_movement"):
+    strategies = []
+    for row in report.get("strategies") or []:
+        if not isinstance(row, dict):
+            blank["reason"] = "attribution_unavailable"
+            return blank
+        strategies.append({key: row.get(key) for key in (
+            "strategy_id", "realized_pnl", "fees", "realized_price_movement",
+            "slippage", "fills", "slippage_fill_count",
+        )})
+    view["strategies"] = strategies
+    for key in ("realized_pnl", "fees", "unrealized_pnl", "price_movement", "slippage"):
         view[key] = report.get(key)
+    for key in ("fill_count", "strategy_tagged_fill_count", "slippage_fill_count"):
+        value = report.get(key)
+        view[key] = value if isinstance(value, int) and not isinstance(value, bool) else 0
     return view
 
 
