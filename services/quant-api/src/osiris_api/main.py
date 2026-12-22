@@ -82,8 +82,6 @@ app.include_router(signed_paper_signal_router)
 app.include_router(intelligence_router)
 from .systems_status_routes import router as systems_status_router
 app.include_router(systems_status_router)
-from .systems_a_routes import router as systems_a_router
-app.include_router(systems_a_router)
 from .dedicated_systems_routes import router as dedicated_systems_router
 app.include_router(dedicated_systems_router)
 from .control_plane.api import router as control_plane_router
@@ -990,6 +988,8 @@ app.include_router(paper_execution_router)
 
 from .admin_routes import router as admin_router
 app.include_router(admin_router)
+from .systems_a_routes import router as systems_a_router
+app.include_router(systems_a_router)
 
 
 # Paper-only market tick ingestion; no external feed connection or order execution.
