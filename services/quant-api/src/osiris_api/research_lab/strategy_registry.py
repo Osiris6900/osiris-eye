@@ -1,0 +1,292 @@
+"""#381 Strategy/model registry: immutable versions, gated promotion,
+shadow deployment, approved rollback and a hash-chained audit log.
+
+This is an in-process primitive, NOT a production registry deployment:
+it proves the lifecycle rules and audit format, and makes no claim
+about durable storage, deployment, or human approval having occurred.
+Evidence is bound by SHA-256 digest (caller-supplied; the digest proves
+which artifact was referenced, not that its contents are genuine —
+verifying evidence content and commissioning a human risk owner remain
+external). ``live_trading_authorized`` is always False; ``paper`` is
+the terminal promotion state and ``live`` is unreachable.
+
+Rules, all fail-closed:
+* A (strategy_id, version) pair is immutable: re-registering it with a
+  different artifact/config digest conflicts; identical re-registration
+  is idempotent. Versions must be pinned (see ``lifecycle``).
+* Promotion to shadow/paper requires backtest (and for paper, shadow)
+  evidence digests, not caller booleans; paper additionally requires a
+  named approver distinct from the actor requesting promotion.
+* At most one version of a strategy may be in ``paper`` at a time.
+* Rollback switches the paper deployment to a version that previously
+  reached paper (never a retired or never-approved version), requires
+  a named actor, a distinct approver and a reason, and moves the
+  displaced version back to ``shadow``.
+* Every register/transition/rollback attempt — allowed or denied — is
+  appended to a hash-chained audit log with a caller-supplied,
+  timezone-aware, non-decreasing timestamp. ``verify_audit`` recomputes
+  the chain; any tampering, reordering or truncation of a copy is
+  detectable against the head hash.
+"""
+import copy
+import hashlib
+import json
+import re
+import threading
+from datetime import datetime
+from typing import Dict, List, Optional
+
+from . import lifecycle
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_GENESIS = "0" * 64
+_MAX_REASON = 512
+
+
+def _is_digest(value) -> bool:
+    return isinstance(value, str) and _SHA256_RE.match(value) is not None
+
+
+def _parse_at(at) -> datetime:
+    if not isinstance(at, str):
+        raise ValueError("timestamp_required")
+    try:
+        stamp = datetime.fromisoformat(at.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError("timestamp_invalid") from None
+    if stamp.tzinfo is None or stamp.utcoffset() is None:
+        raise ValueError("timestamp_must_be_aware")
+    return stamp
+
+
+def _entry_hash(entry: dict) -> str:
+    sealed = {k: v for k, v in entry.items() if k != "entry_hash"}
+    return hashlib.sha256(
+        json.dumps(sealed, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+class StrategyRegistry:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._records: Dict[tuple, dict] = {}
+        self._audit: List[dict] = []
+        self._last_at: Optional[datetime] = None
+
+    # -- audit ---------------------------------------------------------
+    def _append_audit(self, at: str, stamp: datetime, action: str,
+                      strategy_id, version, actor, allowed: bool,
+                      reason: str, detail: dict) -> dict:
+        if self._last_at is not None and stamp < self._last_at:
+            raise ValueError("timestamp_regression")
+        entry = {
+            "seq": len(self._audit),
+            "at": at,
+            "action": action,
+            "strategy_id": strategy_id if lifecycle.is_valid_identifier(strategy_id) else None,
+            "version": version if lifecycle.is_pinned_version(version) else None,
+            "actor": actor if lifecycle.is_valid_identifier(actor) else None,
+            "allowed": allowed,
+            "reason": reason,
+            "detail": detail,
+            "prev_hash": self._audit[-1]["entry_hash"] if self._audit else _GENESIS,
+            "live_trading_authorized": False,
+        }
+        entry["entry_hash"] = _entry_hash(entry)
+        self._audit.append(entry)
+        self._last_at = stamp
+        return copy.deepcopy(entry)
+
+    def audit_log(self) -> List[dict]:
+        with self._lock:
+            return copy.deepcopy(self._audit)
+
+    @staticmethod
+    def verify_audit(entries) -> dict:
+        """Recompute a copied audit chain; detects tamper/reorder/gaps."""
+        if not isinstance(entries, list):
+            return {"valid": False, "reason": "not_a_list",
+                    "live_trading_authorized": False}
+        prev = _GENESIS
+        last_at = None
+        for index, entry in enumerate(entries):
+            try:
+                stamp = _parse_at(entry["at"])
+                if (entry["seq"] != index or entry["prev_hash"] != prev
+                        or entry["entry_hash"] != _entry_hash(entry)
+                        or entry["live_trading_authorized"] is not False
+                        or (last_at is not None and stamp < last_at)):
+                    return {"valid": False, "reason": "chain_broken",
+                            "at_seq": index,
+                            "live_trading_authorized": False}
+            except (KeyError, TypeError, ValueError, AttributeError):
+                return {"valid": False, "reason": "malformed_entry",
+                        "at_seq": index, "live_trading_authorized": False}
+            prev, last_at = entry["entry_hash"], stamp
+        return {"valid": True, "entries": len(entries), "head_hash": prev,
+                "live_trading_authorized": False}
+
+    # -- registry ------------------------------------------------------
+    def register(self, strategy_id, version, *, artifact_sha256,
+                 config_sha256=None, registered_by, at) -> dict:
+        stamp = _parse_at(at)
+        with self._lock:
+            def deny(reason):
+                self._append_audit(at, stamp, "register", strategy_id,
+                                   version, registered_by, False, reason, {})
+                raise ValueError(reason)
+
+            if not lifecycle.is_valid_identifier(strategy_id):
+                deny("strategy_id_invalid")
+            if not lifecycle.is_pinned_version(version):
+                deny("version_not_pinned")
+            if not _is_digest(artifact_sha256):
+                deny("artifact_digest_invalid")
+            if config_sha256 is not None and not _is_digest(config_sha256):
+                deny("config_digest_invalid")
+            if not lifecycle.is_valid_identifier(registered_by):
+                deny("registered_by_required")
+            key = (strategy_id, version)
+            existing = self._records.get(key)
+            if existing is not None:
+                if (existing["artifact_sha256"] != artifact_sha256
+                        or existing["config_sha256"] != config_sha256):
+                    deny("version_immutable_conflict")
+                entry = self._append_audit(
+                    at, stamp, "register", strategy_id, version,
+                    registered_by, True, "already_registered",
+                    {"artifact_sha256": artifact_sha256})
+                return {"strategy_id": strategy_id, "version": version,
+                        "state": existing["state"], "already_registered": True,
+                        "audit_entry": entry, "live_trading_authorized": False}
+            self._records[key] = {
+                "strategy_id": strategy_id, "version": version,
+                "artifact_sha256": artifact_sha256,
+                "config_sha256": config_sha256,
+                "registered_by": registered_by, "registered_at": at,
+                "state": "draft", "ever_paper": False,
+                "backtest_evidence_sha256": None,
+                "shadow_evidence_sha256": None,
+                "approved_by": None,
+            }
+            entry = self._append_audit(
+                at, stamp, "register", strategy_id, version, registered_by,
+                True, "ok", {"artifact_sha256": artifact_sha256,
+                             "config_sha256": config_sha256})
+            return {"strategy_id": strategy_id, "version": version,
+                    "state": "draft", "already_registered": False,
+                    "audit_entry": entry, "live_trading_authorized": False}
+
+    def get(self, strategy_id, version) -> Optional[dict]:
+        with self._lock:
+            record = self._records.get((strategy_id, version))
+            return copy.deepcopy(record) if record is not None else None
+
+    def _paper_version(self, strategy_id) -> Optional[str]:
+        for (sid, version), record in self._records.items():
+            if sid == strategy_id and record["state"] == "paper":
+                return version
+        return None
+
+    def transition(self, strategy_id, version, target, *, actor, at,
+                   reason=None, backtest_evidence_sha256=None,
+                   shadow_evidence_sha256=None, risk_approved=False,
+                   approved_by=None) -> dict:
+        stamp = _parse_at(at)
+        with self._lock:
+            record = self._records.get((strategy_id, version))
+
+            def finish(allowed, why, detail=None):
+                entry = self._append_audit(
+                    at, stamp, "transition", strategy_id, version, actor,
+                    allowed, why,
+                    {"from_state": record["state"] if record else None,
+                     "to_state": target if isinstance(target, str) else None,
+                     **(detail or {})})
+                return {"allowed": allowed, "reason": why,
+                        "strategy_id": strategy_id if lifecycle.is_valid_identifier(strategy_id) else None,
+                        "version": version if lifecycle.is_pinned_version(version) else None,
+                        "state": record["state"] if record else None,
+                        "audit_entry": entry,
+                        "live_trading_authorized": False}
+
+            if record is None:
+                return finish(False, "not_registered")
+            if not lifecycle.is_valid_identifier(actor):
+                return finish(False, "actor_required")
+            if target == "paper" and self._paper_version(strategy_id) not in (None, version):
+                return finish(False, "another_version_in_paper")
+            # Evidence digests, not caller booleans, open the gates.
+            if backtest_evidence_sha256 is not None and not _is_digest(backtest_evidence_sha256):
+                return finish(False, "backtest_evidence_invalid")
+            if shadow_evidence_sha256 is not None and not _is_digest(shadow_evidence_sha256):
+                return finish(False, "shadow_evidence_invalid")
+            verdict = lifecycle.transition(
+                record["state"], target,
+                backtest_passed=backtest_evidence_sha256 is not None,
+                shadow_passed=shadow_evidence_sha256 is not None,
+                risk_approved=risk_approved is True,
+                approved_by=approved_by, version=version,
+                requested_by=actor)
+            if not verdict["allowed"]:
+                return finish(False, verdict["reason"])
+            record["state"] = target
+            if backtest_evidence_sha256 is not None:
+                record["backtest_evidence_sha256"] = backtest_evidence_sha256
+            if shadow_evidence_sha256 is not None:
+                record["shadow_evidence_sha256"] = shadow_evidence_sha256
+            if target == "paper":
+                record["ever_paper"] = True
+                record["approved_by"] = approved_by
+            return finish(True, "ok", {
+                "backtest_evidence_sha256": backtest_evidence_sha256,
+                "shadow_evidence_sha256": shadow_evidence_sha256,
+                "approved_by": approved_by if lifecycle.is_valid_identifier(approved_by) else None,
+                "reason_text": reason if isinstance(reason, str) and len(reason) <= _MAX_REASON else None,
+            })
+
+    def rollback(self, strategy_id, to_version, *, actor, approved_by,
+                 reason, at) -> dict:
+        """Switch paper deployment back to a previously-paper version."""
+        stamp = _parse_at(at)
+        with self._lock:
+            current = self._paper_version(strategy_id)
+            target = self._records.get((strategy_id, to_version))
+
+            def finish(allowed, why):
+                entry = self._append_audit(
+                    at, stamp, "rollback", strategy_id, to_version, actor,
+                    allowed, why,
+                    {"from_version": current, "to_version": to_version
+                     if lifecycle.is_pinned_version(to_version) else None,
+                     "approved_by": approved_by
+                     if lifecycle.is_valid_identifier(approved_by) else None,
+                     "reason_text": reason if isinstance(reason, str)
+                     and 0 < len(reason.strip()) <= _MAX_REASON else None})
+                return {"allowed": allowed, "reason": why,
+                        "strategy_id": strategy_id if lifecycle.is_valid_identifier(strategy_id) else None,
+                        "paper_version": self._paper_version(strategy_id),
+                        "audit_entry": entry,
+                        "live_trading_authorized": False}
+
+            if current is None:
+                return finish(False, "no_paper_deployment")
+            if target is None:
+                return finish(False, "not_registered")
+            if to_version == current:
+                return finish(False, "already_paper_version")
+            if target["state"] == "retired" or not target["ever_paper"]:
+                return finish(False, "rollback_target_not_previously_approved")
+            if not lifecycle.is_valid_identifier(actor):
+                return finish(False, "actor_required")
+            if not lifecycle.is_valid_identifier(approved_by):
+                return finish(False, "approval_required")
+            if actor.casefold() == approved_by.casefold():
+                return finish(False, "separation_of_duties")
+            if not isinstance(reason, str) or not reason.strip() \
+                    or len(reason) > _MAX_REASON:
+                return finish(False, "reason_required")
+            self._records[(strategy_id, current)]["state"] = "shadow"
+            target["state"] = "paper"
+            target["approved_by"] = approved_by
+            return finish(True, "ok")
