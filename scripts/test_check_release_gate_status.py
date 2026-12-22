@@ -4,12 +4,17 @@ import json
 import unittest
 from pathlib import Path
 
+import check_release_gate_status
 from check_release_gate_status import (
     DOC_PATH,
     MANIFEST_PATH,
     ROOT,
+    action_counts,
     collect_facts,
+    discover_cargo_locks,
+    is_shallow_repository,
     validate,
+    validate_commit_bindings,
     validate_document,
     validate_evidence_paths,
 )
@@ -91,6 +96,93 @@ class ReleaseGateInventoryTests(unittest.TestCase):
 
     def test_document_must_repeat_status(self):
         self.assertTrue(any("T02" in error for error in validate_document(self.manifest, "T02 missing")))
+
+    def test_document_counts_must_match_json(self):
+        document = DOC_PATH.read_text(encoding="utf-8")
+        drifted = document.replace(
+            "3 Implemented with evidence / 14 Partial / 3 Remaining",
+            "4 Implemented with evidence / 13 Partial / 3 Remaining",
+        )
+        self.assertNotEqual(drifted, document)
+        errors = validate_document(self.manifest, drifted)
+        self.assertTrue(any("do not match" in error for error in errors))
+
+    def test_document_without_count_claims_is_rejected(self):
+        errors = validate_document(self.manifest, "no counts stated here")
+        self.assertTrue(any("no Implemented/Partial/Remaining counts" in e for e in errors))
+
+    def test_implemented_with_one_bad_evidence_commit_is_rejected(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest["items"][1]["evidence_commits"].append("not-a-sha")
+        errors = validate(manifest, self.facts)
+        self.assertTrue(any("every entry a full SHA" in error for error in errors))
+
+    def test_implemented_without_evidence_entries_is_rejected(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest["items"][1]["evidence"] = []
+        errors = validate(manifest, self.facts)
+        self.assertTrue(any("bound evidence" in error or "CI run URL" in error for error in errors))
+
+    def test_checked_in_commit_bindings_verify(self):
+        errors = validate_commit_bindings(self.manifest, self.facts, ROOT)
+        if is_shallow_repository(ROOT):
+            # Depth-1 checkout (main CI python job): bindings cannot be
+            # verified and must fail closed with the explicit reason. The
+            # fetch-depth: 0 inventory workflow runs this same test with
+            # full history and asserts the empty-error branch below.
+            self.assertEqual(len(errors), 1)
+            self.assertIn("shallow checkout", errors[0])
+        else:
+            self.assertEqual(errors, [])
+
+    def test_shallow_checkout_fails_closed_with_explicit_reason(self):
+        original = check_release_gate_status.is_shallow_repository
+        check_release_gate_status.is_shallow_repository = lambda root=ROOT: True
+        try:
+            errors = validate_commit_bindings(self.manifest, self.facts, ROOT)
+        finally:
+            check_release_gate_status.is_shallow_repository = original
+        self.assertEqual(len(errors), 1)
+        self.assertIn("shallow checkout", errors[0])
+        self.assertIn("fetch-depth: 0", errors[0])
+
+    def test_missing_evidence_commit_fails_closed(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest["items"][0]["evidence_commits"] = ["0" * 40]
+        errors = validate_commit_bindings(manifest, self.facts, ROOT)
+        if is_shallow_repository(ROOT):
+            self.assertTrue(any("shallow checkout" in e for e in errors))
+        else:
+            self.assertTrue(any("T01" in e and "does not exist" in e for e in errors))
+
+    def test_unreachable_advisory_source_commit_fails_closed(self):
+        facts = copy.deepcopy(self.facts)
+        facts["advisory_source_commit"] = "0" * 40
+        errors = validate_commit_bindings(self.manifest, facts, ROOT)
+        if is_shallow_repository(ROOT):
+            self.assertTrue(any("shallow checkout" in e for e in errors))
+        else:
+            self.assertTrue(any("advisory_source_commit" in e for e in errors))
+
+    def test_all_cargo_lockfiles_are_discovered_and_scanned(self):
+        locks = [str(path.relative_to(ROOT)) for path in discover_cargo_locks(ROOT)]
+        self.assertIn("services/p2p-node/fuzz/Cargo.lock", locks)
+        self.assertEqual(self.facts["cargo_lockfiles"], locks)
+        advisory = json.loads((ROOT / "docs" / "P2P_DEPENDENCY_ADVISORIES.json").read_text(encoding="utf-8"))
+        for lock in locks:
+            self.assertIn(lock, advisory["source"]["inputs"])
+        # hickory 0.26.4 exists only in the fuzz lock; it must be visible.
+        self.assertIn("0.26.4", self.facts["cargo_versions"]["hickory-proto"])
+
+    def test_yaml_workflows_are_counted(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            workflows = Path(tmp) / ".github" / "workflows"
+            workflows.mkdir(parents=True)
+            (workflows / "a.yml").write_text("steps:\n  - uses: actions/checkout@" + "a" * 40 + "\n")
+            (workflows / "b.yaml").write_text("steps:\n  - uses: actions/setup-python@v5\n")
+            files, pinned, mutable = action_counts(Path(tmp))
+            self.assertEqual((files, pinned, mutable), (2, 1, 1))
 
 
 if __name__ == "__main__":

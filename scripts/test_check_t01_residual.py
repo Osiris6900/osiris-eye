@@ -70,6 +70,12 @@ class T01ResidualTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             residual.paste_in_report(bad)
 
+    def test_all_cargo_lockfiles_are_checked_for_paste(self):
+        locks = [str(path.relative_to(ROOT)) for path in residual.discover_locks(ROOT)]
+        self.assertIn("services/p2p-node/fuzz/Cargo.lock", locks)
+        self.assertEqual(len(locks), len(set(locks)))
+        self.assertTrue(all(lock.endswith("Cargo.lock") for lock in locks))
+
 
 if __name__ == "__main__":
     unittest.main()
