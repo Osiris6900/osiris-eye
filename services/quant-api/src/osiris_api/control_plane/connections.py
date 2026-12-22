@@ -42,8 +42,9 @@ def validate_preferences(value):
 
 
 class Connections:
-    def __init__(self, db: Database, *, environ=None, transport=None):
+    def __init__(self, db: Database, *, environ=None, transport=None, keyless_gateway=None):
         self.db, self.environ, self.transport = db, os.environ if environ is None else environ, transport
+        self.keyless_gateway = keyless_gateway
 
     def _read(self, conn):
         row = conn.execute("SELECT version,body FROM cp_documents WHERE collection='connection-options' AND id='current'").fetchone()
@@ -65,10 +66,12 @@ class Connections:
         if current["preferences"]["broker"] == "alpaca-paper":
             readiness = ("disabled" if self.environ.get("OSIRIS_ALPACA_PAPER_ENABLED") != "1" else
                          "configured_unverified" if self._configured() else "credentials_required")
+        from ..keyless_connection import provenance
         return {"schema": "osiris.connection-options.v1", **current,
                 "data_providers": list(PROVIDERS), "brokers": list(BROKERS),
                 "broker_readiness": readiness, "live_execution": False,
-                "broker_order_submitted": False, "connection_verified": False}
+                "broker_order_submitted": False, "connection_verified": False,
+                "keyless_provenance": provenance(current["preferences"]["data_provider"])}
 
     def save(self, preferences, *, expected_version):
         value = validate_preferences(preferences)
@@ -82,6 +85,23 @@ class Connections:
                    and not is_placeholder_secret(self.environ[name])
                    and all(33 <= ord(c) <= 126 for c in self.environ[name])
                    for name in ("OSIRIS_ALPACA_PAPER_API_KEY", "OSIRIS_ALPACA_PAPER_API_SECRET"))
+
+    def test_keyless(self, *, expected_version):
+        """Probe the selected keyless provider; ghost mode only, read-only."""
+        if type(expected_version) is not int or not 0 <= expected_version <= 1_000_000_000:
+            raise ValueError("invalid_connection_version")
+        with self.db.transaction() as conn:
+            current = self._read(conn)
+            if current["version"] != expected_version:
+                raise ValueError("version_conflict")
+            if current["preferences"]["mode"] != "ghost":
+                raise ValueError("ghost_mode_not_selected")
+            from ..keyless_connection import probe_keyless
+            result = probe_keyless(
+                current["preferences"]["data_provider"],
+                gateway=self.keyless_gateway,
+            )
+            return {**result, "version": current["version"]}
 
     def test_broker(self, *, expected_version):
         if type(expected_version) is not int or not 0 <= expected_version <= 1_000_000_000:
