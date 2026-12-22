@@ -282,16 +282,20 @@ def _promoted(tmp_path):
 def test_sealed_point_in_time_signal_reproduces_and_detects_backfill(tmp_path):
     db, lineage, report, record, public = _promoted(tmp_path)
     service = ModelService(db)
-    signal = service.predict_promoted_from_store("champion", "BTC", 1_300, now_ms=NOW)
+    # as_of sits between the 1_300 event (value 3.0) and the next stored
+    # event at 1_400, so a backfill landing in between changes the vector
+    # serving selects for this as_of. (At as_of == 1_300 exactly, no
+    # admissible backfill could supersede the 1_300 event itself.)
+    signal = service.predict_promoted_from_store("champion", "BTC", 1_350, now_ms=NOW)
     assert signal["feature_values"] == [3.0]
-    assert signal["feature_sources"]["features"]["x"]["available_ms"] <= 1_300
+    assert signal["feature_sources"]["features"]["x"]["available_ms"] <= 1_350
     assert signal["point_in_time_enforced"] is True
     assert signal["time_provenance_independently_verified"] is False
     assert signal["reviewer_key_sha256"] == reviewer_key_sha256(public)
     assert signal["report_sha256"] == report["report_sha256"]
     assert signal["live_trading_authorized"] is False
     # Same inputs reproduce the identical seal.
-    again = service.predict_promoted_from_store("champion", "BTC", 1_300, now_ms=NOW)
+    again = service.predict_promoted_from_store("champion", "BTC", 1_350, now_ms=NOW)
     assert again == signal
     verified = service.verify_promoted_signal(signal, now_ms=NOW)
     assert verified["reproduced"] is True
@@ -299,8 +303,11 @@ def test_sealed_point_in_time_signal_reproduces_and_detects_backfill(tmp_path):
     tampered = {**signal, "prediction": signal["prediction"] + 1.0}
     with pytest.raises(ValueError, match="model_signal_digest_mismatch"):
         service.verify_promoted_signal(tampered, now_ms=NOW)
-    # A late backfill that changes the point-in-time vector is detected.
-    FeatureStore(db).put("x", "BTC", 1_250, 1_250, 99.0, f"{999:064x}")
+    # A late backfill that changes the point-in-time vector is detected:
+    # event/available 1_325 is after the sealed 1_300 source and at or
+    # before as_of 1_350, so serving now selects 99.0 for the same as_of.
+    FeatureStore(db).put("x", "BTC", 1_325, 1_325, 99.0, f"{999:064x}")
+    assert FeatureStore(db).vector("BTC", ["x"], 1_350)["values"] == [99.0]
     with pytest.raises(ValueError, match="model_signal_not_reproducible"):
         service.verify_promoted_signal(signal, now_ms=NOW)
 
