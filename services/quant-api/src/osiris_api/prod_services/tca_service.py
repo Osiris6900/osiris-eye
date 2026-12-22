@@ -22,10 +22,15 @@ _FUTURE_SKEW_SECONDS = 300
 
 
 def _number(name, value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) \
-            or not math.isfinite(float(value)):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a finite number")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # huge int: invalid input, never a crash
+        raise ValueError(f"{name} must be a finite number") from None
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be a finite number")
+    return number
 
 
 def _validate_evidence(evidence, k, now):
@@ -43,8 +48,14 @@ def _validate_evidence(evidence, k, now):
             or samples < _MIN_SAMPLES:
         reasons.append("sample_count_below_minimum")
     fitted_k = evidence.get("fitted_k")
-    if isinstance(fitted_k, bool) or not isinstance(fitted_k, (int, float)) \
-            or not math.isfinite(float(fitted_k)) or float(fitted_k) <= 0:
+    try:
+        fitted_k_value = float(fitted_k) \
+            if isinstance(fitted_k, (int, float)) \
+            and not isinstance(fitted_k, bool) else None
+    except OverflowError:
+        fitted_k_value = None
+    if fitted_k_value is None or not math.isfinite(fitted_k_value) \
+            or fitted_k_value <= 0:
         reasons.append("fitted_k_invalid")
     elif not math.isclose(float(fitted_k), k, rel_tol=1e-9, abs_tol=1e-12):
         # Evidence for a different k does not calibrate the k actually used.
@@ -98,13 +109,18 @@ def tca_estimate(qty: float, adv: float, sigma: float, k: float = 0.5,
         raise ValueError("now must be a timezone-aware datetime")
     reasons, echo = _validate_evidence(calibration_evidence, k, now)
     calibrated = not reasons
-    impact = k * sigma * math.sqrt(qty / adv)
+    participation = qty / adv
+    impact = k * sigma * math.sqrt(participation)
+    if not (math.isfinite(participation) and math.isfinite(impact)):
+        # Finite inputs can still overflow (qty/adv, k*sigma): an inf
+        # impact_bps is not a publishable cost estimate.
+        raise ValueError("tca result is not finite")
     return {
         "impact_bps": impact * 1e4,
-        "participation": qty / adv,
-        "participation_exceeds_adv": qty / adv > 1,
+        "participation": participation,
+        "participation_exceeds_adv": participation > 1,
         "model_validity": ("extrapolated_participation_above_adv"
-                           if qty / adv > 1 else "research_heuristic"),
+                           if participation > 1 else "research_heuristic"),
         "k_used": k,
         "model": "square_root_impact",
         "calibrated": calibrated,

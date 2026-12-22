@@ -8,7 +8,7 @@ merely a version number and an empty ``packages`` mapping.
 
 The gate also fails closed on lockfiles it does not know about: a new
 ``Cargo.lock``/``package-lock.json`` (e.g. for the currently unlocked
-``apps/angel-desktop`` manifest) must be added here, to the advisory
+a new desktop manifest) must be added here, to the advisory
 scan, and to the SBOM before it can land, instead of silently shipping
 an uninventoried dependency graph. Registry Cargo packages must carry
 a SHA-256 checksum (path packages legitimately have none), npm
@@ -23,6 +23,7 @@ from pathlib import Path
 import tomllib
 
 REQUIRED = (
+    "apps/angel-desktop/Cargo.lock",
     "services/p2p-node/Cargo.lock",
     "services/p2p-node/fuzz/Cargo.lock",
     "crates/native-feed/Cargo.lock",

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -47,7 +48,13 @@ class EncryptedBackupTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.enc.stat().st_mode), 0o600)
         out = self.root / "restored.sqlite3"
         rinfo = restore_file(self.enc, out, KEY)
-        self.assertEqual(out.read_bytes(), self.plain)
+        # Online-backup snapshot bytes may differ from the source file
+        # (change counter); content and recorded hash must match.
+        self.assertEqual(hashlib.sha256(out.read_bytes()).hexdigest(),
+                         info["plaintext_sha256"])
+        with sqlite3.connect(str(out)) as conn:
+            self.assertEqual(conn.execute("SELECT v FROM t").fetchall(),
+                             [("paper-only",)])
         self.assertEqual(rinfo["plaintext_sha256"], info["plaintext_sha256"])
         self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
 
@@ -99,6 +106,58 @@ class EncryptedBackupTests(unittest.TestCase):
             backup_file(bad, self.root / "bad.enc", KEY)
         self.assertFalse((self.root / "bad.enc").exists())
 
+    def test_wal_committed_rows_are_in_backup(self):
+        # Regression: raw main-file bytes miss committed WAL rows.
+        wal_db = self.root / "wal.sqlite3"
+        conn = sqlite3.connect(str(wal_db))
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("CREATE TABLE t (v TEXT)")
+            conn.execute("INSERT INTO t VALUES ('wal-only-row')")
+            conn.commit()
+            self.assertNotIn(b"wal-only-row", wal_db.read_bytes())
+            backup_file(wal_db, self.enc, KEY)
+        finally:
+            conn.close()
+        out = self.root / "wal-restored.sqlite3"
+        restore_file(self.enc, out, KEY)
+        with sqlite3.connect(str(out)) as restored:
+            self.assertEqual(
+                restored.execute("SELECT v FROM t").fetchall(),
+                [("wal-only-row",)])
+
+    def test_crafted_header_missing_fields_fails_closed(self):
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from encrypted_backup import key_fingerprint
+        header = {"schema": "osiris.encrypted-backup.v1",
+                  "cipher": "AES-256-GCM", "key_id": key_fingerprint(KEY),
+                  "live_trading_authorized": False}
+        hb = json.dumps(header, sort_keys=True).encode()
+        prefix = MAGIC + struct.pack(">I", len(hb)) + hb
+        nonce = os.urandom(12)
+        blob = prefix + nonce + AESGCM(KEY).encrypt(nonce, self.plain, prefix)
+        with self.assertRaises(BackupError):
+            decrypt_backup(blob, KEY)
+
+    def test_appended_bytes_and_claimed_sqlite_rejected(self):
+        backup_file(self.db, self.enc, KEY)
+        with self.assertRaises(BackupError):
+            decrypt_backup(self.enc.read_bytes() + b"x", KEY)
+        fake = self.root / "fake.sqlite3"
+        fake.write_bytes(b"not a database at all")
+        with self.assertRaises(BackupError):
+            backup_file(fake, self.root / "fake.enc", KEY)
+        self.assertFalse((self.root / "fake.enc").exists())
+
+    def test_key_file_symlink_rejected(self):
+        kf = self.root / "real-key.txt"
+        kf.write_text(base64.b64encode(KEY).decode())
+        kf.chmod(0o600)
+        link = self.root / "link-key.txt"
+        link.symlink_to(kf)
+        with self.assertRaises(BackupError):
+            load_key(link)
+
     def test_verify_writes_nothing(self):
         backup_file(self.db, self.enc, KEY)
         before = sorted(p.name for p in self.root.iterdir())
@@ -148,7 +207,9 @@ class EncryptedBackupTests(unittest.TestCase):
         subprocess.run([sys.executable, str(script), "restore", str(self.enc),
                         str(out), "--key-file", str(kf)],
                        check=True, capture_output=True, env=env)
-        self.assertEqual(out.read_bytes(), self.plain)
+        with sqlite3.connect(str(out)) as conn:
+            self.assertEqual(conn.execute("SELECT v FROM t").fetchall(),
+                             [("paper-only",)])
         # No key anywhere -> nonzero, no output.
         out2 = self.root / "restored2.sqlite3"
         proc = subprocess.run(
@@ -164,7 +225,7 @@ class VerifyEncryptedDrArtifactsTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         db = self.root / "src.sqlite3"
-        plain = make_sqlite(db)
+        make_sqlite(db)
         self.enc = self.root / "local-paper-backup.sqlite3.enc"
         info = backup_file(db, self.enc, KEY)
         db.unlink()
@@ -188,8 +249,8 @@ class VerifyEncryptedDrArtifactsTests(unittest.TestCase):
             "backup_file": "local-paper-backup.sqlite3.enc",
             "backup_sha256": hashlib.sha256(
                 self.enc.read_bytes()).hexdigest(),
-            "backup_plaintext_sha256": hashlib.sha256(plain).hexdigest(),
-            "restored_plaintext_sha256": hashlib.sha256(plain).hexdigest(),
+            "backup_plaintext_sha256": info["plaintext_sha256"],
+            "restored_plaintext_sha256": info["plaintext_sha256"],
             "fills_at_backup": 1, "fills_before_failure": 2,
             "fills_restored": 1,
             "rto_measured_s_local_only": 0.05,
@@ -239,6 +300,12 @@ class VerifyEncryptedDrArtifactsTests(unittest.TestCase):
         self._write()
         (self.root / "sha256-manifest.txt").write_text("0" * 64 + "  x\n")
         self.assertIn("manifest_mismatch", verify(self.root))
+
+
+    def test_nan_rto_rejected(self):
+        self.report["rto_measured_s_local_only"] = float("nan")
+        self._write()
+        self.assertTrue(any("rto" in e for e in verify(self.root)))
 
 
 class ShellHarnessTests(unittest.TestCase):

@@ -11,6 +11,7 @@ authorizes live trading.
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from urllib.parse import quote, urlsplit
@@ -52,9 +53,14 @@ class KubernetesTarget:
         ):
             raise ValueError("https_kubernetes_origin_required")
         parsed = urlsplit(api_origin)
+        try:
+            port = parsed.port
+        except ValueError:
+            raise ValueError("https_kubernetes_origin_required") from None
         if (
             parsed.scheme != "https"
             or not parsed.hostname
+            or (port is not None and not 1 <= port <= 65535)
             or parsed.username
             or parsed.password
             or parsed.path not in ("", "/")
@@ -71,9 +77,17 @@ class KubernetesTarget:
         if (
             not isinstance(token, str)
             or not token.strip()
+            or len(token) > 8192
             or any(ord(c) < 33 or ord(c) == 127 for c in token)
         ):
             raise ValueError("kubernetes_token_required")
+        # Kubernetes namespaces/deployments are lowercase DNS labels;
+        # identifier() alone would accept "Prod_NS" targets that can
+        # never exist and would only fail mid-rollout.
+        for label in (namespace, deployment):
+            if not isinstance(label, str) or not re.fullmatch(
+                    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label):
+                raise ValueError("kubernetes_dns_label_required")
         self.transport, self.token, self.container = transport, token, identifier(container)
         self.namespace = identifier(namespace)
         self.deployment = identifier(deployment)
@@ -112,6 +126,8 @@ class KubernetesTarget:
             or not _is_int(generation)
             or generation < 0
             or not _is_int(observed)
+            or observed > generation
+            or generation < 1
             or any(not _is_int(v) or v < 0 for v in counts.values())
         ):
             raise ValueError("invalid_deployment_state")
@@ -250,8 +266,11 @@ class RolloutController:
         ):
             raise ValueError("signed_research_release_required")
         now = self.clock()
-        if not isinstance(now, (int, float)) or isinstance(now, bool):
-            raise ValueError("untrusted_clock")  # noqa: TRY004 - uniform fail-closed error type
+        if (not isinstance(now, (int, float)) or isinstance(now, bool)
+                or not math.isfinite(now)):
+            # NaN compares False against both expiry bounds, so a NaN
+            # clock would have waved an expired release through.
+            raise ValueError("untrusted_clock")
         if release["expires_at"] <= now:
             raise ValueError("signed_release_expired")
         if release["expires_at"] > now + MAX_RELEASE_TTL_SECONDS:
@@ -278,9 +297,16 @@ class RolloutController:
         state_doc = self.db.get("rollout-state", "production")
         state_version = 0 if state_doc is None else state_doc["version"]
         state_value = {} if state_doc is None else state_doc["value"]
-        highest_claimed = state_value.get("highest_claimed_sequence", 0) \
-            if isinstance(state_value, dict) else None
-        if not _is_int(highest_claimed) or release["sequence"] <= highest_claimed:
+        if not isinstance(state_value, dict) or set(state_value) - {
+                "highest_claimed_sequence", "highest_promoted_sequence"}:
+            raise ValueError("release_state_corrupt")
+        highest_claimed = state_value.get("highest_claimed_sequence", 0)
+        highest_promoted = state_value.get("highest_promoted_sequence", 0)
+        if (not _is_int(highest_claimed) or highest_claimed < 0
+                or not _is_int(highest_promoted) or highest_promoted < 0
+                or highest_promoted > highest_claimed):
+            raise ValueError("release_state_corrupt")
+        if release["sequence"] <= highest_claimed:
             # Anti-downgrade: an old signed release (e.g. for a since-patched
             # image) can never be replayed after a newer one was claimed.
             raise ValueError("release_sequence_not_monotonic")
@@ -293,8 +319,7 @@ class RolloutController:
                 "rollout-state", "production",
                 {
                     "highest_claimed_sequence": release["sequence"],
-                    "highest_promoted_sequence": state_value.get(
-                        "highest_promoted_sequence", 0) if isinstance(state_value, dict) else 0,
+                    "highest_promoted_sequence": highest_promoted,
                 },
                 expected_version=state_version,
             )
@@ -314,9 +339,11 @@ class RolloutController:
             "live_execution": False,
             "live_trading_authorized": False,
         }
+        applied = []
         try:
             if not self._kill_switch_ok():
                 raise ValueError("kill_switch_not_armed")
+            applied.append((self.canary, old_canary))
             self.canary.apply(release["image"], 1)
             if not self._wait_ready(self.canary, {"image": release["image"], "replicas": 1}):
                 raise ValueError("canary_readiness_timeout")
@@ -324,6 +351,7 @@ class RolloutController:
                 raise ValueError("canary_health_failed")
             if not self._kill_switch_ok():
                 raise ValueError("kill_switch_not_armed")
+            applied.append((self.production, original))
             self.production.apply(release["image"], original["replicas"])
             if not self._wait_ready(self.production, {
                 "image": release["image"], "replicas": original["replicas"],
@@ -339,9 +367,33 @@ class RolloutController:
             outcome = {**base, "status": "promoted", "image": release["image"]}
         except Exception:  # noqa: BLE001 - any target failure requires best-effort rollback
             restored = True
-            # Try both targets even if one rollback request fails. An accepted
-            # PATCH is not proof that the prior workload has actually recovered.
-            for target, expected in ((self.production, original), (self.canary, old_canary)):
+            # Roll back only targets this rollout actually applied to
+            # (an apply that raised may still have landed, so it counts).
+            # Re-applying the untouched production image after a pre-canary
+            # kill-switch trip is needless disruption of a healthy target.
+            # Try every applied target even if one rollback request fails.
+            # An accepted PATCH is not proof the workload has recovered.
+            rollback = list(reversed(applied))
+            applied_ids = {id(target) for target, _ in applied}
+            for target, expected in ((self.production, original),
+                                     (self.canary, old_canary)):
+                if id(target) in applied_ids:
+                    continue
+                # Untouched by us: verify it still matches the pre-rollout
+                # state instead of re-applying; only a diverged target
+                # (external change mid-rollout) needs an actual rollback.
+                try:
+                    current = target.state()
+                except Exception:  # noqa: BLE001 - unverifiable is not recovered
+                    restored = False
+                    continue
+                if (not isinstance(current, dict)
+                        or current.get("image") != expected["image"]
+                        or current.get("replicas") != expected["replicas"]
+                        or (expected["replicas"] > 0
+                            and current.get("ready") is not True)):
+                    rollback.append((target, expected))
+            for target, expected in rollback:
                 try:
                     target.apply(expected["image"], expected["replicas"])
                     if not self._wait_ready(target, expected):

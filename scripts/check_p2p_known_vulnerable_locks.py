@@ -26,12 +26,16 @@ FLOORS = (
     ("snow", "0.10.2", "RUSTSEC-2026-0626"),
     ("curve25519-dalek", "5.1.0", "RUSTSEC-2026-0620"),
     ("serde_json", "1.0.157", "RUSTSEC-2026-0649 / RUSTSEC-2026-0650 / RUSTSEC-2026-0659"),
+    # webbrowser entered via egui-winit in eframe 0.27; fixed in 1.2.2
+    # (checked against api.osv.dev on 2026-12-22). eframe 0.38 drops it.
+    ("webbrowser", "1.2.2", "RUSTSEC-2026-0257 / GHSA-2ph8-5cr8-hr33"),
 )
 CARGO_REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 # Every Cargo.lock in the tree: invoking the ratchet on one repo lock
 # checks all of them, so a vulnerable version cannot hide in a lock the
 # workflow does not name explicitly.
 KNOWN_LOCKS = (
+    "apps/angel-desktop/Cargo.lock",
     "services/p2p-node/Cargo.lock",
     "services/p2p-node/fuzz/Cargo.lock",
     "crates/native-feed/Cargo.lock",
@@ -43,6 +47,9 @@ KNOWN_LOCKS = (
 # pastey), so any locked paste version is now blocked, not just reviewed.
 BLOCKED_ANY_VERSION = {
     "paste": "RUSTSEC-2024-0436 (unmaintained; no fixed crates.io release)",
+    # ttf-parser entered via ab_glyph/epaint in eframe 0.27; unmaintained
+    # with no fixed release. eframe 0.38 uses skrifa/read-fonts instead.
+    "ttf-parser": "RUSTSEC-2026-0192 (unmaintained; no fixed crates.io release)",
 }
 
 
