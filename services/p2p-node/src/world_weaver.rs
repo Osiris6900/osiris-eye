@@ -69,7 +69,11 @@ impl WorldWeaver {
         (v >> 11) as f64 / (1u64 << 53) as f64 // [0, 1)
     }
 
-    pub fn next_event(&mut self) -> MarketEvent {
+    /// Next synthetic event, or `Err` (fail closed, never panic) when the
+    /// configured symbol or the simulated price violates the paper-only
+    /// invariants -- e.g. an empty/oversized symbol from operator config
+    /// or a start price so large the drift overflows to infinity.
+    pub fn next_event(&mut self) -> Result<MarketEvent, String> {
         let noise = self.next_unit() - 0.5; // [-0.5, 0.5)
         let (drift_pct, quantity) = match self.scenario {
             Scenario::Trend => (0.02 + noise * 0.10, 1.0 + self.next_unit() * 9.0),
@@ -86,7 +90,7 @@ impl WorldWeaver {
             Scenario::LiquidityDrought => (noise * 1.20, self.next_unit() * 0.05),
         };
         self.price = (self.price * (1.0 + drift_pct / 100.0)).max(1e-9);
-        self.step += 1;
+        self.step = self.step.saturating_add(1);
         MarketEvent::new(
             Source::WorldWeaver,
             "synthetic",
@@ -96,7 +100,6 @@ impl WorldWeaver {
             self.step, // synthetic step counter, not wall-clock time
             true,
         )
-        .expect("simulated event satisfies paper-only/synthetic invariants")
     }
 
     pub fn scenario(&self) -> Scenario {
@@ -118,7 +121,10 @@ pub async fn run_world_weaver(
         if count.is_some_and(|limit| sent >= limit) {
             break;
         }
-        if tx.send(weaver.next_event()).await.is_err() {
+        // Fail closed: an invalid synthetic event stops the producer
+        // instead of panicking or emitting a non-conforming tick.
+        let Ok(event) = weaver.next_event() else { break };
+        if tx.send(event).await.is_err() {
             break;
         }
         sent += 1;
@@ -138,7 +144,7 @@ mod tests {
         let mut a = WorldWeaver::new(Scenario::Shock, "BTCUSDT", 100.0, 42);
         let mut b = WorldWeaver::new(Scenario::Shock, "BTCUSDT", 100.0, 42);
         for _ in 0..50 {
-            let (ea, eb) = (a.next_event(), b.next_event());
+            let (ea, eb) = (a.next_event().unwrap(), b.next_event().unwrap());
             assert_eq!(ea, eb);
             assert!(ea.synthetic && ea.paper_only && !ea.live_trading_authorized);
             assert_eq!(ea.venue, "synthetic");
@@ -149,7 +155,7 @@ mod tests {
     #[test]
     fn shock_scenario_actually_drops() {
         let mut w = WorldWeaver::new(Scenario::Shock, "BTCUSDT", 100.0, 7);
-        let prices: Vec<f64> = (0..35).map(|_| w.next_event().price).collect();
+        let prices: Vec<f64> = (0..35).map(|_| w.next_event().unwrap().price).collect();
         assert!(prices[30] < prices[29] * 0.95, "shock step must drop >5%");
     }
 
@@ -169,5 +175,40 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 5);
+    }
+
+    #[test]
+    fn invalid_symbol_fails_closed_instead_of_panicking() {
+        // Symbol comes from operator config (OSIRIS_WORLD_WEAVER_SYMBOL);
+        // empty/oversized values previously hit expect() and panicked.
+        for symbol in ["", "X".repeat(33).as_str()] {
+            let mut w = WorldWeaver::new(Scenario::Trend, symbol, 100.0, 1);
+            assert_eq!(w.next_event().unwrap_err(), "invalid_symbol_or_venue");
+        }
+    }
+
+    #[test]
+    fn overflowing_price_fails_closed_instead_of_panicking() {
+        let mut w = WorldWeaver::new(Scenario::Trend, "BTCUSDT", f64::MAX, 1);
+        for _ in 0..10 {
+            match w.next_event() {
+                Ok(event) => assert!(event.price.is_finite() && event.price > 0.0),
+                Err(reason) => assert_eq!(reason, "invalid_price"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn run_emits_nothing_on_invalid_config() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let sent = run_world_weaver(
+            WorldWeaver::new(Scenario::Trend, "", 100.0, 1),
+            tx,
+            Duration::ZERO,
+            Some(5),
+        )
+        .await;
+        assert_eq!(sent, 0);
+        assert!(rx.recv().await.is_none());
     }
 }

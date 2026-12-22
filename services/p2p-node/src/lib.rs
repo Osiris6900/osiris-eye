@@ -3,6 +3,10 @@
 //! The swarm stays in the node binary. This library exposes the real receipt
 //! checks, application message decoders, and the authenticated spool so a test
 //! or fuzzer can drive them without mocking verification.
+//!
+//! Production code must fail closed with errors, never panic on
+//! untrusted input: unwrap/expect are denied outside tests.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod header_hygiene;
 pub mod seraphim_monitor;

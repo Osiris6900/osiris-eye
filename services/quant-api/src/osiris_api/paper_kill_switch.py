@@ -22,7 +22,12 @@ the legacy default for execution:
   existing persisted-account-switch default until the operator opts in
   by setting the variable; making unset halt execution too is an
   operator decision that would stop every existing paper deployment
-  that never set the variable.
+  that never set the variable. The same explicit-engage reading also
+  blocks the paper approval helpers that take a caller-supplied
+  kill-switch flag (``paper_workflow.evaluate_paper_workflow`` and
+  ``paper_execution_gate.authorize_paper_order``, hence the ghost
+  router): a caller claiming the switch is off cannot override an
+  operator who explicitly engaged it.
 
 Caller-supplied fields can never disengage either reading. Paper-only:
 neither reading can authorize live trading.

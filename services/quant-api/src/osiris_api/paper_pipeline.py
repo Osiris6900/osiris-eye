@@ -220,6 +220,7 @@ def run_paper_pipeline(
         daily_pnl=float(context["daily_pnl"]), limits=RiskLimits(**context["limits"]),
         kill_switch_active=context["kill_switch_active"],
         market_data_fresh=True, risk_service_available=True,
+        as_of=decision_time.isoformat(),
     )
     existing = execution.get_paper_order(run_id)
     if existing is not None:

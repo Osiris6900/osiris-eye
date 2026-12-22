@@ -40,6 +40,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(event) = rx.recv().await {
         println!("{}", serde_json::to_string(&event)?);
     }
-    producer.await?;
+    let sent = producer.await?;
+    if sent != count {
+        return Err(format!(
+            "world_weaver emitted {sent} of {count} events (invalid symbol/config?)"
+        )
+        .into());
+    }
     Ok(())
 }

@@ -211,6 +211,7 @@ def execute_receipted_observation(
         kill_switch_active=context["kill_switch_active"],
         market_data_fresh=True,
         risk_service_available=risk_service_available,
+        as_of=current.isoformat(),
     )
     trace_id = "receipt-paper-" + digest(
         {"strategy": strategy_id, "observation_key": observation_key}
