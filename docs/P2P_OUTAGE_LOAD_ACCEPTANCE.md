@@ -81,6 +81,20 @@ and `production_readiness_evidence` remain false. The release gate stays open
 until an actual final-candidate run and its sanitized retained artifact exist;
 no such run is created by this offline checker.
 
+## Agent shutdown and process evidence
+
+An agent reports `finished` only after it has terminated and reaped its node
+processes and drained their output readers. Shutdown closes node stdin before
+SIGTERM, uses shared cohort deadlines, and prevents repeat TERM/HUP signals from
+interrupting parent waits. An undrained reader or unreaped node fails cleanup.
+The controller allows parent-managed cleanup before a bounded group-kill fallback.
+
+`scripts/test_p2p_soak_cleanup.py` checks the real process contract with a small
+local run. Its Linux subreaper records any adopted orphan as a failure and reaps
+it for test hygiene; it does not turn a cleanup failure into a pass. This test
+and the ordinary lifecycle unit tests supplement the retained measurement.
+They do not establish independent-host capacity or release acceptance.
+
 ## Run the encrypted soak on GitHub runners
 
 The existing two-host E2EE workflow has an opt-in `soak` input:
@@ -162,11 +176,16 @@ pauses its scheduled workload until every publisher recovers. Historical results
 retain that mode. They do not measure delivery of traffic submitted during an outage.
 
 For a new controlled run, `run_p2p_soak.py --traffic-during-outage` continues its
-scheduled workload while the recipient is stopped and reconnecting. It neither
-drains before the stop nor retries or replaces submitted observations. Every
-workload record retains its controller monotonic publish time, observed delivery
-time/count, loss at the observation cutoff and duplicate deliveries observed
-before that cutoff. The controller stops consuming events after every agent
+scheduled workload while the recipient is stopped and reconnecting. It does not
+drain before the stop and the controller never resubmits a workload observation.
+With the separate `--publisher-outbound-queue` option, a publisher may retry only
+attempts that definitely were not sent. Every workload record retains its
+controller monotonic publish time, observed delivery time/count, loss at the
+observation cutoff, duplicate deliveries observed before that cutoff and the
+number of definitely-unsent retry-processing claims. Retry events are accepted
+only for a tracked canonical observation digest on its original source host;
+accepted or ambiguous sends are never reissued by the queue. A retry claim is not
+proof of network transmission. Aggregate and per-record retry totals must match. The controller stops consuming events after every agent
 reports finished; later or undrained events are not claimed. Post-restart delivery
 of outage publications is counted separately from ordinary post-restart traffic.
 The scheduler is best effort: stop acknowledgement and event processing can delay
@@ -176,6 +195,11 @@ Host B decryption events for a tracked digest can count as a delivery. The repor
 publisher-recovery windows. An aborted exercise retains pending-at-abort records
 rather than declaring their permanent loss.
 
+Offline consistency checks reject workload delivery timestamps inside confirmed
+sink downtime, allowing one millisecond at clock boundaries for truncation. They
+also apply the unchanged 30-second recovery limit to the declared recovery of
+every publisher; one fast probe cannot substitute for recovery of the other peers.
+
 The existing capacity workflow exposes this only as an explicit manual option:
 
 ```bash
@@ -183,10 +207,18 @@ gh workflow run p2p-capacity.yml --repo Osiris6900/osiris-eye --ref REVIEWED_BRA
   -f sustained_100=true -f traffic_during_outage=true
 ```
 
+The queue remediation is exercised locally with
+`run_p2p_soak.py --publisher-outbound-queue` (optionally with
+`--node-worker-threads 1`). These settings do not relax the delivery, latency,
+recovery or memory policy and require a new run. The capacity workflow does
+not expose a `publisher_outbound_queue` input yet; that workflow wiring is
+still pending and no such workflow run is claimed here.
+
 The command needs normal authorized GitHub Actions access and the already
 configured private test-overlay secret. It does not provision independent
 staging hosts. `traffic_during_outage=true` without `sustained_100=true` is refused.
-The three short baseline sweeps retain their drained-restart behavior.
+The queue also requires traffic-on mode. The three short baseline sweeps retain
+their drained-restart behavior.
 
 The predeclared zero-loss and latency limits are unchanged. This diagnostic may
 fail them: disconnected Gossipsub publication is not a durable resend mechanism.

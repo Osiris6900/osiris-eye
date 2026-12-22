@@ -13,7 +13,7 @@ mod net_guard;
 use osiris_p2p_node::revocation::{apply_synced_revocation, apply_synced_revocations, decode_sync_message_bytes, RevocationRegistry, RevocationSyncMessage, SignedRevocationRecord, SyncedRevocation};
 use osiris_p2p_node::identity_file::{read_private_file, write_new_private_file};
 use rejection_log::RejectionLogThrottle;
-use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, screen_encrypted_envelope, verify_key_binding, TransportKeyPair};
+use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, screen_encrypted_envelope, verify_key_binding, TransportKeyPair};
 use osiris_p2p_node::observation::{parse_observation, ObservationEnvelope, MAX_OBSERVATION_BYTES};
 use osiris_p2p_node::observation_policy;
 use osiris_p2p_node::wire_decode::{decode_delivery_receipt, decode_encrypted_envelope, decode_key_binding, screen_key_binding_handshake};
@@ -34,6 +34,10 @@ macro_rules! emit {
         let _ = std::io::stdout().flush();
     }};
 }
+
+mod outbound_publish;
+
+use osiris_p2p_node::outbound_queue::{OutboundQueue, MAX_QUEUE_AGE_SECONDS};
 
 use futures::StreamExt;
 use libp2p::{
@@ -915,7 +919,8 @@ mod tests {
         assert!(super::parse_interval_secs(Some("-5"), "X", 15, 5, 300).is_err());
     }
     #[test] fn reconnect_interval_is_clamped_to_safe_bounds() {
-        assert_eq!(super::parse_interval_secs(Some("1"), "X", 15, 5, 300).unwrap(), 5);
+        assert_eq!(super::parse_interval_secs(Some("1"), "X", 15, 1, 300).unwrap(), 1);
+        assert_eq!(super::parse_interval_secs(Some("0"), "X", 15, 1, 300).unwrap(), 1);
         assert_eq!(super::parse_interval_secs(Some("999"), "X", 15, 5, 300).unwrap(), 300);
         assert_eq!(super::parse_interval_secs(Some("45"), "X", 15, 5, 300).unwrap(), 45);
     }
@@ -2467,6 +2472,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if delivery_receipts_enabled && !e2ee_enabled {
         return Err("OSIRIS_DELIVERY_RECEIPTS requires OSIRIS_E2EE_ENABLED=1".into());
     }
+    // Opt-in durable prepublication queue: only definitely-unsent attempts
+    // are ever retried; accepted or ambiguous sends are completed or held.
+    let outbound_queue_path = env::var_os("OSIRIS_P2P_OUTBOUND_DB").map(PathBuf::from);
+    if outbound_queue_path.is_some() && (!e2ee_enabled || max_observation_age.is_none()) {
+        return Err("OSIRIS_P2P_OUTBOUND_DB requires E2EE and an explicit observation freshness limit".into());
+    }
     let transport_key = load_or_create_transport_key()?;
     let transport_key_epoch = match env::var("OSIRIS_TRANSPORT_KEY_EPOCH") {
         Ok(value) => value.parse::<u64>()?,
@@ -2638,6 +2649,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .chain(bootstrap_peers.iter().filter_map(|(_, address)| circuit_relay_peer(address)))
         .collect();
     let trusted_peers = parse_trusted_peers(read_peer_setting("OSIRIS_TRUSTED_PEERS")?.as_deref())?;
+    if outbound_queue_path.is_some() && trusted_peers.is_none() {
+        return Err("OSIRIS_P2P_OUTBOUND_DB requires an explicit trusted peer allowlist".into());
+    }
+    let mut outbound_queue = outbound_queue_path.map(OutboundQueue::open).transpose()?;
+    if let Some(queue) = outbound_queue.as_ref() {
+        let counts = queue.counts()?;
+        emit!("outbound_queue_enabled=true queued={} held={} payload_bytes={}",
+              counts.queued, counts.held, counts.payload_bytes);
+    }
     // Exact operator-configured endpoint IPs may be dialed internally even
     // under relay coordination; network-learned addresses never get this.
     swarm.behaviour_mut().net_guard.allow_operator_addresses(
@@ -2812,7 +2832,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     emit!("peer_revocation=local revoked_peers={}", revoked_peers.as_ref().map_or(0, |peers| peers.len()));
     let reconnect_interval_secs = parse_interval_secs(
         read_peer_setting("OSIRIS_BOOTSTRAP_RECONNECT_INTERVAL_SECS")?.as_deref(),
-        "OSIRIS_BOOTSTRAP_RECONNECT_INTERVAL_SECS", 15, 5, 300,
+        "OSIRIS_BOOTSTRAP_RECONNECT_INTERVAL_SECS", 15, 1, 300,
     )?;
     // How often the node walks the DHT to discover new peers on the internet.
     let dht_walk_interval_secs = parse_interval_secs(
@@ -2986,6 +3006,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     )?;
     let mut receipt_tick = tokio::time::interval(Duration::from_secs(5));
     receipt_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut outbound_tick = tokio::time::interval(Duration::from_millis(250));
+    outbound_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut outbound_woken_peers = HashSet::new();
     emit!("delivery_receipts_enabled={delivery_receipts_enabled} receipt_topic={RECEIPT_TOPIC}");
     emit!("verified_receipt_bridge={}", if receipt_bridge.is_some() { "enabled" } else { "disabled" });
 
@@ -3005,6 +3028,72 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
             _ = rejection_log_tick.tick() => {
                 emit_diagnostic_lines(rejection_log_throttle.flush_elapsed(Instant::now()));
+            }
+            _ = outbound_tick.tick(), if outbound_queue.is_some() => {
+                let Some(queue) = outbound_queue.as_mut() else { continue; };
+                let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+                // Bound synchronous SQLite/crypto work per swarm turn. A crash
+                // after claiming leaves these records held, never auto-reissued.
+                for item in queue.claim_due(now, 8)? {
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+                    let recipient: PeerId = item.recipient.parse()?;
+                    if now < item.enqueued_at {
+                        if !queue.hold(item.id, "clock_rollback")? { return Err("outbound_queue_claim_missing".into()); }
+                        emit!("outbound_observation_held id={} recipient={recipient} reason=clock_rollback", item.id);
+                        continue;
+                    }
+                    if now.saturating_sub(item.enqueued_at) >= MAX_QUEUE_AGE_SECONDS {
+                        if !queue.complete(item.id)? { return Err("outbound_queue_claim_missing".into()); }
+                        emit!("outbound_observation_rejected id={} recipient={recipient} reason=queue_expired", item.id);
+                        continue;
+                    }
+                    let recipients = match outbound_publish::recipients() {
+                        Ok(recipients) => recipients,
+                        Err(reason) => {
+                            if !queue.hold(item.id, reason)? { return Err("outbound_queue_claim_missing".into()); }
+                            emit!("outbound_observation_held id={} recipient={recipient} reason={reason}", item.id);
+                            continue;
+                        }
+                    };
+                    if !recipients.contains(&recipient) {
+                        if !queue.complete(item.id)? { return Err("outbound_queue_claim_missing".into()); }
+                        emit!("outbound_observation_rejected id={} recipient={recipient} reason=recipient_removed", item.id);
+                        continue;
+                    }
+                    let result = outbound_publish::Publisher {
+                        swarm: &mut swarm, topic: &encrypted_topic, identity: &key,
+                        transport_key_epoch, key_store: &peer_key_store,
+                        trusted: &trusted_peers, revoked: &revoked_peers, peer_trust: &peer_trust,
+                        max_observation_age,
+                        queue_enqueued_at: Some(item.enqueued_at),
+                        queue_storage: Some(queue),
+                        receipts_enabled: delivery_receipts_enabled,
+                        pending_receipts: &mut pending_receipts, peer_metrics: &mut peer_metrics,
+                        peer_metrics_tx: &peer_metrics_tx,
+                    }.send(recipient, &item.observation)?;
+                    match result {
+                        outbound_publish::SendResult::Published => {
+                            if !queue.complete(item.id)? { return Err("outbound_queue_claim_missing".into()); }
+                        }
+                        outbound_publish::SendResult::Unsent(reason) => {
+                            let deferred_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+                            let retry = queue.defer_unsent(item.id, deferred_at)?;
+                            if retry {
+                                emit!("outbound_observation_deferred id={} recipient={recipient} reason={reason}", item.id);
+                            } else {
+                                emit!("outbound_observation_held id={} recipient={recipient} reason=retry_limit_reached", item.id);
+                            }
+                        }
+                        outbound_publish::SendResult::Rejected(reason) => {
+                            if !queue.complete(item.id)? { return Err("outbound_queue_claim_missing".into()); }
+                            emit!("outbound_observation_rejected id={} recipient={recipient} reason={reason}", item.id);
+                        }
+                        outbound_publish::SendResult::Ambiguous => {
+                            if !queue.hold(item.id, "publication_uncertain")? { return Err("outbound_queue_claim_missing".into()); }
+                            emit!("outbound_observation_held id={} recipient={recipient} reason=publication_uncertain", item.id);
+                        }
+                    }
+                }
             }
             _ = receipt_tick.tick(), if delivery_receipts_enabled => {
                 if let Some(gate) = convergence_gate.as_mut() {
@@ -3387,6 +3476,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 SwarmEvent::ConnectionClosed { peer_id, cause, num_established, .. } => {
                     emit!("peer_disconnected={peer_id} cause={cause:?} remaining={num_established}");
                     if num_established == 0 {
+                        outbound_woken_peers.remove(&peer_id);
                         // GossipSub emits Unsubscribed only for an explicit
                         // unsubscribe RPC, not on disconnect; without this
                         // cleanup both sets grow without bound under peer
@@ -3437,6 +3527,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         continue;
                     }
                     emit!("gossipsub_subscribed peer={subscribed_peer_id} topic={}", rejection_log::log_token(topic.as_str()));
+                    if topic.as_str() == ENCRYPTED_TOPIC_NAME {
+                        if let Some(queue) = outbound_queue.as_mut() {
+                            // Only a configured, allowed recipient's first subscription
+                            // on this connection cohort can accelerate its deferred work.
+                            let is_recipient = outbound_publish::recipients()
+                                .is_ok_and(|recipients| recipients.contains(&subscribed_peer_id));
+                            if is_recipient && outbound_woken_peers.insert(subscribed_peer_id) {
+                                let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+                                let woken = queue.wake_deferred_recipient(&subscribed_peer_id.to_string(), now)?;
+                                if woken > 0 {
+                                    emit!("outbound_observation_rearmed recipient={subscribed_peer_id} count={woken}");
+                                    outbound_tick.reset_immediately();
+                                }
+                            }
+                        }
+                    }
                     // One connection subscribes to several topics. Announcing
                     // on each event floods all subscribers during cohort startup.
                     if topic.as_str() == KEY_BINDING_TOPIC_NAME {
@@ -4185,123 +4291,38 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         }
                     };
                     if e2ee_enabled {
-                        let recipients_raw = if let Some(path) = env::var_os("OSIRIS_E2EE_RECIPIENTS_FILE") {
-                            // Bounded read: the size cap must apply before
-                            // allocation, not after reading the whole file.
-                            use std::io::Read as _;
-                            let read = fs::File::open(PathBuf::from(path)).and_then(|file| {
-                                let mut value = String::new();
-                                file.take(16_385).read_to_string(&mut value).map(|_| value)
-                            });
-                            match read {
-                                Ok(value) => value,
-                                Err(error) => {
-                                    emit!("publish_rejected reason=recipient_file_read_error error={error}");
-                                    continue;
-                                }
-                            }
-                        } else {
-                            match read_peer_setting("OSIRIS_E2EE_RECIPIENTS") {
-                                Ok(value) => value.unwrap_or_default(),
-                                Err(error) => {
-                                    emit!("publish_rejected reason=recipient_configuration_invalid error={error}");
-                                    continue;
-                                }
+                        let recipients = match outbound_publish::recipients() {
+                            Ok(recipients) => recipients,
+                            Err(reason) => {
+                                emit!("publish_rejected reason={reason}");
+                                continue;
                             }
                         };
-                        if recipients_raw.len() > 16_384 {
-                            emit!("publish_rejected reason=recipient_configuration_too_large");
-                            continue;
-                        }
-                        let mut unique_recipients = HashSet::new();
-                        let recipients: Vec<String> = recipients_raw
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|value| !value.is_empty())
-                            .filter(|value| unique_recipients.insert((*value).to_owned()))
-                            .map(str::to_owned)
-                            .collect();
-                        if recipients.is_empty() || recipients.len() > 128 {
-                            emit!("publish_rejected reason=e2ee_recipient_count_out_of_range");
-                            continue;
-                        }
                         let plaintext = serde_json::to_vec(&envelope)?;
                         for recipient in recipients {
-                            let recipient_peer: PeerId = match recipient.parse() {
-                                Ok(peer) => peer,
-                                Err(_) => {
-                                    emit!("publish_rejected reason=invalid_e2ee_recipient");
-                                    continue;
-                                }
-                            };
-                            if !admits(&recipient_peer, &trusted_peers, &revoked_peers, &peer_trust) {
-                                emit!("publish_rejected recipient={recipient_peer} reason=recipient_not_allowed");
+                            if !admits(&recipient, &trusted_peers, &revoked_peers, &peer_trust) {
+                                emit!("publish_rejected recipient={recipient} reason=recipient_not_allowed");
                                 continue;
                             }
-                            if delivery_receipts_enabled && !pending_receipts.has_capacity() {
-                                emit!("publish_deferred recipient={recipient_peer} reason=receipt_tracking_capacity");
-                                continue;
-                            }
-                            let binding_record = match peer_key_store.get(&recipient_peer.to_string()) {
-                                Ok(Some(record)) => record,
-                                Ok(None) => {
-                                    emit!("publish_deferred recipient={recipient_peer} reason=recipient_key_binding_missing");
-                                    continue;
+                            if let Some(queue) = outbound_queue.as_mut() {
+                                let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+                                match queue.enqueue(&recipient.to_string(), &plaintext, now) {
+                                    Ok(inserted) => emit!("outbound_observation_queued recipient={recipient} duplicate={}", !inserted),
+                                    Err(reason) => emit!("publish_rejected recipient={recipient} reason={reason}"),
                                 }
-                                Err(error) => {
-                                    emit!("publish_deferred recipient={recipient_peer} reason=key_store_error error={error}");
-                                    continue;
-                                }
-                            };
-                            let recipient_binding = match verify_key_binding(
-                                &binding_record,
-                                SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
-                                binding_record.key_epoch,
-                            ) {
-                                Ok(binding) => binding,
-                                Err(error) => {
-                                    emit!("publish_rejected recipient={recipient_peer} reason=recipient_key_binding_invalid error={error}");
-                                    continue;
-                                }
-                            };
-                            let created_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-                            let encrypted = match encrypt_for_recipient(
-                                &key,
-                                transport_key_epoch,
-                                &recipient_peer.to_string(),
-                                &recipient_binding.transport_public_key,
-                                recipient_binding.key_epoch,
-                                &plaintext,
-                                created_at,
-                                created_at + 3600,
-                            ) {
-                                Ok(encrypted) => encrypted,
-                                Err(error) => {
-                                    emit!("publish_rejected recipient={recipient_peer} reason=encryption_error error={error}");
-                                    continue;
-                                }
-                            };
-                            let message_id = encrypted.message_id.clone();
-                            let bytes = serde_json::to_vec(&encrypted)?;
-                            let envelope_sha256 = format!("{:x}", Sha256::digest(&bytes));
-                            match swarm.behaviour_mut().gossipsub.publish(encrypted_topic.clone(), bytes) {
-                                Ok(_) => {
-                                    if delivery_receipts_enabled {
-                                        match pending_receipts.track(
-                                            recipient_peer, message_id.clone(), envelope_sha256.clone(), Instant::now(),
-                                        ) {
-                                            Ok(()) => {
-                                                peer_metrics.sent(&recipient_peer.to_string(), &message_id, Instant::now());
-                                                publish_snapshot(&peer_metrics_tx, &peer_metrics);
-                                                emit!("encrypted_observation_published recipient={recipient_peer} message_id={message_id} envelope_sha256={envelope_sha256} receipts_tracked=true");
-                                            },
-                                            Err(reason) => emit!("observation_delivery_unconfirmed recipient={recipient_peer} message_id={message_id} reason={reason}"),
-                                        }
-                                    } else {
-                                        emit!("encrypted_observation_published recipient={recipient_peer} message_id={message_id}");
-                                    }
-                                }
-                                Err(error) => emit!("encrypted_observation_deferred recipient={recipient_peer} error={error}"),
+                            } else {
+                                // Preserve the existing direct path when queue storage is unconfigured.
+                                let _ = outbound_publish::Publisher {
+                                    swarm: &mut swarm, topic: &encrypted_topic, identity: &key,
+                                    transport_key_epoch, key_store: &peer_key_store,
+                                    trusted: &trusted_peers, revoked: &revoked_peers, peer_trust: &peer_trust,
+                                    max_observation_age,
+                                    queue_enqueued_at: None,
+                                    queue_storage: None,
+                                    receipts_enabled: delivery_receipts_enabled,
+                                    pending_receipts: &mut pending_receipts, peer_metrics: &mut peer_metrics,
+                                    peer_metrics_tx: &peer_metrics_tx,
+                                }.send(recipient, &plaintext)?;
                             }
                         }
                     } else {
