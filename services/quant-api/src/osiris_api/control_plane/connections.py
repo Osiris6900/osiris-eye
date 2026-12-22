@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 
 from .broker import AlpacaPaperBroker
 from .database import Database
+from .secrets import is_placeholder_secret
 
 DEFAULT = {"mode": "ghost", "data_provider": "coinbase-public", "broker": "none"}
 PROVIDERS = (
@@ -78,6 +79,7 @@ class Connections:
 
     def _configured(self):
         return all(isinstance(self.environ.get(name), str) and 1 <= len(self.environ[name]) <= 16384
+                   and not is_placeholder_secret(self.environ[name])
                    and all(33 <= ord(c) <= 126 for c in self.environ[name])
                    for name in ("OSIRIS_ALPACA_PAPER_API_KEY", "OSIRIS_ALPACA_PAPER_API_SECRET"))
 

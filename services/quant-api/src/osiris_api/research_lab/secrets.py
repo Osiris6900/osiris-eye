@@ -25,15 +25,15 @@ def _is_placeholder(value: str) -> bool:
 def audit(env, required) -> Dict:
     if not isinstance(env, dict) or isinstance(required, (str, bytes)) \
             or not isinstance(required, (list, tuple, set, frozenset)):
-        return {"present": [], "missing": [], "invalid": [],
+        return {"present": [], "missing": [], "invalid": [], "weak": [],
                 "fail_closed": True, "values_redacted": True,
                 "reason": "invalid_input", "live_execution": False}
     if not required:
         # No required list means nothing was audited; never report clear.
-        return {"present": [], "missing": [], "invalid": [],
+        return {"present": [], "missing": [], "invalid": [], "weak": [],
                 "fail_closed": True, "values_redacted": True,
                 "reason": "no_required_secrets", "live_execution": False}
-    present, missing, invalid = [], [], []
+    present, missing, invalid, weak = [], [], [], []
     for key in required:
         if not isinstance(key, str) or not key.strip():
             invalid.append(repr(key))
@@ -46,8 +46,17 @@ def audit(env, required) -> Dict:
             invalid.append(key)
         else:
             present.append(key)
+            if len(value.strip()) < 8:
+                # Trivially brute-forceable: reported separately and
+                # fail-closed, without removing it from ``present``.
+                # This generic presence audit covers arbitrary env values,
+                # so the floor is 8; the credential inventory in
+                # control_plane.secrets applies the stricter 16-char
+                # weak_short rule to actual credentials.
+                weak.append(key)
     return {"present": present, "missing": missing, "invalid": invalid,
-            "fail_closed": bool(missing or invalid),
+            "weak": weak,
+            "fail_closed": bool(missing or invalid or weak),
             "values_redacted": True, "live_execution": False}
 
 
