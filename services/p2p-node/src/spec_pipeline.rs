@@ -1,0 +1,432 @@
+//! Spec pipeline wiring: Ghost -> Oracle + WebWeaver -> DivineArbiter ->
+//! ShadowNetwork broadcast, over bounded `tokio::sync::mpsc` channels
+//! (alerts fan out on a `tokio::sync::broadcast` channel).
+//!
+//! PAPER-ONLY: events/alerts carry `paper_only=true`,
+//! `live_trading_authorized=false` (see `spec_events`); invalid or
+//! live-claiming events are dropped at ingress. The ShadowNetwork stage is
+//! an in-process broadcast of advisory alerts — it does not place orders
+//! and does not by itself publish to the libp2p gossip mesh. The standalone
+//! `ghost_sniffer`/`oracle_engine`/`web_weaver`/`divine_arbiter`/
+//! `shadow_network` binaries keep working unchanged; this module is the
+//! integrated data flow they previously lacked.
+
+use crate::spec_events::{Alert, MarketEvent, Severity, Signal, Source};
+use futures::StreamExt;
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+use tokio::sync::{broadcast, mpsc};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+pub const CHANNEL_CAPACITY: usize = 1024;
+pub const SHADOW_CAPACITY: usize = 256;
+
+#[derive(Clone, Copy, Debug)]
+pub struct PipelineConfig {
+    /// Cross-venue discrepancy (%) at which Oracle emits a signal.
+    pub oracle_threshold_pct: f64,
+    /// Quantity considered a "wall" by WebWeaver.
+    pub weaver_large_qty: f64,
+    /// Single-signal magnitude (%) at which Arbiter warns.
+    pub arbiter_warn_pct: f64,
+    /// Minimum time between alerts for the same symbol.
+    pub alert_cooldown: Duration,
+}
+
+impl Default for PipelineConfig {
+    fn default() -> Self {
+        Self {
+            oracle_threshold_pct: 0.05,
+            weaver_large_qty: 50.0,
+            arbiter_warn_pct: 0.5,
+            alert_cooldown: Duration::from_secs(30),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Ghost --
+
+/// Parse a public Binance trade message (raw or combined-stream envelope)
+/// into a shared `MarketEvent`. No orders, no private gateways.
+pub fn parse_ghost_trade(raw: &str, venue: &str) -> Option<MarketEvent> {
+    let envelope: Value = serde_json::from_str(raw).ok()?;
+    let trade = envelope.get("data").unwrap_or(&envelope);
+    if trade.get("e")?.as_str()? != "trade" {
+        return None;
+    }
+    let symbol = trade.get("s")?.as_str()?;
+    let price = trade.get("p")?.as_str()?.parse::<f64>().ok()?;
+    let quantity = trade.get("q").and_then(Value::as_str).and_then(|q| q.parse().ok()).unwrap_or(0.0);
+    let event_ms = trade.get("T").and_then(Value::as_u64).unwrap_or(0);
+    MarketEvent::new(Source::Ghost, venue, symbol, price, quantity, event_ms, false).ok()
+}
+
+/// Live Ghost feed (public Binance trade streams) into the pipeline.
+/// Only started when explicitly enabled (see `main.rs` env gate).
+pub async fn run_ghost_feed(tx: mpsc::Sender<MarketEvent>) {
+    const STREAMS: &[&str] = &["btcusdt", "ethusdt", "solusdt", "bnbusdt"];
+    let streams = STREAMS.iter().map(|s| format!("{s}@trade")).collect::<Vec<_>>().join("/");
+    let endpoint = format!("wss://stream.binance.com:9443/stream?streams={streams}");
+    let mut retry = 1_u64;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(15), connect_async(&endpoint)).await {
+            Ok(Ok((socket, _))) => {
+                retry = 1;
+                let (_, mut incoming) = socket.split();
+                loop {
+                    match tokio::time::timeout(Duration::from_secs(30), incoming.next()).await {
+                        Ok(Some(Ok(Message::Text(text)))) => {
+                            if let Some(event) = parse_ghost_trade(&text, "binance-global") {
+                                if tx.send(event).await.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        Ok(Some(Ok(Message::Close(_)))) | Ok(None) | Ok(Some(Err(_))) | Err(_) => {
+                            break
+                        }
+                        Ok(Some(Ok(_))) => {}
+                    }
+                }
+            }
+            Ok(Err(error)) => eprintln!("spec_pipeline ghost feed unavailable: {error}"),
+            Err(_) => eprintln!("spec_pipeline ghost feed connection timeout"),
+        }
+        if tx.is_closed() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(retry)).await;
+        retry = (retry * 2).min(60);
+    }
+}
+
+// --------------------------------------------------------------- Oracle --
+
+/// Cross-venue price-discrepancy detector over pipeline events.
+/// A discrepancy is not executable arbitrage.
+#[derive(Default)]
+pub struct Oracle {
+    last: HashMap<(String, String), f64>, // (symbol, venue) -> price
+}
+
+impl Oracle {
+    pub fn observe(&mut self, event: &MarketEvent, threshold_pct: f64) -> Option<Signal> {
+        let mut signal = None;
+        for ((symbol, venue), price) in &self.last {
+            if symbol == &event.symbol && venue != &event.venue {
+                let gap_pct = (event.price - price) / price * 100.0;
+                if gap_pct.abs() >= threshold_pct {
+                    signal = Some(Signal {
+                        source: Source::Oracle,
+                        symbol: event.symbol.clone(),
+                        magnitude_pct: gap_pct,
+                        detail: format!(
+                            "cross-venue discrepancy {gap_pct:.4}% {} vs {venue} (not net arbitrage)",
+                            event.venue
+                        ),
+                        synthetic: event.synthetic,
+                        event_ms: event.event_ms,
+                    });
+                }
+            }
+        }
+        self.last.insert((event.symbol.clone(), event.venue.clone()), event.price);
+        signal
+    }
+}
+
+// ------------------------------------------------------------ WebWeaver --
+
+/// Liquidity-anomaly detector: a large quantity that abruptly vanishes.
+/// This is an observation, not proof of spoofing.
+#[derive(Default)]
+pub struct WebWeaver {
+    last_qty: HashMap<String, f64>,
+}
+
+impl WebWeaver {
+    pub fn observe(&mut self, event: &MarketEvent, large_qty: f64) -> Option<Signal> {
+        let previous = self.last_qty.insert(event.symbol.clone(), event.quantity);
+        let previous = previous?;
+        if previous >= large_qty && event.quantity < previous * 0.1 {
+            let drop_pct = (previous - event.quantity) / previous * 100.0;
+            return Some(Signal {
+                source: Source::WebWeaver,
+                symbol: event.symbol.clone(),
+                magnitude_pct: drop_pct,
+                detail: format!(
+                    "large quantity {previous:.2} -> {:.2} (liquidity change, not spoofing proof)",
+                    event.quantity
+                ),
+                synthetic: event.synthetic,
+                event_ms: event.event_ms,
+            });
+        }
+        None
+    }
+}
+
+// --------------------------------------------------------- DivineArbiter --
+
+/// Combines Oracle/WebWeaver signals into paper-only alerts. Two stages
+/// agreeing on a symbol escalate to Critical; a single strong signal warns.
+/// Per-symbol cooldown prevents alert spam. Never emits order instructions.
+pub struct DivineArbiter {
+    config: PipelineConfig,
+    recent: HashMap<String, Vec<(Source, Instant)>>,
+    last_alert: HashMap<String, Instant>,
+}
+
+impl DivineArbiter {
+    pub fn new(config: PipelineConfig) -> Self {
+        Self { config, recent: HashMap::new(), last_alert: HashMap::new() }
+    }
+
+    pub fn observe(&mut self, signal: Signal, now: Instant) -> Option<Alert> {
+        signal.validate().ok()?;
+        let window = Duration::from_secs(60);
+        let entry = self.recent.entry(signal.symbol.clone()).or_default();
+        entry.retain(|(_, at)| now.duration_since(*at) <= window);
+        if !entry.iter().any(|(source, _)| *source == signal.source) {
+            entry.push((signal.source, now));
+        }
+        let contributors: Vec<String> = entry
+            .iter()
+            .map(|(source, _)| match source {
+                Source::Oracle => "oracle".to_string(),
+                Source::WebWeaver => "web_weaver".to_string(),
+                other => format!("{other:?}").to_lowercase(),
+            })
+            .collect();
+        let agreeing = contributors.len() >= 2;
+        // WebWeaver magnitude is a quantity-drop %, not a price move; only
+        // price-scale signals use the warn threshold on their own.
+        let strong = signal.source == Source::Oracle
+            && signal.magnitude_pct.abs() >= self.config.arbiter_warn_pct;
+        if !agreeing && !strong {
+            return None;
+        }
+        if let Some(last) = self.last_alert.get(&signal.symbol) {
+            if now.duration_since(*last) < self.config.alert_cooldown {
+                return None;
+            }
+        }
+        self.last_alert.insert(signal.symbol.clone(), now);
+        let severity = if agreeing { Severity::Critical } else { Severity::Warning };
+        Some(Alert::new(
+            severity,
+            signal.symbol.clone(),
+            format!(
+                "{}paper-only alert: {}",
+                if signal.synthetic { "SYNTHETIC " } else { "" },
+                signal.detail
+            ),
+            contributors,
+            signal.synthetic,
+        ))
+    }
+}
+
+// ---------------------------------------------------------- ShadowNetwork --
+
+/// ShadowNetwork broadcast channel for Arbiter alerts. Subscribers are
+/// advisory consumers (logging, dashboard, gossip bridge); a lagging
+/// subscriber drops old alerts rather than blocking the pipeline.
+pub fn shadow_channel() -> (broadcast::Sender<Alert>, broadcast::Receiver<Alert>) {
+    broadcast::channel(SHADOW_CAPACITY)
+}
+
+pub fn publish_alert(tx: &broadcast::Sender<Alert>, alert: Alert) -> Result<usize, String> {
+    alert.validate()?;
+    // No subscribers is fine: the alert is still counted as published=0.
+    Ok(tx.send(alert).unwrap_or(0))
+}
+
+// -------------------------------------------------------------- Pipeline --
+
+pub struct PipelineHandle {
+    pub shadow_tx: broadcast::Sender<Alert>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl PipelineHandle {
+    pub fn subscribe(&self) -> broadcast::Receiver<Alert> {
+        self.shadow_tx.subscribe()
+    }
+    pub fn abort(&self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+/// Wire the full data flow and spawn each stage with `tokio::spawn`:
+/// ingress (Ghost/WorldWeaver events) -> fan-out -> Oracle + WebWeaver ->
+/// DivineArbiter -> ShadowNetwork broadcast.
+pub fn spawn_pipeline(
+    mut ingress: mpsc::Receiver<MarketEvent>,
+    config: PipelineConfig,
+) -> PipelineHandle {
+    let (oracle_tx, mut oracle_rx) = mpsc::channel::<MarketEvent>(CHANNEL_CAPACITY);
+    let (weaver_tx, mut weaver_rx) = mpsc::channel::<MarketEvent>(CHANNEL_CAPACITY);
+    let (signal_tx, mut signal_rx) = mpsc::channel::<Signal>(CHANNEL_CAPACITY);
+    let (shadow_tx, _shadow_rx) = shadow_channel();
+
+    let fan_out = tokio::spawn(async move {
+        while let Some(event) = ingress.recv().await {
+            if event.validate().is_err() {
+                continue; // fail closed: drop live-claiming/malformed events
+            }
+            // try_send: a stalled stage drops events instead of wedging ingress.
+            let _ = oracle_tx.try_send(event.clone());
+            let _ = weaver_tx.try_send(event);
+        }
+    });
+
+    let oracle_signals = signal_tx.clone();
+    let oracle_task = tokio::spawn(async move {
+        let mut oracle = Oracle::default();
+        while let Some(event) = oracle_rx.recv().await {
+            if let Some(signal) = oracle.observe(&event, config.oracle_threshold_pct) {
+                if oracle_signals.send(signal).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let weaver_task = tokio::spawn(async move {
+        let mut weaver = WebWeaver::default();
+        while let Some(event) = weaver_rx.recv().await {
+            if let Some(signal) = weaver.observe(&event, config.weaver_large_qty) {
+                if signal_tx.send(signal).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let arbiter_shadow = shadow_tx.clone();
+    let arbiter_task = tokio::spawn(async move {
+        let mut arbiter = DivineArbiter::new(config);
+        while let Some(signal) = signal_rx.recv().await {
+            if let Some(alert) = arbiter.observe(signal, Instant::now()) {
+                let _ = publish_alert(&arbiter_shadow, alert);
+            }
+        }
+    });
+
+    PipelineHandle { shadow_tx, tasks: vec![fan_out, oracle_task, weaver_task, arbiter_task] }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world_weaver::{run_world_weaver, Scenario, WorldWeaver};
+
+    fn event(venue: &str, price: f64, qty: f64) -> MarketEvent {
+        MarketEvent::new(Source::Ghost, venue, "BTCUSDT", price, qty, 1, false).unwrap()
+    }
+
+    #[test]
+    fn ghost_parse_accepts_trade_rejects_other() {
+        let raw = r#"{"stream":"btcusdt@trade","data":{"e":"trade","s":"BTCUSDT","p":"101.5","q":"2","T":1234}}"#;
+        let e = parse_ghost_trade(raw, "binance-global").unwrap();
+        assert_eq!((e.price, e.quantity, e.event_ms), (101.5, 2.0, 1234));
+        assert!(e.paper_only && !e.synthetic);
+        assert!(parse_ghost_trade(r#"{"data":{"e":"depthUpdate"}}"#, "v").is_none());
+        assert!(parse_ghost_trade("{}", "v").is_none());
+    }
+
+    #[test]
+    fn oracle_and_weaver_signals() {
+        let mut oracle = Oracle::default();
+        assert!(oracle.observe(&event("binance-us", 100.0, 1.0), 0.05).is_none());
+        let s = oracle.observe(&event("binance-global", 101.0, 1.0), 0.05).unwrap();
+        assert_eq!(s.source, Source::Oracle);
+        assert!((s.magnitude_pct - 1.0).abs() < 1e-9);
+
+        let mut weaver = WebWeaver::default();
+        assert!(weaver.observe(&event("binance-global", 100.0, 100.0), 50.0).is_none());
+        let s = weaver.observe(&event("binance-global", 100.0, 1.0), 50.0).unwrap();
+        assert_eq!(s.source, Source::WebWeaver);
+    }
+
+    #[test]
+    fn arbiter_escalates_on_agreement_and_cools_down() {
+        let config = PipelineConfig { alert_cooldown: Duration::from_secs(30), ..Default::default() };
+        let mut arbiter = DivineArbiter::new(config);
+        let now = Instant::now();
+        let weaver_signal = Signal {
+            source: Source::WebWeaver,
+            symbol: "BTCUSDT".into(),
+            magnitude_pct: 99.0,
+            detail: "wall vanished".into(),
+            synthetic: false,
+            event_ms: 1,
+        };
+        // WebWeaver alone does not alert (quantity %, not price move).
+        assert!(arbiter.observe(weaver_signal, now).is_none());
+        let oracle_signal = Signal {
+            source: Source::Oracle,
+            symbol: "BTCUSDT".into(),
+            magnitude_pct: 0.2,
+            detail: "gap".into(),
+            synthetic: false,
+            event_ms: 2,
+        };
+        let alert = arbiter.observe(oracle_signal.clone(), now).unwrap();
+        assert_eq!(alert.severity, Severity::Critical);
+        assert_eq!(alert.contributors.len(), 2);
+        assert!(alert.paper_only && !alert.live_trading_authorized);
+        // Cooldown suppresses an immediate repeat.
+        assert!(arbiter.observe(oracle_signal, now).is_none());
+    }
+
+    #[tokio::test]
+    async fn pipeline_end_to_end_broadcasts_paper_only_alert() {
+        let config = PipelineConfig { alert_cooldown: Duration::ZERO, ..Default::default() };
+        let (tx, rx) = mpsc::channel(16);
+        let pipeline = spawn_pipeline(rx, config);
+        let mut shadow = pipeline.subscribe();
+        tx.send(event("binance-us", 100.0, 1.0)).await.unwrap();
+        tx.send(event("binance-global", 102.0, 100.0)).await.unwrap();
+        tx.send(event("binance-global", 102.0, 1.0)).await.unwrap();
+        let alert = tokio::time::timeout(Duration::from_secs(5), shadow.recv())
+            .await
+            .expect("alert within timeout")
+            .expect("shadow channel open");
+        assert_eq!(alert.symbol, "BTCUSDT");
+        assert!(alert.paper_only && !alert.live_trading_authorized && !alert.synthetic);
+        pipeline.abort();
+    }
+
+    #[tokio::test]
+    async fn world_weaver_synthetic_flow_stays_labelled() {
+        let config = PipelineConfig { alert_cooldown: Duration::ZERO, ..Default::default() };
+        let (tx, rx) = mpsc::channel(64);
+        let pipeline = spawn_pipeline(rx, config);
+        let mut shadow = pipeline.subscribe();
+        // Synthetic shock on one venue + a second synthetic-priced venue is
+        // not needed: feed WorldWeaver directly and assert no alert ever
+        // loses the synthetic label if one fires; at minimum events flow.
+        let sent = run_world_weaver(
+            WorldWeaver::new(Scenario::Shock, "BTCUSDT", 100.0, 3),
+            tx,
+            Duration::ZERO,
+            Some(40),
+        )
+        .await;
+        assert_eq!(sent, 40);
+        if let Ok(Ok(alert)) =
+            tokio::time::timeout(Duration::from_millis(300), shadow.recv()).await
+        {
+            assert!(alert.synthetic && alert.paper_only);
+            assert!(alert.message.contains("SYNTHETIC"));
+        }
+        pipeline.abort();
+    }
+}

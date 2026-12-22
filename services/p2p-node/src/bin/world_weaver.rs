@@ -1,0 +1,45 @@
+//! WorldWeaver binary: print deterministic SYNTHETIC market events as JSON
+//! lines for paper-only pipeline testing. This is simulated data, never
+//! real market data. Env: OSIRIS_WORLD_WEAVER_SCENARIO=trend|shock|
+//! liquidity_drought, OSIRIS_WORLD_WEAVER_COUNT (default 20, max 100000),
+//! OSIRIS_WORLD_WEAVER_SEED, OSIRIS_WORLD_WEAVER_SYMBOL.
+use osiris_p2p_node::world_weaver::{run_world_weaver, Scenario, WorldWeaver};
+use std::{env, time::Duration};
+use tokio::sync::mpsc;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let scenario = Scenario::parse(
+        env::var("OSIRIS_WORLD_WEAVER_SCENARIO").as_deref().unwrap_or("shock"),
+    )?;
+    let count: u64 = env::var("OSIRIS_WORLD_WEAVER_COUNT")
+        .ok()
+        .map(|v| v.parse())
+        .transpose()?
+        .unwrap_or(20);
+    if count == 0 || count > 100_000 {
+        return Err("OSIRIS_WORLD_WEAVER_COUNT must be 1..=100000".into());
+    }
+    let seed: u64 = env::var("OSIRIS_WORLD_WEAVER_SEED")
+        .ok()
+        .map(|v| v.parse())
+        .transpose()?
+        .unwrap_or(42);
+    let symbol = env::var("OSIRIS_WORLD_WEAVER_SYMBOL").unwrap_or_else(|_| "BTCUSDT".into());
+    eprintln!(
+        "world_weaver scenario={} synthetic=true paper_only=true live_trading_authorized=false",
+        scenario.label()
+    );
+    let (tx, mut rx) = mpsc::channel(64);
+    let producer = tokio::spawn(run_world_weaver(
+        WorldWeaver::new(scenario, symbol, 100.0, seed),
+        tx,
+        Duration::ZERO,
+        Some(count),
+    ));
+    while let Some(event) = rx.recv().await {
+        println!("{}", serde_json::to_string(&event)?);
+    }
+    producer.await?;
+    Ok(())
+}
