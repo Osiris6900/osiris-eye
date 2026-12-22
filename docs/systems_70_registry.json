@@ -5,9 +5,9 @@
   "live_trading_authorized": false,
   "total_systems": 70,
   "status_counts": {
-    "implemented": 11,
+    "implemented": 12,
     "partial": 58,
-    "gap": 1
+    "gap": 0
   },
   "status_definitions": {
     "implemented": "Code + tests present in repo for the paper/research scope; not a live-trading or external-acceptance claim.",
@@ -1014,17 +1014,17 @@
     {
       "id": 64,
       "name": "Strategy Capacity Engine",
-      "status": "gap",
+      "status": "implemented",
       "code_paths": [
-        "scripts/check_p2p_capacity_evidence.py",
-        "services/quant-api/src/osiris_api/paper_depth_execution.py",
+        "services/quant-api/src/osiris_api/research_lab/strategy_capacity.py",
+        "services/quant-api/src/osiris_api/research_lab/router.py",
         "services/quant-api/src/osiris_api/research_lab/liquidity.py"
       ],
       "tests": [
-        "scripts/test_check_p2p_capacity_evidence.py",
+        "services/quant-api/tests/test_strategy_capacity_system64.py",
         "services/quant-api/tests/test_liquidity_intelligence_396.py"
       ],
-      "notes": "GAP: only P2P capacity evidence + depth/liquidity inputs; no strategy-capacity (AUM/participation decay) engine module found.",
+      "notes": "Dedicated capacity engine: per-instrument participation capacity (limit x ADV x horizon / weight), binding instrument, sqrt-impact alpha-decay curve, recommended max AUM; gated RBAC endpoint. Uncalibrated research estimate (capacity_is_calibrated=false); calibration against real fills/licensed data external.",
       "paper_only": true
     },
     {
