@@ -36,28 +36,37 @@ def is_open(d: date, holidays: set) -> bool:
     return d.weekday() < 5 and d not in _holidays(holidays)
 
 
+# A holiday set covering every future weekday must fail closed in bounded
+# time instead of looping toward date.max (an authenticated caller could
+# otherwise pin a worker). Ten years of consecutive closures is far beyond
+# any real venue closure; beyond it the calendar data is not credible.
+_MAX_SEARCH_DAYS = 3660
+
+
 def next_business_day(d: date, holidays: set) -> date:
     holidays = _holidays(holidays)
     n = _exact_date(d)
     try:
-        while True:
+        for _ in range(_MAX_SEARCH_DAYS):
             n += timedelta(days=1)
             if is_open(n, holidays):
                 return n
     except OverflowError as exc:
         raise ValueError("date out of range") from exc
+    raise ValueError("no open day within search bound (calendar not credible)")
 
 
 def previous_business_day(d: date, holidays: set) -> date:
     holidays = _holidays(holidays)
     n = _exact_date(d)
     try:
-        while True:
+        for _ in range(_MAX_SEARCH_DAYS):
             n -= timedelta(days=1)
             if is_open(n, holidays):
                 return n
     except OverflowError as exc:
         raise ValueError("date out of range") from exc
+    raise ValueError("no open day within search bound (calendar not credible)")
 
 
 def business_days_between(start: date, end: date, holidays: set) -> int:

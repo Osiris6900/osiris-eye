@@ -295,6 +295,12 @@ def scenario_order_terms(scenario: Any) -> dict[str, Any]:
         * _sqrt_fraction(Fraction(participation_bps) / 10_000))
     if Fraction(adverse_bps) > max_adverse + Fraction(1, 10**6):
         raise ValueError("scenario_adverse_bps_above_profile")
+    # ...and not below it either: checking only the ceiling let a tampered
+    # scenario claim cap-level participation while paying barely the
+    # half-spread floor, silently evading the profile's impact charge.
+    # evaluate_scenario floors its sqrt at 1e-9, so allow that slack only.
+    if Fraction(adverse_bps) < max_adverse - Fraction(1, 10**6):
+        raise ValueError("scenario_adverse_bps_below_profile_impact")
     floor = assumption_floor_check(
         asset_class=scenario.get("asset_class"), fee=format(fee, "f"),
         notional=format(filled * execution, "f"),

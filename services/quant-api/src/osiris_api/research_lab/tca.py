@@ -8,10 +8,15 @@ import math
 
 
 def _finite(name, value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) \
-            or not math.isfinite(float(value)):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a finite number")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # huge int is invalid input, never a crash
+        raise ValueError(f"{name} must be a finite number") from None
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be a finite number")
+    return number
 
 
 def square_root_impact(qty: float, adv: float, sigma: float, k: float = 0.5) -> float:
@@ -23,7 +28,10 @@ def square_root_impact(qty: float, adv: float, sigma: float, k: float = 0.5) -> 
         raise ValueError("adv must be > 0")
     if sigma < 0 or k < 0:
         raise ValueError("sigma and k must be non-negative")
-    return k * sigma * math.sqrt(qty / adv)
+    result = k * sigma * math.sqrt(qty / adv)
+    if not math.isfinite(result):
+        raise ValueError("impact result is not finite")
+    return result
 
 
 def estimate(qty: float, adv: float, sigma: float, price: float,
@@ -42,6 +50,14 @@ def estimate(qty: float, adv: float, sigma: float, price: float,
     total_bps = impact * 1e4 + half_spread_bps + commission_bps
     notional = price * qty
     participation = qty / adv
+    computed = (impact * 1e4, total_bps, notional, participation,
+                total_bps / 1e4 * notional, impact * notional,
+                half_spread_bps / 1e4 * notional,
+                commission_bps / 1e4 * notional)
+    if not all(math.isfinite(v) for v in computed):
+        # Finite inputs can overflow to inf/nan; an infinite cost estimate
+        # is not a publishable TCA number (fail closed, like prod TCA).
+        raise ValueError("tca estimate result is not finite")
     return {"estimated_cost": total_bps / 1e4 * notional,
             "impact_bps": impact * 1e4,
             "half_spread_bps": half_spread_bps,

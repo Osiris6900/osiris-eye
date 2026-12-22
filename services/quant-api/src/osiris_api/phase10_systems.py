@@ -11,9 +11,14 @@ from typing import Any
 
 
 def _num(value: Any, field: str, minimum: float | None = None) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{field} must be a finite number")
-    result = float(value)
+    try:
+        result = float(value)
+    except OverflowError:  # huge int is invalid input, never a crash
+        raise ValueError(f"{field} must be a finite number") from None
+    if not isfinite(result):
+        raise ValueError(f"{field} must be a finite number")
     if minimum is not None and result < minimum:
         raise ValueError(f"{field} must be >= {minimum}")
     return result
@@ -211,13 +216,17 @@ def analyze_execution_quality(trades: list[dict[str, Any]]) -> dict[str, Any]:
         trade_id = trade.get("trade_id")
         if not isinstance(trade_id, str) or not trade_id.strip():
             raise ValueError("each trade requires a non-empty trade_id")
+        trade_id = trade_id.strip()
         if trade_id in seen_ids:
             raise ValueError("duplicate trade_id")
         seen_ids.add(trade_id)
         instrument = trade.get("instrument", trade.get("symbol"))
-        if instrument is not None and (not isinstance(instrument, str)
-                                       or not instrument.strip()):
-            raise ValueError("instrument must be a non-empty string")
+        if instrument is not None:
+            if not isinstance(instrument, str) or not instrument.strip():
+                raise ValueError("instrument must be a non-empty string")
+            # "AAPL" and " aapl " are one instrument; splitting them would
+            # fragment the per-instrument TCA attribution (#389).
+            instrument = instrument.strip().upper()
         qty = _num(trade.get("filled_quantity"), "filled_quantity", 0)
         arrival = _num(trade.get("arrival_price"), "arrival_price", 0)
         fill = _num(trade.get("average_fill_price"), "average_fill_price", 0)
@@ -258,6 +267,13 @@ def analyze_execution_quality(trades: list[dict[str, Any]]) -> dict[str, Any]:
                 raise ValueError("arrival_price must equal arrival quote midpoint")
             spread_bps = (ask - bid) / 2 / arrival * 10000
             impact_bps = slippage_bps - spread_bps
+        if not all(isfinite(v) for v in (
+                reference_notional, slippage_bps, slippage_amount,
+                *(v for v in (fees, fee_bps, spread_bps, impact_bps)
+                  if v is not None))):
+            # Finite inputs can overflow (qty*arrival) to inf and then
+            # poison every weighted aggregate with nan; fail closed.
+            raise ValueError("trade economics are not finite")
         rows.append({
             "trade_id": trade_id, "instrument": instrument, "side": side,
             "filled_quantity": qty, "arrival_price": arrival,
@@ -295,6 +311,9 @@ def analyze_execution_quality(trades: list[dict[str, Any]]) -> dict[str, Any]:
             "weighted_impact_bps": _weighted("impact_bps", subset),
         }
 
+    for key in ("filled_quantity", "reference_notional", "slippage_amount"):
+        if not isfinite(sum(r[key] for r in rows)):
+            raise ValueError("tca aggregate is not finite")
     instruments: dict[str, list] = {}
     for row in rows:
         if row["instrument"] is not None:
@@ -327,16 +346,43 @@ def simulate_systemic_stress(exposures: list[dict[str, Any]], shocks: dict[str, 
     nav = _num(nav, "nav", 0)
     if nav <= 0:
         raise ValueError("nav must be positive")
-    shock_map = {k: _num(v, f"shock.{k}") for k, v in shocks.items()}
+    if not isinstance(exposures, list) or not exposures:
+        raise ValueError("exposures must be a non-empty list")
+    if not isinstance(shocks, dict) or not shocks:
+        raise ValueError("shocks must be a non-empty object")
+    shock_map: dict[str, float] = {}
+    for key, value in shocks.items():
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("shock factors must be non-empty strings")
+        factor = key.strip()
+        if factor in shock_map:
+            raise ValueError(f"duplicate shock factor {factor!r}")
+        shock_map[factor] = _num(value, f"shock.{factor}")
     pnl = 0.0
+    shocked: set[str] = set()
     for row in exposures:
-        if not isinstance(row, dict) or not isinstance(row.get("factor"), str):
+        if not isinstance(row, dict) or not isinstance(row.get("factor"), str) \
+                or not row["factor"].strip():
             raise ValueError("each exposure requires factor")
+        factor = row["factor"].strip()
+        if factor not in shock_map:
+            # An unshocked exposure is missing scenario data, not a 0%
+            # move: treating it as zero understated stress loss (#388).
+            raise ValueError(f"no shock supplied for factor {factor!r}")
+        shocked.add(factor)
         amount = _num(row.get("exposure"), "exposure")
-        pnl += amount * shock_map.get(row["factor"], 0.0)
+        pnl += amount * shock_map[factor]
+        if not isfinite(pnl):
+            raise ValueError("scenario P&L is not finite")
+    unheld = sorted(set(shock_map) - shocked)
+    if unheld:
+        raise ValueError(f"shocks for unexposed factors {unheld}")
+    if not (isfinite(pnl / nav) and isfinite(nav + pnl)):
+        raise ValueError("scenario result is not finite")
     return {"scenario_pnl": pnl, "scenario_return": pnl/nav,
             "stressed_nav": nav+pnl, "liquidation_simulated": False,
-            "probability_assigned": False}
+            "probability_assigned": False,
+            "live_trading_authorized": False}
 
 
 def evaluate_strategy_approval(evidence: dict[str, Any]) -> dict[str, Any]:

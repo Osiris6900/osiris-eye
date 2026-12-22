@@ -3,14 +3,21 @@ import math
 from typing import List, Dict
 
 
+def _is_finite_number(value) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # huge int is invalid input, never a crash
+        return False
+
+
 def _validated_returns(returns, confidence):
-    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) \
-            or not math.isfinite(confidence) or not 0 < confidence < 1:
+    if not _is_finite_number(confidence) or not 0 < confidence < 1:
         raise ValueError("confidence in (0,1) required")
     if not isinstance(returns, (list, tuple)) or not returns:
         raise ValueError("returns required")
-    if any(isinstance(x, bool) or not isinstance(x, (int, float))
-           or not math.isfinite(x) for x in returns):
+    if any(not _is_finite_number(x) for x in returns):
         raise ValueError("returns must be finite numbers")
     return sorted(float(x) for x in returns)
 
@@ -37,8 +44,7 @@ def _symbol_map(name, values):
         symbol = key.strip().upper()
         if symbol in out:
             raise ValueError(f"{name} has duplicate symbol {symbol!r}")
-        if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                or not math.isfinite(value):
+        if not _is_finite_number(value):
             raise ValueError(f"{name} values must be finite")
         out[symbol] = float(value)
     return dict(sorted(out.items()))
@@ -59,9 +65,7 @@ def stress(positions: Dict[str, float], shocks: Dict[str, float],
         raise ValueError(f"shocks missing held symbols {missing}")
     if unheld:
         raise ValueError(f"shocks for unheld symbols {unheld}")
-    if loss_limit is not None and (isinstance(loss_limit, bool)
-                                   or not isinstance(loss_limit, (int, float))
-                                   or not math.isfinite(loss_limit)
+    if loss_limit is not None and (not _is_finite_number(loss_limit)
                                    or loss_limit < 0):
         raise ValueError("loss_limit must be finite and non-negative")
     contributions = {s: positions[s] * shocks[s] for s in sorted(shocks)}

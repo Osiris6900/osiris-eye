@@ -18,14 +18,23 @@ def _is_finite(item) -> bool:
         return False
 
 
+def _segment(key, name):
+    if not isinstance(key, str) or not key.strip():
+        raise ValueError(f"{name} segment keys must be non-empty strings")
+    return key.strip()
+
+
 def _finite_map(name, value):
     if not isinstance(value, dict) or not value:
         raise ValueError(f"{name} must be a non-empty dict")
     out = {}
     for key, item in value.items():
+        segment = _segment(key, name)
+        if segment in out:
+            raise ValueError(f"{name} has duplicate segment {segment!r}")
         if not _is_finite(item):
             raise ValueError(f"{name}[{key!r}] must be finite")
-        out[key] = float(item)
+        out[segment] = float(item)
     return out
 
 
@@ -35,11 +44,26 @@ def brinson(wp: Dict[str, float], wb: Dict[str, float],
     if not isinstance(rp, dict) or not isinstance(rb, dict):
         raise ValueError("rp and rb must be dicts")
     # Validate before float(): float(True) == 1.0 would launder a bool.
+    # Return segments are normalised the same way as weight segments, and
+    # a return for a segment in neither weight map is not silently
+    # dropped: it means the inputs do not describe the same portfolio.
+    cleaned = {}
     for name, values in (("rp", rp), ("rb", rb)):
-        if any(not _is_finite(v) for v in values.values()):
-            raise ValueError(f"{name} values must be finite")
-    rp = {k: float(v) for k, v in rp.items()}
-    rb = {k: float(v) for k, v in rb.items()}
+        out = {}
+        for key, item in values.items():
+            segment = _segment(key, name)
+            if segment in out:
+                raise ValueError(f"{name} has duplicate segment {segment!r}")
+            if not _is_finite(item):
+                raise ValueError(f"{name} values must be finite")
+            out[segment] = float(item)
+        cleaned[name] = out
+    rp, rb = cleaned["rp"], cleaned["rb"]
+    known = set(wp) | set(wb)
+    for name, values in (("rp", rp), ("rb", rb)):
+        unknown = sorted(set(values) - known)
+        if unknown:
+            raise ValueError(f"{name} has returns for unweighted segments {unknown}")
     # A missing return for a weighted segment is missing data, not 0.0.
     # (Zero-weight segments may omit returns: benchmark-only allocation.)
     if any(w != 0 and seg not in rp for seg, w in wp.items()) \
