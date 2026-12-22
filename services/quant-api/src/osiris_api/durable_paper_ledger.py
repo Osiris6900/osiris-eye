@@ -24,6 +24,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException
 
 from .decimal_safety import bounded_decimal
+from .paper_kill_switch import paper_kill_switch_explicitly_engaged
 from .paper_ledger_paths import (
     CANONICAL_TABLES,
     LEGACY_TABLES,
@@ -104,6 +105,11 @@ def initialize_account(initial_cash: Any) -> dict:
 
 def synthetic_fill(key: str, symbol: str, side: str, quantity: Any, price: Any,
                    fee: Any = "0") -> dict:
+    # Same explicit operator kill switch as paper execution: this ledger
+    # has no persisted account switch, so without this check an engaged
+    # OSIRIS_PAPER_KILL_SWITCH still allowed synthetic fills here.
+    if paper_kill_switch_explicitly_engaged():
+        raise ValueError("kill_switch_active")
     if not isinstance(key, str) or not 1 <= len(key.strip()) <= 128:
         raise ValueError("invalid_idempotency_key")
     if not isinstance(symbol, str) or not 1 <= len(symbol.strip()) <= 64:

@@ -40,6 +40,7 @@ from .paper_event_bus import (
     stage_journal_event,
     take_pending,
 )
+from .paper_kill_switch import paper_kill_switch_explicitly_engaged
 from .risk import RiskLimits, bind_paper_clock_gate, check_execution, reset_paper_clock_gate
 
 _INSTRUMENT_REASONS = frozenset({
@@ -1472,7 +1473,8 @@ def execution_context(
                 "daily_loss_ready": adverse is not None,
                 "daily_loss_basis": DAILY_LOSS_BASIS,
                 "cash": account["cash"],
-                "kill_switch_active": bool(account["kill_switch"]),
+                "kill_switch_active": bool(account["kill_switch"])
+                or paper_kill_switch_explicitly_engaged(),
                 "limits": {
                     name: getattr(limits, name) for name in (
                         "max_order_notional", "max_position_notional", "max_daily_loss",
@@ -1508,7 +1510,8 @@ def _fill_risk_reason(
     approved, reason, _evaluated, _inputs = _decide_pretrade(
         conn, account, side=order["side"], symbol=order["symbol"],
         qty=quantity, price=price, position=position, gross=gross, now=now,
-        kill_switch_active=bool(account["kill_switch"]),
+        kill_switch_active=bool(account["kill_switch"])
+        or paper_kill_switch_explicitly_engaged(),
         market_data_fresh=market_data_fresh, risk_service_available=True,
         as_of=now if isinstance(now, str) else None,
     )
@@ -1899,7 +1902,9 @@ def _submit_new_order(
     venue: str = "",
 ) -> dict[str, Any]:
     account = conn.execute("SELECT * FROM paper_exec_meta WHERE id=1").fetchone()
-    effective_kill = bool(account["kill_switch"]) or kill_switch_active is not False
+    effective_kill = (bool(account["kill_switch"])
+                      or paper_kill_switch_explicitly_engaged()
+                      or kill_switch_active is not False)
     fresh = _fresh(account, observed_at, now)
     position_notional, gross = _submission_exposures(conn, account, side, symbol, qty, px, now)
     as_of = now if isinstance(now, str) else None

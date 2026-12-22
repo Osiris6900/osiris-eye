@@ -24,7 +24,10 @@ Trust configuration (all required, otherwise ``trust_not_configured``):
   OSIRIS_INTEGRATION_TRUSTED_ACTORS  comma-separated license/model/risk actors
   OSIRIS_PAPER_KILL_SWITCH           "disengaged"/"off"/"false"/"0" to allow
                                      paper intents; anything else (incl.
-                                     unset) leaves the switch engaged.
+                                     unset) leaves the switch engaged for
+                                     approvals. An explicit non-disengage
+                                     value also halts paper execution
+                                     fills (see paper_kill_switch).
 
 This endpoint never executes orders: live execution is always disabled.
 """
@@ -38,6 +41,8 @@ from typing import Literal
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field, field_validator
+
+from .paper_kill_switch import paper_kill_switch_engaged
 
 router = APIRouter(prefix="/platform/integration", tags=["paper-integration"])
 
@@ -215,17 +220,6 @@ def intent_artifact_hash(model_id: str, instrument: str, quantity: float,
     msg = intent_artifact_message(model_id, instrument, quantity,
                                   max_notional)
     return hashlib.sha256(msg.encode("utf-8")).hexdigest()
-
-
-def paper_kill_switch_engaged() -> bool:
-    """Server-side paper kill switch, shared by every paper endpoint.
-
-    Engaged unless the operator explicitly disengages it via
-    ``OSIRIS_PAPER_KILL_SWITCH``; unset/anything else stays engaged.
-    Caller-supplied fields can never disengage it.
-    """
-    return os.getenv("OSIRIS_PAPER_KILL_SWITCH", "").strip().lower() \
-        not in {"disengaged", "off", "false", "0"}
 
 
 def _attestation_fields(att) -> dict:
