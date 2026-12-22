@@ -185,7 +185,6 @@ def check_execution(
         return False, "invalid_order_or_position", True
     if not isinstance(side, str) or side.upper() not in ("BUY", "SELL"):
         return False, "invalid_order_or_position", True
-
     try:
         notional = float(quantity) * float(price)
     except (OverflowError, ValueError):

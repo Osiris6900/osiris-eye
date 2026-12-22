@@ -77,7 +77,10 @@ def authorize(role: Any, action: Any, authenticated: bool = False) -> bool:
 # Per-role bearer tokens from the environment
 
 TOKENS_ENV = "OSIRIS_ADMIN_TOKENS"
-_MIN_TOKEN_LENGTH = 8
+# Aligned with the paper-signal/integration secrets (>= 16 chars): an
+# 8-character bearer token with no rate limiting is brute-forceable.
+_MIN_TOKEN_LENGTH = 16
+_MIN_REDACTION_LENGTH = 8
 
 
 class AdminAuth:
@@ -216,7 +219,7 @@ def scan_payload(
     A violation is either a key containing a secret marker (any depth) or a
     string value containing a configured secret. An empty result means the
     payload is safe to return."""
-    secrets = [s for s in secret_values if isinstance(s, str) and len(s) >= _MIN_TOKEN_LENGTH]
+    secrets = [s for s in secret_values if isinstance(s, str) and len(s) >= _MIN_REDACTION_LENGTH]
     violations: list[str] = []
     if isinstance(payload, Mapping):
         for key, value in payload.items():

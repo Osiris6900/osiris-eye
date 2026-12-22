@@ -233,9 +233,21 @@ def guarded(fn, *args, **kwargs):
 @app.get("/health")
 def health():
     from .control_plane.clock import current_clock_health
-    return {"status": "ok", "mode": "research_only", "live_execution": False,
-            "data_store": "sqlite", "module_count": len(MODULES),
-            "clock_health": current_clock_health()}
+    clock = current_clock_health()
+    store_ok = store.probe()
+    # "ok" is earned: the store must answer its probe and the host clock
+    # must read healthy. A degraded/unknown clock or a dead store is
+    # reported as degraded (503 when the store itself is down), never
+    # papered over with a hardcoded ok.
+    status = "ok" if store_ok and clock.get("status") == "healthy" \
+        else "degraded"
+    body = {"status": status, "mode": "research_only",
+            "live_execution": False,
+            "data_store": "sqlite" if store_ok else "unavailable",
+            "module_count": len(MODULES), "clock_health": clock}
+    if not store_ok:
+        return JSONResponse(status_code=503, content=body)
+    return body
 
 
 @app.get("/platform/modules")
