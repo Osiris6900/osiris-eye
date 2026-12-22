@@ -136,6 +136,12 @@ class StrategyRegistry:
         if not isinstance(entries, list):
             return {"valid": False, "reason": "not_a_list",
                     "live_trading_authorized": False}
+        if not entries:
+            # An empty log is no evidence at all, and a log truncated
+            # to nothing must not verify as a clean chain (the genesis
+            # head hash is public knowledge, not proof of emptiness).
+            return {"valid": False, "reason": "empty_audit_log",
+                    "entries": 0, "live_trading_authorized": False}
         prev = _GENESIS
         last_at = None
         for index, entry in enumerate(entries):

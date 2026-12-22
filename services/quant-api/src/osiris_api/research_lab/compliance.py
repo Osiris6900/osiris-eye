@@ -155,7 +155,16 @@ def review(events, cancel_ratio_threshold: float = 0.8,
             times.append(ts)
         account = event.get("account")
         symbol = event.get("symbol")
-        group_key = (repr(account), repr(symbol)) \
+        # "ACC1"/"acc1" and " AAPL"/"AAPL" are one account/symbol:
+        # grouping on the raw strings let a wash pair (or a cancel
+        # pattern) split across case/whitespace variants and report
+        # clear. Non-string identities keep their repr so distinct
+        # malformed values never merge into a clean group.
+        def _identity(value):
+            return value.strip().casefold() if isinstance(value, str) \
+                else repr(value)
+
+        group_key = (_identity(account), _identity(symbol)) \
             if account is not None or symbol is not None else None
         if etype in _SUBMIT_TYPES:
             submits += 1
