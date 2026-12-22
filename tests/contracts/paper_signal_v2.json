@@ -77,6 +77,778 @@
       },
       "canonical_message": "osiris.paper-signal.v2|peer-a|BTC-USD|1767225600|0.00195312|0.00195312|1.00000000|0.00000000|-0.00195312",
       "signature": "76a220b745d39304fa96c5ee3c70e52d5441a005e64ef3ad7b799b533aac6779"
+    },
+    {
+      "name": "rounding_tie_half_even",
+      "fields": {
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 0.001953125,
+        "signal": 0.005859375,
+        "quantity": 0.009765625,
+        "current_position_notional": 0.001953125,
+        "daily_pnl": -0.009765625
+      },
+      "canonical_message": "osiris.paper-signal.v2|peer-a|BTC-USD|1767225600|0.00195312|0.00585938|0.00976562|0.00195312|-0.00976562",
+      "signature": "d0763d774ebabb3c057dad8d8e382d712563b4e5ad4d30ea9b7b7ea0263dcb95"
+    },
+    {
+      "name": "magnitude_cap_exact",
+      "fields": {
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 1000000000000000.0,
+        "signal": 1.0,
+        "quantity": 1000000000000000.0,
+        "current_position_notional": 1000000000000000.0,
+        "daily_pnl": -1000000000000000.0
+      },
+      "canonical_message": "osiris.paper-signal.v2|peer-a|BTC-USD|1767225600|1000000000000000.00000000|1.00000000|1000000000000000.00000000|1000000000000000.00000000|-1000000000000000.00000000",
+      "signature": "41941c45a517baa4224789e5af8a7bc8291de7d2328a63bec7bc5d26bb60cd28"
+    },
+    {
+      "name": "tiny_negative_rounds_to_negative_zero",
+      "fields": {
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": -1e-12,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": -4e-09
+      },
+      "canonical_message": "osiris.paper-signal.v2|peer-a|BTC-USD|1767225600|100.00000000|-0.00000000|1.00000000|0.00000000|-0.00000000",
+      "signature": "ddd2727d97c2632a7e0d139732dceca23446bf5dbc21e6d36cb9cd75632de92a"
+    },
+    {
+      "name": "epoch_zero_and_defaults",
+      "fields": {
+        "peer_id": "p",
+        "instrument": "X",
+        "observed_at": 0,
+        "price": 1,
+        "signal": -1,
+        "quantity": 2
+      },
+      "canonical_message": "osiris.paper-signal.v2|p|X|0|1.00000000|-1.00000000|2.00000000|0.00000000|0.00000000",
+      "signature": "6af59f2606ca7c6a0c6d8b38fe6bfaefa5fdbae538641efbd300b09101b272dd"
+    },
+    {
+      "name": "max_length_ids",
+      "fields": {
+        "peer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "instrument": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0
+      },
+      "canonical_message": "osiris.paper-signal.v2|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|1767225600|100.00000000|0.80000000|1.00000000|0.00000000|0.00000000",
+      "signature": "6510de8154ff202e105af7ebb0590f787e81a87cf4dfb54675bfb1b4619ae567"
     }
-  ]
+  ],
+  "negative_vectors": [
+    {
+      "name": "unknown_field",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9",
+        "live_trading": true
+      }
+    },
+    {
+      "name": "missing_schema",
+      "payload": {
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "schema_alias_field_name",
+      "payload": {
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9",
+        "schema_": "osiris.paper-signal.v2"
+      }
+    },
+    {
+      "name": "wrong_schema",
+      "payload": {
+        "schema": "osiris.paper-signal.v1",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "bool_quantity",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": true,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "bool_daily_pnl",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": false,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "bool_observed_at",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": true,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "string_price",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": "100",
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "string_observed_at",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": "1767225600",
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "float_observed_at",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600.0,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "null_daily_pnl",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": null,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "null_current_position_notional",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": null,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "peer_id_separator",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a|BTC-USD",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "peer_id_space",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "peer_id_trailing_newline",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a\n",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "peer_id_unicode",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-é",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "peer_id_too_long",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "peer_id_empty",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "instrument_too_long",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "instrument_separator",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC|USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "observed_at_negative",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": -1,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "observed_at_too_large",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 4102444801,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "price_zero",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 0.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "price_negative",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": -100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "price_above_magnitude_cap",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 1100000000000000.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "signal_above_one",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 1.00000001,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "signal_below_minus_one",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": -1.00000001,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "quantity_zero",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 0.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "quantity_above_magnitude_cap",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1100000000000000.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "position_negative",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": -1.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "position_above_magnitude_cap",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 1100000000000000.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "daily_pnl_below_magnitude_cap",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": -1100000000000000.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "signature_uppercase",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "EC7DA5C96BD8EDD7E33A6EFAF4723DDE4B67F7DD3F6481CD18D5CC5C8BCC0AC9"
+      }
+    },
+    {
+      "name": "signature_short",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac"
+      }
+    },
+    {
+      "name": "signature_trailing_newline",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9\n"
+      }
+    },
+    {
+      "name": "tampered_quantity",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 50.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "tampered_current_position_notional",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 49999.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "tampered_daily_pnl",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": -5000.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "tampered_observed_at",
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225601,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    }
+  ],
+  "negative_vectors_description": "Each payload must be rejected fail-closed by Python and Rust: either it does not parse/validate, or signature verification returns false. NaN/Infinity cannot be represented in strict JSON and are covered by per-language tests instead.",
+  "secret_vectors": [
+    {
+      "name": "fifteen_ascii",
+      "secret": "xxxxxxxxxxxxxxx",
+      "valid": false
+    },
+    {
+      "name": "sixteen_ascii",
+      "secret": "xxxxxxxxxxxxxxxx",
+      "valid": true
+    },
+    {
+      "name": "fifteen_astral_code_points",
+      "secret": "🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑",
+      "valid": false
+    },
+    {
+      "name": "sixteen_astral_code_points",
+      "secret": "🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑",
+      "valid": true
+    }
+  ],
+  "secret_vectors_description": "Secret length is counted in Unicode code points on every side (Python len, Rust chars().count, JS [...secret].length), never bytes or UTF-16 units.",
+  "freshness_vectors": [
+    {
+      "name": "fresh_now",
+      "now": 1767225600,
+      "expected_fresh": true,
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225600,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "ec7da5c96bd8edd7e33a6efaf4723dde4b67f7dd3f6481cd18d5cc5c8bcc0ac9"
+      }
+    },
+    {
+      "name": "fresh_at_max_age",
+      "now": 1767225600,
+      "expected_fresh": true,
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225570,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "98ecd3a5a19363b7b6cd4c30b1fb2bccca05448ad3661fcecbdf01b0e5c90569"
+      }
+    },
+    {
+      "name": "stale_one_second_past_max_age",
+      "now": 1767225600,
+      "expected_fresh": false,
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225569,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "f0f46613e12d954fcdd5d2c87df6701fc67cb3666f7cd98091829e7fcbe9fda3"
+      }
+    },
+    {
+      "name": "fresh_at_max_future",
+      "now": 1767225600,
+      "expected_fresh": true,
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225605,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "57c25a9eefaa1b13bc84c8b5992a8a33880a6173cc1131757a065098b03a710e"
+      }
+    },
+    {
+      "name": "future_one_second_past_max",
+      "now": 1767225600,
+      "expected_fresh": false,
+      "payload": {
+        "schema": "osiris.paper-signal.v2",
+        "peer_id": "peer-a",
+        "instrument": "BTC-USD",
+        "observed_at": 1767225606,
+        "price": 100.0,
+        "signal": 0.8,
+        "quantity": 1.0,
+        "current_position_notional": 0.0,
+        "daily_pnl": 0.0,
+        "signature": "a17ab9a5ec5a71f405951f2d4b8d8c4ff0807c9a12abeeb158940e0ebe31d1ee"
+      }
+    }
+  ],
+  "freshness_vectors_description": "Validly signed payloads; freshness is 30s max age / 5s max future skew, boundaries inclusive, identical in the Python endpoint and Rust verify_at."
 }
