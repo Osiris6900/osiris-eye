@@ -70,6 +70,9 @@ def test_symbol_rows_reconcile_fees_and_price_movement(book):
             "fees": "1",
             "unrealized_pnl": "10",
             "price_movement": "20",
+            "slippage": None,
+            "fills": 2,
+            "slippage_fill_count": 0,
         },
         {
             "symbol": "ETH",
@@ -77,6 +80,9 @@ def test_symbol_rows_reconcile_fees_and_price_movement(book):
             "fees": "0",
             "unrealized_pnl": "-20",
             "price_movement": "-20",
+            "slippage": None,
+            "fills": 1,
+            "slippage_fill_count": 0,
         },
     ]
     assert report["realized_pnl"] == "9"
@@ -99,6 +105,9 @@ def test_a_closed_book_does_not_need_a_mark(book):
         "fees": "0",
         "unrealized_pnl": "0",
         "price_movement": "10",
+        "slippage": None,
+        "fills": 2,
+        "slippage_fill_count": 0,
     }]
     assert report["unrealized_pnl"] == "0"
 

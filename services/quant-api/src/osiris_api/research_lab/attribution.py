@@ -14,7 +14,8 @@ def _finite_map(name, value):
         raise ValueError(f"{name} must be a non-empty dict")
     out = {}
     for key, item in value.items():
-        if isinstance(item, bool) or not math.isfinite(float(item)):
+        if isinstance(item, bool) or not isinstance(item, (int, float)) \
+                or not math.isfinite(item):
             raise ValueError(f"{name}[{key!r}] must be finite")
         out[key] = float(item)
     return out

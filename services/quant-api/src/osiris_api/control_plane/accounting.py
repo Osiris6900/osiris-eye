@@ -188,6 +188,7 @@ class AttributionService:
         fills, orders, account = _read_canonical(canonical_ledger_path)
         groups, total = {}, Decimal(0)
         missing_reference = 0
+        tagged_fill_count = 0
         for fill in fills:
             _validate_fill(fill, orders)
             tag = self.db.get("order-strategies", fill["client_order_id"])
@@ -213,11 +214,17 @@ class AttributionService:
             row["fills"] += 1
             total += pnl
             if tag:
+                tagged_fill_count += 1
                 reference = _decimal_field(
                     tag["value"]["reference_price"], "stored_reference_price_invalid")
                 if reference <= 0:
                     raise ValueError("stored_reference_price_invalid")
-                direction = Decimal(1) if fill["side"] == "BUY" else Decimal(-1)
+                if fill["side"] == "BUY":
+                    direction = Decimal(1)
+                elif fill["side"] == "SELL":
+                    direction = Decimal(-1)
+                else:
+                    raise ValueError("canonical_fill_side_invalid")
                 row["slippage"] += (
                     direction
                     * (Decimal(fill["price"]) - reference)
@@ -242,11 +249,16 @@ class AttributionService:
                 for key, row in sorted(groups.items())
             },
             "missing_reference_fill_count": missing_reference,
-            "slippage_coverage_complete": missing_reference == 0,
             "unrealized_pnl_attributed": False,
+            # Untagged fills contribute no slippage; coverage is explicit
+            # so a partial sum is never read as a complete one.
+            "strategy_tagged_fill_count": tagged_fill_count,
+            "unattributed_fill_count": len(fills) - tagged_fill_count,
+            "slippage_coverage_complete": tagged_fill_count == len(fills),
             "slippage_is_diagnostic_not_additional_pnl": True,
             "fees_already_included_in_ledger_pnl": True,
             "live_execution": False,
+            "live_trading_authorized": False,
         }
 
     def transaction_costs(self, canonical_ledger_path: str) -> dict:

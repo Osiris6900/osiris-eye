@@ -4421,7 +4421,11 @@ def api_paper_routes():
 
 @router.get("/paper/execution/attribution")
 def api_paper_attribution(as_of: str):
-    """Symbol P&L from the paper book. Caller strategy and slippage are ignored."""
+    """Symbol/strategy P&L, fees, slippage, price movement from the paper book (#395).
+
+    Caller-supplied strategy/slippage/P&L are ignored; only tags and arrival
+    references journaled in the canonical ledger are attributed.
+    """
     from .paper_attribution import paper_book_attribution
     return _guard(paper_book_attribution, as_of)
 
