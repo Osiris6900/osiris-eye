@@ -112,10 +112,9 @@ inconsistent. The checks derive expected counts from the current lock inputs;
 they do not require a fixed number of advisories after remediation.
 
 The retained report is `docs/P2P_DEPENDENCY_ADVISORIES.json`, queried at
-`2026-12-22T08:30:45Z` with source commit
-`dbb00300a26bb75140abe6944b18d3c88794930c` (#701 mt3/r5-348 head, rebased on main
-`fe8a986ebaef4987ffc8f3e9674ba8a9b0f7bd17`; rebound from round-2 source
-`2b9c67495c72f20687874cf4c10776f7a55674da`, which is not an ancestor of this head). That commit contains every hashed
+`2026-12-22T08:52:05Z` with source commit
+`8a917487c54d83ac9e5ebb2880bf73adb884c338` (main after #693/#695/#696/#700/#702/#703/#704 merged;
+#701 mt3/r5-348 merge-train rebind at that tip). That commit contains every hashed
 input: all four Cargo locks (including `services/p2p-node/fuzz/Cargo.lock`),
 the npm lock, `services/quant-api/pyproject.toml`,
 and `services/quant-api/requirements-lock.txt`. The query covered 661 packages
