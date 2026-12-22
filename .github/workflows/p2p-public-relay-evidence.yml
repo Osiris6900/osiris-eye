@@ -1,0 +1,217 @@
+name: P2P public relay evidence (same-owner CI hosts)
+
+# Public-internet relay measurement: relay runner exposes raw TCP via a
+# third-party ephemeral tunnel (serveo), three NATed peer runners (NO
+# Tailscale) reserve circuits and exchange synthetic PAPER-ONLY probes.
+# Scope honesty: hosts are same-owner CI runners, tunnel is third-party;
+# this is NOT independent-host acceptance and does not close #366/#405.
+on:
+  workflow_dispatch:
+    inputs:
+      require_rows:
+        description: "Matrix rows that must credit (honest failure if not)"
+        default: "3,5"
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: p2p-public-relay-evidence-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  relay:
+    name: Relay - public tunnel ingress
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Build relay binary
+        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml --bin relay
+      - name: Start relay and public tunnel, publish endpoint
+        run: |
+          set -euo pipefail
+          TMP="$RUNNER_TEMP/public-relay"; mkdir -p "$TMP"
+          BIN="$GITHUB_WORKSPACE/target/release/relay"
+          test -n "$BIN"; echo "relay bin: $BIN"
+          OSIRIS_RELAY_SERVER_ENABLED=true \
+          OSIRIS_RELAY_LISTEN_ADDR=/ip4/0.0.0.0/tcp/4001 \
+          OSIRIS_RELAY_NODE_KEY="$TMP/relay.key" \
+            nohup "$BIN" >"$TMP/relay.log" 2>&1 </dev/null &
+          echo $! > "$TMP/relay.pid"
+          for _ in $(seq 1 60); do grep -F "peer_id=" "$TMP/relay.log" >/dev/null && break; sleep 1; done
+          RELAY_PEER="$(sed -n 's/^peer_id=//p' "$TMP/relay.log" | head -n1)"
+          test -n "$RELAY_PEER"
+          # Free reverse tunnel: raw TCP only, Noise-encrypted libp2p inside.
+          nohup ssh -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 \
+            -o ExitOnForwardFailure=yes -R 0:localhost:4001 serveo.net \
+            >"$TMP/tunnel.log" 2>&1 </dev/null &
+          echo $! > "$TMP/tunnel.pid"
+          TUNNEL_PORT=""
+          for _ in $(seq 1 90); do
+            TUNNEL_PORT="$(grep -oE 'serveo\.net:[0-9]+' "$TMP/tunnel.log" | head -n1 | cut -d: -f2 || true)"
+            [ -n "$TUNNEL_PORT" ] && break; sleep 1
+          done
+          if [ -z "$TUNNEL_PORT" ]; then echo "tunnel failed"; cat "$TMP/tunnel.log"; exit 1; fi
+          TUNNEL_IP="$(getent hosts serveo.net | awk '{print $1}' | head -n1)"
+          test -n "$TUNNEL_IP"
+          PUBLIC_ADDR="/ip4/$TUNNEL_IP/tcp/$TUNNEL_PORT/p2p/$RELAY_PEER"
+          printf '{"peer_id":"%s","public_address":"%s","tunnel":"serveo.net","hostname":"%s"}\n' \
+            "$RELAY_PEER" "$PUBLIC_ADDR" "$(hostname)" > "$TMP/relay-endpoint.json"
+          echo "RELAY_PUBLIC_ADDRESS=$PUBLIC_ADDR"
+      - name: Share relay endpoint with peers
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: relay-endpoint-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-relay/relay-endpoint.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Wait for peer A to finish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/p2p_workflow_coordination.py download-artifact \
+            --name "peer-a-result-${{ github.run_id }}-${{ github.run_attempt }}" \
+            --destination "$RUNNER_TEMP/public-relay/peer-a-result.json" --timeout 1500
+      - name: Upload relay logs only (never keys)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: public-relay-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-relay/*.log
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Stop relay and tunnel
+        if: always()
+        run: |
+          for f in relay tunnel; do
+            [ -f "$RUNNER_TEMP/public-relay/$f.pid" ] && kill "$(cat "$RUNNER_TEMP/public-relay/$f.pid")" 2>/dev/null || true
+          done
+
+  peer:
+    name: Peer ${{ matrix.role }} - NATed, no Tailscale
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [a, b, c]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Build P2P node
+        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
+      - name: Run peer (background, endpoint shared mid-run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLE: ${{ matrix.role }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          export TMP="$RUNNER_TEMP/public-relay-peer"
+          export BIN="$GITHUB_WORKSPACE/target/release/osiris-p2p-node"
+          mkdir -p "$TMP"
+          nohup bash scripts/p2p_public_relay_peer.sh >"$TMP/runner-$ROLE.log" 2>&1 &
+          echo $! > "$TMP/script.pid"
+          for _ in $(seq 1 600); do
+            [ -f "$TMP/peer-$ROLE-endpoint.json" ] && break
+            kill -0 "$(cat "$TMP/script.pid")" 2>/dev/null || { cat "$TMP/runner-$ROLE.log"; exit 1; }
+            sleep 1
+          done
+          test -f "$TMP/peer-$ROLE-endpoint.json"
+      - name: Share peer endpoint
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: peer-${{ matrix.role }}-endpoint-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-relay-peer/peer-${{ matrix.role }}-endpoint.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Peer A shares revocation-ready signal
+        if: matrix.role == 'a'
+        run: |
+          TMP="$RUNNER_TEMP/public-relay-peer"
+          for _ in $(seq 1 900); do
+            [ -f "$TMP/a-revoked-ready.json" ] && break
+            kill -0 "$(cat "$TMP/script.pid")" 2>/dev/null || { cat "$TMP/runner-a.log"; exit 1; }
+            sleep 1
+          done
+          test -f "$TMP/a-revoked-ready.json"
+      - name: Upload revocation-ready
+        if: matrix.role == 'a'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: a-revoked-ready-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-relay-peer/a-revoked-ready.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Wait for peer script to finish
+        run: |
+          TMP="$RUNNER_TEMP/public-relay-peer"
+          while kill -0 "$(cat "$TMP/script.pid")" 2>/dev/null; do sleep 5; done
+          cat "$TMP/runner-${{ matrix.role }}.log"
+          test -f "$TMP/peer-${{ matrix.role }}-result.json"
+      - name: Share peer result
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: peer-${{ matrix.role }}-result-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-relay-peer/peer-${{ matrix.role }}-result.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Upload peer logs only (never keys)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: public-relay-peer-${{ matrix.role }}-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-relay-peer/*.log
+          if-no-files-found: ignore
+          retention-days: 3
+
+  bundle:
+    name: Assemble and validate evidence bundle
+    needs: [relay, peer]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Download endpoint and peer results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bundle"
+          for name in relay-endpoint peer-a-result peer-b-result peer-c-result; do
+            python3 scripts/p2p_workflow_coordination.py download-artifact \
+              --name "$name-${{ github.run_id }}-${{ github.run_attempt }}" \
+              --destination "$RUNNER_TEMP/bundle/$name.json" --timeout 120
+          done
+      - name: Build bundle and check matrix rows (honest failure)
+        run: |
+          python3 scripts/p2p_public_relay_evidence.py \
+            --relay "$RUNNER_TEMP/bundle/relay-endpoint.json" \
+            --peer "$RUNNER_TEMP/bundle/peer-a-result.json" \
+            --peer "$RUNNER_TEMP/bundle/peer-b-result.json" \
+            --peer "$RUNNER_TEMP/bundle/peer-c-result.json" \
+            --out "$RUNNER_TEMP/bundle/public-relay-bundle.json" \
+            --require-rows "${{ inputs.require_rows }}"
+      - name: Upload evidence bundle
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: public-relay-bundle-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bundle/public-relay-bundle.json
+          if-no-files-found: ignore
+          retention-days: 30
