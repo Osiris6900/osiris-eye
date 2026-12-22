@@ -77,45 +77,11 @@ _PENDING_REASON = (
     "pending .github/workflows push permission"
 )
 PENDING_WORKFLOW_WIRING = {
-    "scripts/test_admin_disclosure_negative_180.py": _PENDING_REASON,
-    "scripts/test_audit_ci_action_pins.py": _PENDING_REASON,
-    "scripts/test_backtest_cost_gate.py": _PENDING_REASON,
-    "scripts/test_check_ci_test_coverage.py": _PENDING_REASON,
-    "scripts/test_check_ghost_keyless_consistency.py": _PENDING_REASON,
-    "scripts/test_check_integrated_paper_release.py": _PENDING_REASON,
-    "scripts/test_check_license_provenance.py": _PENDING_REASON,
-    "scripts/test_check_market_data_contract.py": _PENDING_REASON,
-    "scripts/test_check_master_integration.py": _PENDING_REASON,
-    "scripts/test_check_operator_permissions.py": _PENDING_REASON,
-    "scripts/test_check_p2p_release_evidence.py": _PENDING_REASON,
-    "scripts/test_check_p2p_self_heal_health.py": _PENDING_REASON,
-    "scripts/test_check_paper_ledger.py": _PENDING_REASON,
-    "scripts/test_check_python_lock.py": _PENDING_REASON,
     "scripts/test_check_second_host_matrix_evidence.py": _PENDING_REASON,
-    "scripts/test_check_staging_config.py": _PENDING_REASON,
-    "scripts/test_check_workflow_guardrails.py": _PENDING_REASON,
-    "scripts/test_independent_paper_risk.py": _PENDING_REASON,
-    "scripts/test_model_risk_review_pack.py": _PENDING_REASON,
-    "scripts/test_p2p_benchmark.py": _PENDING_REASON,
-    "scripts/test_p2p_fault_injection.py": _PENDING_REASON,
-    "scripts/test_p2p_multihost_classification.py": _PENDING_REASON,
-    "scripts/test_p2p_rejection_diagnostics.py": _PENDING_REASON,
-    "scripts/test_p2p_soak_acceptance_176.py": _PENDING_REASON,
-    "scripts/test_paper_e2e_integration.py": _PENDING_REASON,
-    "scripts/test_paper_order_idempotency.py": _PENDING_REASON,
-    "scripts/test_paper_order_journal.py": _PENDING_REASON,
-    "scripts/test_paper_order_ledger.py": _PENDING_REASON,
-    "scripts/test_run_p2p_wire_fuzz_smoke.py": _PENDING_REASON,
-    "scripts/test_scan_committed_secrets.py": _PENDING_REASON,
-    "scripts/test_soak_measurement_class_regression.py": _PENDING_REASON,
     "scripts/test_token_rotation.py": _PENDING_REASON,
-    "scripts/test_summarize_p2p_soak_evidence.py": _PENDING_REASON,
-    "scripts/test_validate_event_provenance.py": _PENDING_REASON,
-    "scripts/test_validate_market_ticks.py": _PENDING_REASON,
-    "scripts/test_validate_p2p_release_evidence.py": _PENDING_REASON,
-    "scripts/test_workstream_status_evidence.py": _PENDING_REASON,
-    "tests/test_p2p_health_history_gates.py": _PENDING_REASON,
-    "tests/test_paper_ledger_accounting_gates.py": _PENDING_REASON,
+    "scripts/test_check_second_host_evidence.py": _PENDING_REASON,
+    "scripts/test_master_integration_preflight.py": _PENDING_REASON,
+    "scripts/test_verify_paper_service_dr_artifacts.py": _PENDING_REASON,
 }
 
 # Cargo manifests not built/tested by any workflow.
@@ -124,12 +90,6 @@ MANIFEST_ALLOWLIST = {
         "GUI desktop wrapper (eframe/x11/wayland) with no committed "
         "Cargo.lock; needs system GUI libraries absent from CI runners. "
         "Its bin source lives in services/p2p-node/src/angel_desktop.rs."
-    ),
-    "services/p2p-node/vendor/netlink-packet-core/Cargo.toml": (
-        "vendored dependency (see vendor/netlink-packet-core/VENDOR.md); "
-        "built and tested as a path dependency of services/p2p-node, "
-        "whose manifest is exercised by ci.yml. It has no standalone "
-        "CI job and must not be built outside the p2p-node lockfile."
     ),
     "services/p2p-node/fuzz/Cargo.toml": (
         "libFuzzer harnesses (cargo-fuzz/nightly, not a completed fuzz "
