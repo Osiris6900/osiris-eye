@@ -51,6 +51,8 @@ pub enum QuarantineReason {
     EpochRollback,
     SignedRevocation,
     Operator,
+    Equivocation,
+    IdentityRebind,
 }
 
 impl QuarantineReason {
@@ -60,6 +62,8 @@ impl QuarantineReason {
             Self::EpochRollback => "epoch_rollback",
             Self::SignedRevocation => "signed_revocation",
             Self::Operator => "operator",
+            Self::Equivocation => "equivocation",
+            Self::IdentityRebind => "identity_rebind",
         }
     }
 
@@ -328,6 +332,35 @@ impl PeerTrust {
         self.commit(peer, updated)
     }
 
+    /// Signature-verified equivocation (#397): the same receipt key with
+    /// two different envelope digests. Severe and sticky, mirroring the
+    /// Python PeerTrust rule that equivocation never auto-expires.
+    pub fn note_equivocation(&mut self, peer: PeerId) -> Result<TrustEffect, TrustError> {
+        self.note_sticky(peer, QuarantineReason::Equivocation)
+    }
+
+    /// Signature-verified identity rebind (#398): a peer id presented a
+    /// different identity key than the one already bound. Severe/sticky.
+    pub fn note_identity_rebind(&mut self, peer: PeerId) -> Result<TrustEffect, TrustError> {
+        self.note_sticky(peer, QuarantineReason::IdentityRebind)
+    }
+
+    fn note_sticky(
+        &mut self,
+        peer: PeerId,
+        reason: QuarantineReason,
+    ) -> Result<TrustEffect, TrustError> {
+        let mut updated = self.current(peer)?;
+        updated.score = SCORE_MIN;
+        updated.quarantined = true;
+        updated.sticky = true;
+        updated.reason = Some(reason);
+        if updated.quarantined_at == 0 {
+            updated.quarantined_at = self.tick;
+        }
+        self.commit(peer, updated)
+    }
+
     pub fn decay_tick(&mut self) -> Result<Vec<(PeerId, TrustEffect)>, TrustError> {
         self.tick = self.tick.saturating_add(1);
         let tick = self.tick;
@@ -501,6 +534,8 @@ impl PeerTrust {
                     }
                 }
                 QuarantineReason::Operator => {}
+                QuarantineReason::Equivocation => {}
+                QuarantineReason::IdentityRebind => {}
             }
             self.peers.insert(peer, PeerRecord {
                 score: SCORE_MIN,
@@ -620,6 +655,26 @@ mod tests {
         assert_eq!(trust.note_receipt_timeout(other, "msg-9").unwrap(), TrustEffect::Unchanged);
         assert_eq!(trust.note_verified_receipt(other, "msg-9").unwrap(), TrustEffect::Unchanged);
         assert_eq!(trust.score(&other), SCORE_NEUTRAL - TIMEOUT_PENALTY);
+    }
+
+    #[test]
+    fn equivocation_and_identity_rebind_quarantine_sticky() {
+        let mut trust = PeerTrust::open(None).unwrap();
+        let peer = fresh_peer();
+        assert_eq!(trust.note_equivocation(peer).unwrap(), TrustEffect::Quarantined);
+        assert_eq!(trust.reason(&peer), Some(QuarantineReason::Equivocation));
+        assert!(!trust.admits(&peer, true));
+        for _ in 0..10 {
+            trust.decay_tick().unwrap();
+        }
+        assert!(trust.is_quarantined(&peer), "severe quarantine never auto-expires");
+
+        let other = fresh_peer();
+        assert_eq!(
+            trust.note_identity_rebind(other).unwrap(),
+            TrustEffect::Quarantined
+        );
+        assert_eq!(trust.reason(&other), Some(QuarantineReason::IdentityRebind));
     }
 
     #[test]

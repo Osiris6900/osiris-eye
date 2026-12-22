@@ -324,6 +324,28 @@ class NodeSync:
                 for digest in copies)),
         )
 
+    def peek(self, event: Dict) -> Dict:
+        """Classify one event without recording it.
+
+        Production wiring that must only record events after a durable
+        commit (e.g. the verified-receipt consumer) peeks first: an
+        event rejected downstream for an unrelated reason must not
+        consume its id or poison a later corrected delivery, while an
+        equivocating copy of an already-recorded event is still caught
+        before any write.
+        """
+        validated = self._validate_event(event)
+        digest = _digest(validated)
+        with self._lock:
+            copies = self._by_id.get(validated["event_id"], {})
+            if len(copies) > 1 or (copies and digest not in copies):
+                status = "equivocation"
+            elif digest in copies:
+                status = "duplicate"
+            else:
+                status = "new"
+        return _base(status=status, event_id=validated["event_id"])
+
     def _converge_locked(self) -> Tuple[Dict, int, List[str]]:
         live = [next(iter(copies.values()))
                 for copies in self._by_id.values() if len(copies) == 1]
