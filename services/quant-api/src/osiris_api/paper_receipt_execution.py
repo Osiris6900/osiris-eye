@@ -26,6 +26,7 @@ from .p2p_ingestion import (
 from .paper_observation_bridge import _reference_price
 from .paper_pipeline import _account_result, _decimal, _decision
 from .paper_workflow import evaluate_paper_workflow
+from .receipt_claim_rust import build_receipt_claim_material
 from .receipt_gated_retry import AdmissionDecision, ReceiptRetryScheduler
 from .receipt_intent_trace import (
     claim_receipt_paper_order,
@@ -42,6 +43,25 @@ ENABLE_ENV = "OSIRIS_RECEIPT_PAPER_ENABLED"
 def _amount(value, *, positive):
     bounded_decimal(value)
     return _decimal(value, positive=positive)
+
+
+def _claim_material(event, trace_id, fingerprint, strategy_id, observation_key,
+                    side, qty, price, cost, intent_status, current, context):
+    """Full claim material for the Rust receipt-claim verifier."""
+    return build_receipt_claim_material(
+        event=event,
+        trace_id=trace_id,
+        fingerprint=fingerprint,
+        strategy_id=strategy_id,
+        observation_key=observation_key,
+        side=side,
+        quantity=execution._canonical(qty),
+        price=execution._canonical(price),
+        fee=execution._canonical(cost),
+        intent_status=intent_status,
+        now=int(current.timestamp()),
+        max_age_seconds=int(float(context["max_market_age_seconds"])),
+    )
 
 
 def _ingest_once(store, observation, normalized, allowed_providers, feed_policy, current):
@@ -284,7 +304,11 @@ def execute_receipted_observation(
             and stored_trace.get("order_state") not in (None, "not_submitted")
         ):
             claim_receipt_paper_order(
-                event_id=event["event_id"], trace_id=trace_id, fingerprint=fingerprint
+                event_id=event["event_id"], trace_id=trace_id, fingerprint=fingerprint,
+                material=_claim_material(
+                    event, trace_id, fingerprint, strategy_id, observation_key,
+                    side, qty, price, cost, stored_trace["intent_status"],
+                    current, context),
             )
         return {
             **_account_result({**prior, "replayed": True}),
@@ -296,7 +320,11 @@ def execute_receipted_observation(
         # atomically before the OMS sees it. Blocked/hold intents submit
         # nothing and do not consume the receipt.
         claim_receipt_paper_order(
-            event_id=event["event_id"], trace_id=trace_id, fingerprint=fingerprint
+            event_id=event["event_id"], trace_id=trace_id, fingerprint=fingerprint,
+            material=_claim_material(
+                event, trace_id, fingerprint, strategy_id, observation_key,
+                side, qty, price, cost,
+                workflow["paper_order_intent"]["status"], current, context),
         )
     existing = execution.get_paper_order(trace_id)
     if existing is not None:
