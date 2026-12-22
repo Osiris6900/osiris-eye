@@ -28,6 +28,7 @@ from .paper_pipeline import _account_result, _decimal, _decision
 from .paper_workflow import evaluate_paper_workflow
 from .receipt_gated_retry import AdmissionDecision, ReceiptRetryScheduler
 from .receipt_intent_trace import (
+    claim_receipt_paper_order,
     commit_receipt_intent_trace,
     durable_order_state,
     read_receipt_intent_trace,
@@ -278,11 +279,25 @@ def execute_receipted_observation(
                 fingerprint=fingerprint,
             )
             prior = {**prior, "intent_trace": stored_trace}
+        if actual is not None or (
+            isinstance(stored_trace, dict)
+            and stored_trace.get("order_state") not in (None, "not_submitted")
+        ):
+            claim_receipt_paper_order(
+                event_id=event["event_id"], trace_id=trace_id, fingerprint=fingerprint
+            )
         return {
             **_account_result({**prior, "replayed": True}),
             "current_risk": workflow["risk"],
             "new_execution_authorized": False,
         }
+    if workflow["paper_order_intent"]["status"] == "PAPER_INTENT_APPROVED":
+        # One verified receipt -> one submitted paper order, claimed
+        # atomically before the OMS sees it. Blocked/hold intents submit
+        # nothing and do not consume the receipt.
+        claim_receipt_paper_order(
+            event_id=event["event_id"], trace_id=trace_id, fingerprint=fingerprint
+        )
     existing = execution.get_paper_order(trace_id)
     if existing is not None:
         if existing.get("origin_reference") != fingerprint:

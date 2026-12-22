@@ -14,7 +14,7 @@ Live trading is never authorized by this module.
 """
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation, ROUND_UP
+from decimal import ROUND_UP, Decimal, InvalidOperation
 from fractions import Fraction
 from math import isqrt
 from typing import Any
@@ -222,4 +222,71 @@ def assumption_floor_check(
         "assumptions_below_conservative_floor": bool(below),
         "below_floor": below,
         "live_trading_authorized": False,
+    }
+
+
+def scenario_order_terms(scenario: Any) -> dict[str, Any]:
+    """Bind an evaluate_scenario result to paper-ledger order terms (#364/#370).
+
+    The ledger accepts caller-supplied price/fee, so without this binding a
+    caller could evaluate a conservative scenario and then submit a cheaper
+    zero-fee, zero-slippage order. Terms are therefore derived only from a
+    filled/partially_filled scenario whose economics still meet the profile
+    floors: adverse execution price versus the reference, fee at or above
+    the conservative floor, cash-only margin, and every live/broker flag
+    false. A rejected or tampered scenario raises instead of producing
+    terms. The unfilled remainder is reported, never silently ordered.
+    """
+    if not isinstance(scenario, dict):
+        raise ValueError("invalid_scenario")
+    if scenario.get("model") != MODEL:
+        raise ValueError("invalid_scenario_model")
+    if scenario.get("calibration_status") != CALIBRATION_STATUS:
+        raise ValueError("invalid_scenario_calibration_status")
+    if scenario.get("outcome") not in ("filled", "partially_filled"):
+        raise ValueError("scenario_not_executable")
+    for flag in ("live_execution", "live_trading_authorized",
+                 "broker_order_submitted", "borrow_available"):
+        if scenario.get(flag) is not False:
+            raise ValueError(f"scenario_flag_not_false:{flag}")
+    if scenario.get("margin_model") != "cash_fully_funded" \
+            or scenario.get("margin_loan") != "0":
+        raise ValueError("scenario_margin_not_cash_only")
+    side = scenario.get("side")
+    if side not in ("BUY", "SELL"):
+        raise ValueError("invalid_side")
+    filled = _decimal(scenario.get("filled_quantity"), "filled_quantity", positive=True)
+    unfilled = _decimal(scenario.get("unfilled_quantity"), "unfilled_quantity")
+    if (scenario["outcome"] == "filled") != (unfilled == 0):
+        raise ValueError("scenario_outcome_quantity_mismatch")
+    reference = _decimal(scenario.get("reference_price"), "reference_price", positive=True)
+    execution = _decimal(scenario.get("execution_price"), "execution_price", positive=True)
+    fee = _decimal(scenario.get("fee"), "fee")
+    cash_after = _decimal(scenario.get("cash_after"), "cash_after")
+    position_after = _decimal(scenario.get("position_after"), "position_after")
+    adverse = execution > reference if side == "BUY" else execution < reference
+    if not adverse:
+        raise ValueError("scenario_price_not_adverse_to_reference")
+    floor = assumption_floor_check(
+        asset_class=scenario.get("asset_class"), fee=format(fee, "f"),
+        notional=format(filled * execution, "f"),
+        slippage_bps=format(abs(execution - reference) / reference * 10_000, "f"),
+    )
+    if floor["assumptions_below_conservative_floor"]:
+        raise ValueError("scenario_below_conservative_floor:"
+                         + ",".join(floor["below_floor"]))
+    return {
+        "side": side,
+        "quantity": format(filled.normalize(), "f"),
+        "price": format(execution.normalize(), "f"),
+        "fee": format(fee.normalize(), "f"),
+        "reference_price": format(reference.normalize(), "f"),
+        "working": True,
+        "unfilled_quantity": format(unfilled.normalize(), "f"),
+        "expected_cash_after": format(cash_after.normalize(), "f"),
+        "expected_position_after": format(position_after.normalize(), "f"),
+        "calibration_status": CALIBRATION_STATUS,
+        "live_execution": False,
+        "live_trading_authorized": False,
+        "broker_order_submitted": False,
     }

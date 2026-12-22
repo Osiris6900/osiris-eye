@@ -143,14 +143,27 @@ def records_from_result(result) -> Dict:
     # order's quantity/price fields but never the intent.
     intent = workflow.get("paper_order_intent") \
         if isinstance(workflow.get("paper_order_intent"), dict) else {}
+    # #412: when the run carries feed provenance, bind its licence
+    # labelling into the hash chain so it cannot be upgraded after the
+    # fact. Absent on pre-provenance recorded runs: omitted (not
+    # defaulted) so their saved lineage head still verifies on replay.
+    feed_provenance = market.get("feed_provenance")
+    source = {
+        "id": f"{result.get('provider', 'unknown')}:{bars_hash}",
+        "timestamp": market.get("observed_at"),
+        "symbol": result.get("symbol"),
+        "bars_sha256": bars_hash,
+        "source_mode": market.get("source_mode"),
+    }
+    if isinstance(feed_provenance, dict):
+        source.update({
+            "feed_access": feed_provenance.get("access"),
+            "feed_licensed": feed_provenance.get("licensed"),
+            "feed_relay_to_peers_authorized":
+                feed_provenance.get("relay_to_peers_authorized"),
+        })
     return {
-        "source": {
-            "id": f"{result.get('provider', 'unknown')}:{bars_hash}",
-            "timestamp": market.get("observed_at"),
-            "symbol": result.get("symbol"),
-            "bars_sha256": bars_hash,
-            "source_mode": market.get("source_mode"),
-        },
+        "source": source,
         "transformation": {
             "version": f"momentum-features-lookback-{strategy.get('lookback')}",
             "timestamp": decision_time,
