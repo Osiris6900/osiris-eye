@@ -4410,10 +4410,11 @@ def api_paper_attribution(as_of: str):
 @router.post("/paper/execution/stress")
 def api_paper_stress(p: dict = Body(...)):
     """Shock canonical marks. The body cannot replace positions or prices."""
-    if not isinstance(p, dict) or set(p) - {"as_of", "shocks"}:
+    if not isinstance(p, dict) or set(p) - {"as_of", "shocks", "loss_limit"}:
         raise HTTPException(status_code=422, detail="stress_positions_not_accepted")
     from .paper_stress import stress_paper_book
-    return _guard(stress_paper_book, p.get("as_of"), p.get("shocks"))
+    return _guard(stress_paper_book, p.get("as_of"), p.get("shocks"),
+                  p.get("loss_limit"))
 
 
 @router.get("/paper/execution/collateral")
