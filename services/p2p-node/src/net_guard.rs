@@ -1,5 +1,6 @@
 //! Fail-closed network guard: gossipsub peer scoring, per-IP connection
-//! limits, and a DCUtR/relay-coordination internal-dial guard.
+//! limits (IPv6 counted per /64, so address rotation inside one subnet
+//! cannot split the budget), and a DCUtR/relay-coordination internal-dial guard.
 //!
 //! Scoring: conservative fixed parameters (see `peer_score_config`) checked
 //! by `validate_peer_score_config`, which is stricter than libp2p's own
@@ -259,6 +260,21 @@ pub fn normalize_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// Budget key for per-IP connection limits. IPv4-mapped forms normalize
+/// to IPv4; native IPv6 is aggregated to its /64, the smallest subnet a
+/// single host/LAN is normally assigned, so rotating interface IDs
+/// cannot multiply one subnet's budget (the IPv4 analogue is NAT
+/// sharing one address).
+pub fn connection_count_key(ip: IpAddr) -> IpAddr {
+    match normalize_ip(ip) {
+        IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            IpAddr::V6(Ipv6Addr::new(seg[0], seg[1], seg[2], seg[3], 0, 0, 0, 0))
+        }
+        v4 => v4,
+    }
+}
+
 /// Public global-unicast check (std `is_global` is unstable). Everything
 /// not clearly public is non-public: private, loopback, link-local, CGNAT,
 /// documentation, benchmarking, reserved, multicast, unspecified, ULA,
@@ -281,6 +297,9 @@ fn is_public_ipv4(ip: Ipv4Addr) -> bool {
         || (a == 192 && b == 0 && c == 0)      // 192.0.0/24 special
         || (a == 192 && b == 0 && c == 2)      // TEST-NET-1
         || (a == 192 && b == 88 && c == 99)    // 6to4 relay anycast (deprecated)
+        || (a == 192 && b == 31 && c == 196)   // AS112-v4 192.31.196/24
+        || (a == 192 && b == 52 && c == 193)   // AMT 192.52.193/24
+        || (a == 192 && b == 175 && c == 48)   // direct-delegation AS112 192.175.48/24
         || (a == 192 && b == 168)              // private
         || (a == 198 && (b == 18 || b == 19))  // benchmarking 198.18/15
         || (a == 198 && b == 51 && c == 100)   // TEST-NET-2
@@ -297,7 +316,12 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
         || (seg[0] & 0xfe00) == 0xfc00 // unique-local fc00::/7
         || (seg[0] & 0xffc0) == 0xfec0 // site-local (deprecated) fec0::/10
         || (seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation
-        || (seg[0] == 0x2001 && seg[1] == 0x0000) // Teredo embeds an IPv4 target
+        || (seg[0] == 0x2001 && seg[1] <= 0x0003) // Teredo/PCP/benchmarking/AMT 2001::/23 specials
+        || (seg[0] == 0x2001 && seg[1] == 0x0004 && seg[2] == 0x0112) // AS112 2001:4:112::/48
+        || (seg[0] == 0x2001 && (seg[1] & 0xfff0) == 0x0010) // ORCHID 2001:10::/28
+        || (seg[0] == 0x2001 && (seg[1] & 0xfff0) == 0x0020) // ORCHIDv2 2001:20::/28
+        || (seg[0] == 0x0064 && seg[1] == 0xff9b) // NAT64 64:ff9b::/96 + local-use /48 embeds an IPv4 target
+        || (seg[0] == 0x3fff && (seg[1] & 0xf000) == 0) // documentation 3fff::/20
         || seg[0] == 0x2002 // 6to4 embeds an IPv4 target
         || (seg[0] == 0x0100 && (seg[1] & 0xffc0) == 0) // discard-only 100::/64-ish
         || seg[0] == 0x5f00 // SRv6 SIDs 5f00::/16
@@ -484,7 +508,10 @@ pub struct Behaviour {
     /// Exact operator-configured bootstrap/relay IPs, added after config
     /// parsing and before any dial. Never learned from the network.
     operator_ips: HashSet<IpAddr>,
-    pending: HashMap<ConnectionId, Option<IpAddr>>,
+    /// Pending dials may carry several candidate IPs; every candidate
+    /// counts against its budget until the dial resolves, so adding a
+    /// decoy candidate cannot hide the real target from per-IP limits.
+    pending: HashMap<ConnectionId, Vec<IpAddr>>,
     established: HashMap<ConnectionId, Option<IpAddr>>,
     relayed_peers: HashMap<PeerId, HashSet<ConnectionId>>,
 }
@@ -536,24 +563,60 @@ impl Behaviour {
         Ok(())
     }
 
+    /// Link-local, unspecified and multicast targets are never a
+    /// legitimate peer endpoint, on any dial path. Discovery filters
+    /// already refuse them, but behaviour-internal dials (Kademlia
+    /// query peers learned from protocol responses) bypass those
+    /// filters, so the guard denies them at dial time unless the
+    /// operator explicitly allowlisted the exact address. Private
+    /// LAN and loopback stay dialable: the laptop/loopback mesh
+    /// depends on them and they are gated by admission policy.
+    fn check_never_dial_targets(&self, addresses: &[Multiaddr]) -> Result<(), ConnectionDenied> {
+        for address in addresses {
+            if is_relayed(address) {
+                continue;
+            }
+            let Some(ip) = multiaddr_ip(address) else { continue };
+            let never = match ip {
+                IpAddr::V4(v4) => {
+                    v4.is_unspecified() || v4.is_multicast() || v4.is_link_local()
+                }
+                IpAddr::V6(v6) => {
+                    v6.is_unspecified()
+                        || v6.is_multicast()
+                        || (v6.segments()[0] & 0xffc0) == 0xfe80
+                }
+            };
+            if never
+                && !self.operator_ips.contains(&ip)
+                && !self.config.internal_allowlist.iter().any(|cidr| cidr.contains(ip))
+            {
+                return Err(denied("never_dial_target_not_allowlisted"));
+            }
+        }
+        Ok(())
+    }
+
     fn count_for_ip(&self, ip: IpAddr) -> usize {
-        self.pending
-            .values()
-            .chain(self.established.values())
-            .filter(|counted| **counted == Some(ip))
-            .count()
+        let key = connection_count_key(ip);
+        self.pending.values().filter(|counted| counted.contains(&key)).count()
+            + self
+                .established
+                .values()
+                .filter(|counted| **counted == Some(key))
+                .count()
     }
 
     fn total(&self) -> usize {
         self.pending.len() + self.established.len()
     }
 
-    fn check_limits(&self, ip: Option<IpAddr>) -> Result<(), ConnectionDenied> {
+    fn check_limits(&self, ips: &[IpAddr]) -> Result<(), ConnectionDenied> {
         if self.total() >= self.config.max_total as usize {
             return Err(denied("connection_total_limit_exceeded"));
         }
-        if let Some(ip) = ip {
-            if self.count_for_ip(ip) >= self.config.max_per_ip as usize {
+        for ip in ips {
+            if self.count_for_ip(*ip) >= self.config.max_per_ip as usize {
                 return Err(denied("connection_per_ip_limit_exceeded"));
             }
         }
@@ -572,8 +635,9 @@ impl NetworkBehaviour for Behaviour {
         remote_addr: &Multiaddr,
     ) -> Result<(), ConnectionDenied> {
         let ip = if is_relayed(remote_addr) { None } else { multiaddr_ip(remote_addr) };
-        self.check_limits(ip)?;
-        self.pending.insert(connection_id, ip);
+        self.check_limits(ip.as_slice())?;
+        self.pending
+            .insert(connection_id, ip.map(connection_count_key).into_iter().collect());
         Ok(())
     }
 
@@ -588,8 +652,8 @@ impl NetworkBehaviour for Behaviour {
         // been for a different candidate, and limits must hold established.
         let ip = if is_relayed(remote_addr) { None } else { multiaddr_ip(remote_addr) };
         self.pending.remove(&connection_id);
-        self.check_limits(ip)?;
-        self.established.insert(connection_id, ip);
+        self.check_limits(ip.as_slice())?;
+        self.established.insert(connection_id, ip.map(connection_count_key));
         Ok(dummy::ConnectionHandler)
     }
 
@@ -605,20 +669,25 @@ impl NetworkBehaviour for Behaviour {
         if relay_coordinated {
             self.check_relay_coordinated_dial(addresses)?;
         }
-        // Per-IP accounting needs one unambiguous remote IP; multi-candidate
-        // dials are re-checked exactly at establishment. Circuit dials
-        // count toward the total only.
-        let distinct: HashSet<Option<IpAddr>> = addresses
+        self.check_never_dial_targets(addresses)?;
+        // Every distinct direct candidate IP counts against its per-IP
+        // budget while pending (circuit candidates count toward the
+        // total only: their IP is the relay's). Previously a dial with
+        // two distinct candidates counted against neither budget until
+        // establishment, so a decoy candidate hid the real target.
+        let mut candidates: Vec<IpAddr> = addresses
             .iter()
-            .map(|address| if is_relayed(address) { None } else { multiaddr_ip(address) })
+            .filter(|address| !is_relayed(address))
+            .filter_map(|address| multiaddr_ip(address))
+            .map(connection_count_key)
             .collect();
-        let ip = if distinct.len() == 1 {
-            distinct.into_iter().next().flatten()
-        } else {
-            None
-        };
-        self.check_limits(ip)?;
-        self.pending.insert(connection_id, ip);
+        candidates.sort_unstable();
+        candidates.dedup();
+        if candidates.len() > 64 {
+            return Err(denied("too_many_dial_candidates"));
+        }
+        self.check_limits(&candidates)?;
+        self.pending.insert(connection_id, candidates);
         Ok(vec![])
     }
 
@@ -632,8 +701,8 @@ impl NetworkBehaviour for Behaviour {
     ) -> Result<THandler<Self>, ConnectionDenied> {
         let ip = if is_relayed(addr) { None } else { multiaddr_ip(addr) };
         self.pending.remove(&connection_id);
-        self.check_limits(ip)?;
-        self.established.insert(connection_id, ip);
+        self.check_limits(ip.as_slice())?;
+        self.established.insert(connection_id, ip.map(connection_count_key));
         Ok(dummy::ConnectionHandler)
     }
 
@@ -771,6 +840,11 @@ mod tests {
             "fc00::1", "ff02::1", "2001:db8::1", "fec0::1",
             "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:192.168.0.1",
             "2001::1", "2002:7f00:1::1",
+            // Translation/overlay prefixes embedding an IPv4 target and
+            // special-purpose ranges must not pass as public DCUtR targets.
+            "64:ff9b::7f00:1", "64:ff9b:1::a00:1", "2001:2::1", "2001:3::1",
+            "2001:4:112::1", "2001:10::1", "2001:20::1", "3fff::1",
+            "192.31.196.1", "192.52.193.1", "192.175.48.1",
         ] {
             assert!(!is_public_ip(internal.parse().unwrap()), "{internal}");
         }
@@ -972,6 +1046,106 @@ mod tests {
         behaviour.allow_operator_addresses([&addr("/ip4/127.0.0.1/tcp/4001")]);
         assert!(dial(&mut behaviour, 5, "/ip4/127.0.0.1/tcp/4001").is_ok());
         assert!(dial(&mut behaviour, 6, "/ip4/127.0.0.2/tcp/4001").is_err());
+    }
+
+
+    #[test]
+    fn ipv6_per_ip_budget_aggregates_by_slash64() {
+        let mut behaviour = guard(2, 16, None);
+        let inbound = |b: &mut Behaviour, id: usize, raw: &str| {
+            b.handle_pending_inbound_connection(
+                ConnectionId::new_unchecked(id),
+                &addr("/ip6/::/tcp/4001"),
+                &addr(raw),
+            )
+        };
+        // Rotating interface IDs inside one /64 shares one budget.
+        assert!(inbound(&mut behaviour, 1, "/ip6/2606:4700:4700::1111/tcp/1").is_ok());
+        assert!(inbound(&mut behaviour, 2, "/ip6/2606:4700:4700::2222/tcp/2").is_ok());
+        assert!(inbound(&mut behaviour, 3, "/ip6/2606:4700:4700::3333/tcp/3").is_err());
+        // A different /64 has its own budget.
+        assert!(inbound(&mut behaviour, 4, "/ip6/2606:4700:4701::1111/tcp/4").is_ok());
+    }
+
+    #[test]
+    fn multi_candidate_dial_counts_against_every_candidate_budget() {
+        let mut behaviour = guard(1, 16, None);
+        let peer = PeerId::random();
+        // Decoy second candidate must not hide the first target.
+        assert!(behaviour
+            .handle_pending_outbound_connection(
+                ConnectionId::new_unchecked(1),
+                Some(peer),
+                &[addr("/ip4/8.8.8.8/tcp/4001"), addr("/ip4/8.8.4.4/tcp/4001")],
+                Endpoint::Dialer,
+            )
+            .is_ok());
+        assert!(behaviour
+            .handle_pending_inbound_connection(
+                ConnectionId::new_unchecked(2),
+                &addr("/ip4/0.0.0.0/tcp/4001"),
+                &addr("/ip4/8.8.8.8/tcp/9"),
+            )
+            .is_err());
+        assert!(behaviour
+            .handle_pending_inbound_connection(
+                ConnectionId::new_unchecked(3),
+                &addr("/ip4/0.0.0.0/tcp/4001"),
+                &addr("/ip4/8.8.4.4/tcp/9"),
+            )
+            .is_err());
+        // A second multi-candidate dial touching a full budget is denied
+        // before any handshake, not only at establishment.
+        assert!(behaviour
+            .handle_pending_outbound_connection(
+                ConnectionId::new_unchecked(4),
+                Some(peer),
+                &[addr("/ip4/1.1.1.1/tcp/4001"), addr("/ip4/8.8.8.8/tcp/4001")],
+                Endpoint::Dialer,
+            )
+            .is_err());
+    }
+
+
+    #[test]
+    fn outbound_dial_never_targets_link_local_or_unspecified() {
+        // Behaviour-internal dials (kad query peers) bypass discovery
+        // filters; the guard is the last line for metadata/link-local.
+        let mut behaviour = guard(8, 320, None);
+        let peer = PeerId::random();
+        for (id, raw) in [
+            (1, "/ip4/169.254.169.254/tcp/80"),
+            (2, "/ip4/169.254.1.1/tcp/4001"),
+            (3, "/ip6/fe80::1/tcp/4001"),
+            (4, "/ip4/0.0.0.0/tcp/4001"),
+            (5, "/ip4/224.0.0.1/tcp/4001"),
+        ] {
+            assert!(
+                behaviour
+                    .handle_pending_outbound_connection(
+                        ConnectionId::new_unchecked(id),
+                        Some(peer),
+                        &[addr(raw)],
+                        Endpoint::Dialer,
+                    )
+                    .is_err(),
+                "{raw}"
+            );
+        }
+        // LAN and loopback operator paths remain dialable.
+        for (id, raw) in [(6, "/ip4/192.168.1.10/tcp/4001"), (7, "/ip4/127.0.0.1/tcp/4001")] {
+            assert!(
+                behaviour
+                    .handle_pending_outbound_connection(
+                        ConnectionId::new_unchecked(id),
+                        Some(peer),
+                        &[addr(raw)],
+                        Endpoint::Dialer,
+                    )
+                    .is_ok(),
+                "{raw}"
+            );
+        }
     }
 
     #[test]
