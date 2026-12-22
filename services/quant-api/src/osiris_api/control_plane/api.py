@@ -221,8 +221,11 @@ def _keyless_archive_summary() -> dict:
     try:
         return archive_summary()
     except ValueError:
+        # Broken/unreadable archive: fail closed, never signal-usable.
         return {"schema": "osiris.keyless-archive-summary.v1", "available": False,
                 "chain_verified": False, "records": 0, "series": [],
+                "freshness_status": "unavailable", "fresh": False,
+                "signals_allowed": False, "stale_series": [],
                 "licensed": False, "relay_to_peers_authorized": False,
                 "live_trading_authorized": False}
 
@@ -349,6 +352,33 @@ def keyless_archive(request: Request, response: Response):
         result = archive_summary()
     except ValueError as error:
         raise HTTPException(503, str(error)) from None
+    return dashboard_response(result, request, response)
+
+
+@router.get("/connections/keyless-freshness")
+def keyless_freshness(request: Request, response: Response):
+    """Keyless freshness status; stale/missing/broken fails closed.
+
+    Always answers (research-read) so dashboards/monitors can see why
+    signals are withheld: ``signals_allowed`` is true only when every
+    expected Coinbase/Kraken series has a fresh latest bar. Freshness
+    never changes licensing (``licensed=false``, no peer relay).
+    """
+    from ..keyless_pipeline import freshness_status
+
+    db = database()
+    principal(request, db, "research-read")
+    try:
+        result = freshness_status()
+    except ValueError as error:
+        result = {"schema": "osiris.keyless-freshness.v1",
+                  "status": "unavailable", "fresh": False,
+                  "signals_allowed": False, "records": 0,
+                  "stale_series": [], "series": [],
+                  "error": str(error), "licensed": False,
+                  "redistribution_authorized": False,
+                  "relay_to_peers_authorized": False,
+                  "live_trading_authorized": False, "live_execution": False}
     return dashboard_response(result, request, response)
 
 
