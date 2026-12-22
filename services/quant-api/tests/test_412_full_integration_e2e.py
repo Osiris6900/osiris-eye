@@ -50,6 +50,10 @@ def account(tmp_path, monkeypatch):
     monkeypatch.setenv("OSIRIS_PAPER_EXECUTION_DB", str(tmp_path / "execution.sqlite3"))
     monkeypatch.setenv("OSIRIS_INSTRUMENT_DB_PATH", str(tmp_path / "instruments.sqlite3"))
     monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    # Configured broker inventory must exist (empty) before paper risk is
+    # admitted; a configured-but-missing control store fails closed.
+    from osiris_api.control_plane.database import Database
+    Database(str(tmp_path / "control.sqlite3"))
     monkeypatch.delenv("OSIRIS_ENABLE_LIVE_EXECUTION", raising=False)
     ledger.initialize_paper_account("100000")
     return tmp_path
