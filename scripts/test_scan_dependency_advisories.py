@@ -368,9 +368,22 @@ class PythonLockScanTests(AdvisoryScanTests):
         root = Path(__file__).resolve().parents[1]
         report_path = root / "docs/P2P_DEPENDENCY_ADVISORIES.json"
         original = report_path.read_bytes()
+        source_commit = json.loads(original)["source"]["commit"]
+        present = scan.subprocess.run(
+            ["git", "cat-file", "-e", f"{source_commit}^{{commit}}"],
+            cwd=root, capture_output=True, check=False,
+        ).returncode == 0
         with patch.object(scan, "OsvClient", side_effect=AssertionError("network forbidden")), \
              patch.object(sys, "argv", ["scan", "--check", str(report_path), "--fail-on-vulnerability"]):
-            scan.main()
+            if present:
+                scan.main()
+            else:
+                # Shallow checkout: the recorded source commit is absent, so
+                # the offline check must fail closed (never pass unverified).
+                # The dependency-inventory workflow uses fetch-depth: 0 and
+                # exercises the success branch above.
+                with self.assertRaisesRegex(SystemExit, "not present in this checkout"):
+                    scan.main()
         self.assertEqual(report_path.read_bytes(), original)
 
 
@@ -458,6 +471,66 @@ checksum = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
                 {"results": [{"next_page_token": "next"}]}, ValueError("offline")]):
             with self.assertRaisesRegex(ValueError, "offline"):
                 scan.OsvClient().querybatch([self.package])
+
+    def test_dropped_connection_is_retried_not_fatal(self):
+        import http.client
+        attempts = []
+        def opener(request, timeout):
+            attempts.append(1)
+            if len(attempts) < 3:
+                raise http.client.RemoteDisconnected(
+                    "Remote end closed connection without response")
+            return io.BytesIO(json.dumps({"results": [{}]}).encode())
+        found = scan.OsvClient(opener=opener, retries=3).querybatch([self.package])
+        self.assertEqual(found, [])
+        self.assertEqual(len(attempts), 3)
+        def always_dropped(request, timeout):
+            raise http.client.RemoteDisconnected("closed")
+        with self.assertRaisesRegex(ValueError, "OSV request failed"):
+            scan.OsvClient(opener=always_dropped, retries=2).querybatch([self.package])
+
+
+
+class LockfileDiscoveryTests(unittest.TestCase):
+    def test_every_cargo_lock_in_repo_is_a_scan_input(self):
+        root = Path(__file__).resolve().parents[1]
+        discovered = scan.discover_cargo_locks(root)
+        self.assertIn("services/p2p-node/fuzz/Cargo.lock", discovered)
+        inputs = scan.cargo_lock_inputs(root)
+        self.assertEqual(sorted(inputs), [n for n in discovered if n != scan.PRIMARY_CARGO_LOCK])
+
+    def test_new_lockfile_anywhere_is_discovered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "services/p2p-node").mkdir(parents=True)
+            (root / "services/p2p-node/Cargo.lock").write_text("")
+            (root / "deep/nested").mkdir(parents=True)
+            (root / "deep/nested/Cargo.lock").write_text("")
+            (root / "target").mkdir()
+            (root / "target/Cargo.lock").write_text("")
+            self.assertEqual(
+                scan.discover_cargo_locks(root),
+                ["deep/nested/Cargo.lock", "services/p2p-node/Cargo.lock"],
+            )
+            self.assertIn("deep/nested/Cargo.lock", scan.cargo_lock_inputs(root))
+
+    def test_source_commit_outside_history_fails_closed(self):
+        # A commit object that exists but is not an ancestor of HEAD (e.g.
+        # squash-merged side branch) must not verify the retained report.
+        import subprocess as sp
+        root = Path(__file__).resolve().parents[1]
+        head = sp.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+        tree = sp.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=root, text=True).strip()
+        orphan = sp.check_output(
+            ["git", "commit-tree", tree, "-m", "orphan test commit"],
+            cwd=root, text=True,
+            env={"PATH": "/usr/bin:/bin", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                 "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"},
+        ).strip()
+        self.assertNotEqual(orphan, head)
+        files = {"services/p2p-node/Cargo.lock": root / "services/p2p-node/Cargo.lock"}
+        with self.assertRaisesRegex(ValueError, "not present in this repository history"):
+            scan.committed_input_hashes(root, orphan, files)
 
 
 if __name__ == "__main__":

@@ -116,6 +116,11 @@ class T01ResidualTest(unittest.TestCase):
                 "vendor/netlink-packet-core", "vendor/elsewhere"))
             with self.assertRaisesRegex(ValueError, "patch.crates-io"):
                 residual.vendored_evaluate(root)
+    def test_all_cargo_lockfiles_are_checked_for_paste(self):
+        locks = [str(path.relative_to(ROOT)) for path in residual.discover_locks(ROOT)]
+        self.assertIn("services/p2p-node/fuzz/Cargo.lock", locks)
+        self.assertEqual(len(locks), len(set(locks)))
+        self.assertTrue(all(lock.endswith("Cargo.lock") for lock in locks))
 
 
 if __name__ == "__main__":

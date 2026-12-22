@@ -31,17 +31,17 @@
   "query": {
     "batch_size": 100,
     "batches": 7,
-    "queried_at": "2026-12-21T17:23:45Z",
+    "queried_at": "2026-12-22T01:56:24Z",
     "querybatch_url": "https://api.osv.dev/v1/querybatch",
     "service": "OSV",
     "vulnerability_url_template": "https://api.osv.dev/v1/vulns/{id}"
   },
   "schema": "osiris.dependency-advisory-report.v1",
   "source": {
-    "commit": "33f07a287a93b0847c9b95e8627676d784fc6319",
+    "commit": "2b9c67495c72f20687874cf4c10776f7a55674da",
     "inputs": {
       "apps/web/package-lock.json": {
-        "sha256": "b405ec290de7415fe28d84ca4e3e1f9403c129bd1dd60f6ec14b9ff36009dc07"
+        "sha256": "79e6e80193980bc69d4db082a4da4fdab852c0ad6d4d19119d0e5f506e76bd8e"
       },
       "crates/native-feed/Cargo.lock": {
         "sha256": "f6be9b896c451e27c18de30e33263d9e7e6e256ef222eab608ad133d20e72880"
