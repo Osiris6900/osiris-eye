@@ -6,7 +6,12 @@
 //! Creation is `create_new` with mode 0600 on Unix, so a pre-planted
 //! symlink at the target path fails instead of being followed.
 
-use std::{error::Error, fs::OpenOptions, io::Write, path::Path};
+use std::{
+    error::Error,
+    fs::OpenOptions,
+    io::{Read, Write},
+    path::Path,
+};
 
 /// Identity protobuf encodings and transport keys are well under this.
 const MAX_PRIVATE_KEY_BYTES: u64 = 64 * 1024;
@@ -14,16 +19,32 @@ const MAX_PRIVATE_KEY_BYTES: u64 = 64 * 1024;
 /// Read an existing private key file, refusing group/other-readable
 /// files on Unix. The operator remedy is `chmod 600 <path>`.
 pub fn read_private_file(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
-    let metadata = std::fs::metadata(path)?;
+    // lstat first and refuse symlinks outright: following one would let
+    // a planted link substitute another private file (e.g. the transport
+    // key) for the identity key, or point outside the key directory.
+    // The opened file is then re-checked against the lstat identity
+    // (dev/ino on Unix) so a swap between check and open is detected,
+    // and the read itself is bounded rather than trusting the length
+    // seen in metadata.
+    let link_metadata = std::fs::symlink_metadata(path)?;
+    if link_metadata.file_type().is_symlink() || !link_metadata.is_file() {
+        return Err(format!("private key path {} is not a regular file", path.display()).into());
+    }
+    let file = OpenOptions::new().read(true).open(path)?;
+    let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(format!("private key path {} is not a regular file", path.display()).into());
     }
-    if metadata.len() > MAX_PRIVATE_KEY_BYTES {
-        return Err(format!("private key file {} is oversized", path.display()).into());
-    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if metadata.dev() != link_metadata.dev() || metadata.ino() != link_metadata.ino() {
+            return Err(format!(
+                "private key file {} changed while opening; refusing",
+                path.display()
+            )
+            .into());
+        }
         if metadata.permissions().mode() & 0o077 != 0 {
             return Err(format!(
                 "private key file {} must have mode 0600 or stricter (chmod 600)",
@@ -32,7 +53,15 @@ pub fn read_private_file(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
             .into());
         }
     }
-    Ok(std::fs::read(path)?)
+    if metadata.len() > MAX_PRIVATE_KEY_BYTES {
+        return Err(format!("private key file {} is oversized", path.display()).into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_PRIVATE_KEY_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_PRIVATE_KEY_BYTES {
+        return Err(format!("private key file {} is oversized", path.display()).into());
+    }
+    Ok(bytes)
 }
 
 /// Create a new private key file with mode 0600 from the first byte.
@@ -105,6 +134,30 @@ mod tests {
         assert!(error.contains("0600"), "{error}");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(read_private_file(&path).unwrap(), b"secret");
+        let _ = std::fs::remove_file(path);
+    }
+
+
+    #[cfg(unix)]
+    #[test]
+    fn read_refuses_symlink_to_valid_private_key() {
+        // A symlink to a well-formed 0600 key must still be refused:
+        // following it would substitute whatever file it points at.
+        let target = temp_path("read-symlink-target");
+        let link = temp_path("read-symlink");
+        write_new_private_file(&target, b"secret").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(read_private_file(&link).is_err());
+        assert_eq!(read_private_file(&target).unwrap(), b"secret");
+        let _ = std::fs::remove_file(link);
+        let _ = std::fs::remove_file(target);
+    }
+
+    #[test]
+    fn read_refuses_oversized_key_file() {
+        let path = temp_path("oversized");
+        write_new_private_file(&path, &vec![b'x'; 64 * 1024 + 1]).unwrap();
+        assert!(read_private_file(&path).is_err());
         let _ = std::fs::remove_file(path);
     }
 
