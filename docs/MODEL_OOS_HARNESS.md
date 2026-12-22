@@ -24,6 +24,37 @@ The single frozen artifact's own holdout is not this report. The field
 `frozen_holdout_is_not_this_report` stays true. In-sample metrics are not
 reported.
 
+`reproduce_walk_forward_report` re-runs the evaluation against a sealed
+report and compares it exactly: a tampered report fails closed on its
+digest, different inputs report `reproduced: false`, and an exact match
+still only proves this process repeats itself — not independent
+replication, not a blinded holdout, and not T12 acceptance.
+
+## Reviewer key binding and reproducible signals
+
+Promotion (`ModelService.promote`) no longer trusts a reviewer name
+string. The reviewer's Ed25519 key must first be registered with
+`register_model_reviewer_key` by a registrar who is neither the
+reviewer, the model author (`frozen_by`), nor the risk proposer; the
+signing key's fingerprint is bound into the alias record and re-verified
+on every `resolve_alias`. An author signing with a fresh key under an
+invented reviewer name, an unregistered key, a mismatched key, or a
+registrar who is the author/proposer all fail closed. Registration is
+immutable (identical replay, conflicting key rejected). This binds keys
+to names inside the process only: `external_reviewer_identity_verified`
+stays false until a real external reviewer is identified out of band.
+
+`predict_promoted_from_store` emits a sealed point-in-time signal: the
+feature vector selected at `as_of_ms` (event and availability at or
+before it, optional staleness bound), its sources and hash, the
+prediction and long/flat position under the same rule as the
+walk-forward, and the artifact/lineage/report/governance/reviewer-key
+digests, sealed by `signal_sha256`. `verify_promoted_signal` re-derives
+the signal and compares it exactly, so tampering, an expired signoff,
+or a late backfill that changes the point-in-time vector fails closed.
+Time provenance is not independently verified and live trading stays
+unauthorized.
+
 ## Baselines
 
 Every fold and the aggregate also report cost-matched baselines under the

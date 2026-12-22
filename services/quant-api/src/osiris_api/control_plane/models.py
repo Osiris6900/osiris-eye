@@ -2,11 +2,117 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
+import re
 
 import numpy as np
 
 from .database import Database, canonical, digest, identifier
+
+REVIEWER_KEYS = "model-reviewer-keys"
+REVIEWER_KEY_SCHEMA = "osiris.model_reviewer_key.v1"
+
+
+def reviewer_key_sha256(public_key: object) -> str:
+    """Fingerprint a raw Ed25519 public key; anything else fails closed."""
+    if not isinstance(public_key, (bytes, bytearray)) or len(public_key) != 32:
+        raise ValueError("model_reviewer_key_invalid")
+    return hashlib.sha256(bytes(public_key)).hexdigest()
+
+
+def _verified_reviewer_key_record(item: dict | None) -> dict:
+    if not item or item.get("version") != 1 or not isinstance(item.get("value"), dict):
+        raise ValueError("model_reviewer_key_not_registered")
+    record = dict(item["value"])
+    expected = record.pop("record_sha256", None)
+    if not isinstance(expected, str) or digest(record) != expected:
+        raise ValueError("model_reviewer_key_tampered")
+    record["record_sha256"] = expected
+    if (
+        record.get("schema") != REVIEWER_KEY_SCHEMA
+        or identifier(record.get("reviewer_id")) != record.get("reviewer_id")
+        or identifier(record.get("registered_by")) != record.get("registered_by")
+        or record["reviewer_id"] == record["registered_by"]
+        or not isinstance(record.get("public_key_sha256"), str)
+        or not re.fullmatch(r"[0-9a-f]{64}", record["public_key_sha256"])
+        or record.get("external_reviewer_identity_verified") is not False
+        or record.get("independent_model_approval") is not False
+        or record.get("live_execution") is not False
+        or record.get("live_trading_authorized") is not False
+        or set(record) != {
+            "schema", "reviewer_id", "public_key_sha256", "registered_by",
+            "external_reviewer_identity_verified", "independent_model_approval",
+            "live_execution", "live_trading_authorized", "record_sha256",
+        }
+    ):
+        raise ValueError("model_reviewer_key_tampered")
+    return record
+
+
+def register_model_reviewer_key(
+    db: Database, *, reviewer_id: str, public_key: bytes, registered_by: str
+) -> dict:
+    """Bind a reviewer id to one signing key, registered by someone else.
+
+    Issue #369 separation of duties: previously a promotion only checked
+    that the ``reviewer_id`` string differed from the author/proposer, so
+    the author could self-approve with a fresh key and an invented
+    reviewer name. Registration makes the key itself part of the record
+    and requires a registrar distinct from the reviewer; ``promote``
+    additionally requires that registrar to differ from the model author
+    and the risk proposer. The registrar's real-world identity is still
+    not verified by this process, so external reviewer verification
+    stays false and pending. Records are immutable: an identical
+    registration replays, a different key or registrar conflicts.
+    """
+    reviewer_id = identifier(reviewer_id)
+    registered_by = identifier(registered_by)
+    if reviewer_id == registered_by:
+        raise ValueError("model_reviewer_cannot_register_own_key")
+    record = {
+        "schema": REVIEWER_KEY_SCHEMA,
+        "reviewer_id": reviewer_id,
+        "public_key_sha256": reviewer_key_sha256(public_key),
+        "registered_by": registered_by,
+        "external_reviewer_identity_verified": False,
+        "independent_model_approval": False,
+        "live_execution": False,
+        "live_trading_authorized": False,
+    }
+    record["record_sha256"] = digest(record)
+    existing = db.get(REVIEWER_KEYS, reviewer_id)
+    if existing is not None:
+        stored = _verified_reviewer_key_record(existing)
+        if stored != record:
+            raise ValueError("model_reviewer_key_conflict")
+        return {"reviewer_key": stored, "replayed": True, "live_execution": False,
+                "live_trading_authorized": False}
+    try:
+        version = db.put(REVIEWER_KEYS, reviewer_id, record)
+    except ValueError as exc:
+        if str(exc) != "version_conflict":
+            raise
+        stored = _verified_reviewer_key_record(db.get(REVIEWER_KEYS, reviewer_id))
+        if stored != record:
+            raise ValueError("model_reviewer_key_conflict") from None
+        return {"reviewer_key": stored, "replayed": True, "live_execution": False,
+                "live_trading_authorized": False}
+    if version != 1:
+        raise ValueError("model_reviewer_key_tampered")
+    return {
+        "reviewer_key": _verified_reviewer_key_record(db.get(REVIEWER_KEYS, reviewer_id)),
+        "replayed": False,
+        "live_execution": False,
+        "live_trading_authorized": False,
+    }
+
+
+def verified_model_reviewer_key(db: Database, reviewer_id: str) -> dict:
+    record = _verified_reviewer_key_record(db.get(REVIEWER_KEYS, identifier(reviewer_id)))
+    if record["reviewer_id"] != identifier(reviewer_id):
+        raise ValueError("model_reviewer_key_tampered")
+    return record
 
 
 class ModelService:
@@ -241,6 +347,34 @@ class ModelService:
             raise ValueError("model_reviewer_not_independent")
         return lineage, governance
 
+    def _verified_reviewer(
+        self, record: dict, lineage: dict, governance: dict,
+        *, public_key_sha256: str | None = None,
+    ) -> dict:
+        """The signing key must be the registered key for this reviewer.
+
+        The registrar must differ from the author (``frozen_by``), the
+        risk proposer, and the reviewer, so no single party in the flow
+        can both create the evidence and approve it. This binds keys to
+        names inside the process; it does not verify any real-world
+        identity, which remains an external pending decision.
+        """
+        reviewer = identifier(record["reviewer_id"])
+        key_record = verified_model_reviewer_key(self.db, reviewer)
+        if key_record["registered_by"] in {
+            lineage["frozen_by"], governance["proposed_by"], reviewer,
+        }:
+            raise ValueError("model_reviewer_registrar_not_independent")
+        if public_key_sha256 is not None and key_record["public_key_sha256"] != public_key_sha256:
+            raise ValueError("model_reviewer_key_mismatch")
+        if record.get("reviewer_key_sha256", key_record["public_key_sha256"]) != (
+            key_record["public_key_sha256"]
+        ) or record.get("reviewer_registered_by", key_record["registered_by"]) != (
+            key_record["registered_by"]
+        ):
+            raise ValueError("model_reviewer_key_mismatch")
+        return key_record
+
     def promote(self, bundle: dict, public_key: bytes, *, now_ms: int | None = None):
         import time
 
@@ -262,7 +396,11 @@ class ModelService:
         item = self.db.get("models", model_id)
         if not item or item["value"].get("artifact_sha256") != decision["artifact_sha256"]:
             raise ValueError("reviewed_model_digest_mismatch")
-        self._verified_promotion_bindings(model_id, decision)
+        lineage, governance = self._verified_promotion_bindings(model_id, decision)
+        key_record = self._verified_reviewer(
+            decision, lineage, governance,
+            public_key_sha256=reviewer_key_sha256(public_key),
+        )
         self.predict(model_id, item["value"]["mean"])
         version = self.db.put(
             "model-aliases",
@@ -273,6 +411,8 @@ class ModelService:
                 "scope": "paper-research",
                 "decision": decision["decision"],
                 "reviewer_id": identifier(decision["reviewer_id"]),
+                "reviewer_key_sha256": key_record["public_key_sha256"],
+                "reviewer_registered_by": key_record["registered_by"],
                 "lineage_sha256": decision["lineage_sha256"],
                 "report_sha256": decision["report_sha256"],
                 "governance_sha256": decision["governance_sha256"],
@@ -288,6 +428,9 @@ class ModelService:
             "model_id": model_id,
             "version": version,
             "reviewer_id": identifier(decision["reviewer_id"]),
+            "reviewer_key_sha256": key_record["public_key_sha256"],
+            "reviewer_registered_by": key_record["registered_by"],
+            "external_reviewer_identity_verified": False,
             "expires_at_ms": decision["expires_at_ms"],
             "live_execution": False,
             "live_trading_authorized": False,
@@ -307,7 +450,9 @@ class ModelService:
         if not item or not isinstance(item["value"], dict):
             raise ValueError("model_alias_not_found")
         record = item["value"]
-        required = self.DECISION_FIELDS - {"alias", "previous_version"}
+        required = (self.DECISION_FIELDS - {"alias", "previous_version"}) | {
+            "reviewer_key_sha256", "reviewer_registered_by",
+        }
         if set(record) != required | {"live_execution", "live_trading_authorized"} or (
             record["scope"] != "paper-research"
             or record["decision"] != "approved_paper_research"
@@ -323,12 +468,20 @@ class ModelService:
         artifact = self.verified_artifact(self.db, model_id)
         if artifact["artifact_sha256"] != record["artifact_sha256"]:
             raise ValueError("reviewed_model_digest_mismatch")
-        self._verified_promotion_bindings(model_id, record)
+        lineage, governance = self._verified_promotion_bindings(model_id, record)
+        key_record = self._verified_reviewer(record, lineage, governance)
         return {
             "alias": identifier(alias),
             "model_id": model_id,
             "artifact_sha256": record["artifact_sha256"],
             "reviewer_id": record["reviewer_id"],
+            "reviewer_key_sha256": key_record["public_key_sha256"],
+            "reviewer_registered_by": key_record["registered_by"],
+            "external_reviewer_identity_verified": False,
+            "lineage_sha256": record["lineage_sha256"],
+            "report_sha256": record["report_sha256"],
+            "governance_sha256": record["governance_sha256"],
+            "issued_at_ms": record["issued_at_ms"],
             "expires_at_ms": record["expires_at_ms"],
             "scope": "paper-research",
             "live_execution": False,
@@ -343,6 +496,108 @@ class ModelService:
         return {
             **resolved,
             "prediction": self.predict(resolved["model_id"], features),
+        }
+
+    SIGNAL_FIELDS = {
+        "schema", "alias", "model_id", "entity", "as_of_ms", "max_staleness_ms",
+        "feature_names", "feature_values", "feature_vector_sha256",
+        "feature_sources", "prediction", "position", "position_rule",
+        "artifact_sha256", "lineage_sha256", "report_sha256",
+        "governance_sha256", "reviewer_id", "reviewer_key_sha256",
+        "reviewer_registered_by", "signoff_expires_at_ms",
+        "point_in_time_enforced", "time_provenance_independently_verified",
+        "external_reviewer_identity_verified", "independent_model_approval",
+        "live_execution", "live_trading_authorized", "signal_sha256",
+    }
+
+    def predict_promoted_from_store(
+        self, alias: str, entity: str, as_of_ms: int, *,
+        now_ms: int | None = None, max_staleness_ms: int | None = None,
+    ) -> dict:
+        """Sealed, reproducible point-in-time signal from a promoted model.
+
+        The feature vector is selected exactly as at ``as_of_ms``
+        (event and availability both at or before it, optional staleness
+        bound) and the signal binds the vector hash, its sources, the
+        artifact/lineage/OOS-report/governance digests, and the reviewer
+        key that approved the alias. Re-running with the same inputs
+        reproduces the identical ``signal_sha256``; a late backfill that
+        changes the point-in-time vector changes the seal and is caught
+        by ``verify_promoted_signal``. Paper-research only.
+        """
+        from .features import FeatureStore
+
+        resolved = self.resolve_alias(alias, now_ms=now_ms)
+        artifact = self.verified_artifact(self.db, resolved["model_id"])
+        vector = FeatureStore(self.db).vector(
+            entity, artifact["feature_names"], as_of_ms,
+            max_staleness_ms=max_staleness_ms,
+        )
+        for feature in vector["feature_sources"]["features"].values():
+            if feature["event_ms"] > as_of_ms or feature["available_ms"] > as_of_ms:
+                raise ValueError("signal_feature_not_point_in_time")
+        prediction = self.predict(resolved["model_id"], vector["values"])
+        signal = {
+            "schema": "osiris.promoted_model_signal.v1",
+            "alias": resolved["alias"],
+            "model_id": resolved["model_id"],
+            "entity": vector["entity"],
+            "as_of_ms": vector["as_of_ms"],
+            "max_staleness_ms": max_staleness_ms,
+            "feature_names": vector["feature_names"],
+            "feature_values": vector["values"],
+            "feature_vector_sha256": vector["feature_vector_sha256"],
+            "feature_sources": vector["feature_sources"],
+            "prediction": prediction,
+            "position": 1 if prediction > 0 else 0,
+            "position_rule": "long_one_if_prediction_positive_else_flat",
+            "artifact_sha256": resolved["artifact_sha256"],
+            "lineage_sha256": resolved["lineage_sha256"],
+            "report_sha256": resolved["report_sha256"],
+            "governance_sha256": resolved["governance_sha256"],
+            "reviewer_id": resolved["reviewer_id"],
+            "reviewer_key_sha256": resolved["reviewer_key_sha256"],
+            "reviewer_registered_by": resolved["reviewer_registered_by"],
+            "signoff_expires_at_ms": resolved["expires_at_ms"],
+            "point_in_time_enforced": True,
+            "time_provenance_independently_verified": False,
+            "external_reviewer_identity_verified": False,
+            "independent_model_approval": False,
+            "live_execution": False,
+            "live_trading_authorized": False,
+        }
+        signal["signal_sha256"] = digest(signal)
+        return signal
+
+    def verify_promoted_signal(
+        self, signal: object, *, now_ms: int | None = None
+    ) -> dict:
+        """Re-derive a sealed signal from the store and compare exactly.
+
+        Fails closed on a tampered seal, an expired or unbound signoff,
+        or a point-in-time vector that no longer reproduces (for
+        example after a backfill). A match proves reproducibility in
+        this process, not independent approval.
+        """
+        if not isinstance(signal, dict) or set(signal) != self.SIGNAL_FIELDS:
+            raise ValueError("model_signal_invalid")
+        body = {key: value for key, value in signal.items() if key != "signal_sha256"}
+        if signal["signal_sha256"] != digest(body):
+            raise ValueError("model_signal_digest_mismatch")
+        regenerated = self.predict_promoted_from_store(
+            signal["alias"], signal["entity"], signal["as_of_ms"],
+            now_ms=now_ms, max_staleness_ms=signal["max_staleness_ms"],
+        )
+        if regenerated != signal:
+            raise ValueError("model_signal_not_reproducible")
+        return {
+            "verified": True,
+            "reproduced": True,
+            "signal_sha256": signal["signal_sha256"],
+            "external_reviewer_identity_verified": False,
+            "independent_model_approval": False,
+            "live_execution": False,
+            "live_trading_authorized": False,
         }
 
 
@@ -371,6 +626,8 @@ def model_inventory(db: Database, *, now_ms: int | None = None) -> dict:
         state = {
             "alias": entry["id"],
             "reviewer_id": value.get("reviewer_id"),
+            "reviewer_key_sha256": value.get("reviewer_key_sha256"),
+            "reviewer_registered_by": value.get("reviewer_registered_by"),
             "expires_at_ms": value.get("expires_at_ms"),
             "signoff_currently_valid": False,
             "invalid_reason": None,
