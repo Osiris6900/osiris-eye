@@ -8,6 +8,7 @@
 //! conformance vectors in `tests/risk_conformance.csv` and
 //! `tests/risk_execution_conformance.csv`; a semantic change must update
 //! both implementations and the vectors together.
+pub mod attestation;
 pub mod identity_session;
 pub mod network_recovery;
 pub mod platform;

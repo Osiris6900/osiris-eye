@@ -115,3 +115,27 @@ experiments). `experiment_id` is now the full 64-char hash with
 - `get()` accepts the full ID, an exact legacy key, or a legacy prefix only
   when it matches exactly one full ID (`ambiguous_legacy_experiment_id`
   otherwise). Callers persisting IDs should store the v2 value.
+
+## 4. Rust mirror of attestation verification (risk-kernel)
+
+`crates/risk-kernel/src/attestation.rs` verifies the same attestations
+in Rust for native consumers: identical canonical signed form, role
+lifetime bounds (600s observation / 86400s others), 5s issued-in-future
+skew, expiry against a caller-supplied server clock (epoch
+microseconds), server-recomputed observation/intent artifact hashes,
+constant-time signature/artifact comparison, the >=16-char secret rule
+(`trust_not_configured`, signature unchecked), and single-use
+observation claims with the same 10,000-entry fail-closed cap. Reason
+codes are byte-identical to the Python gate's. SHA-256/HMAC are
+implemented in-crate to keep the kernel zero-dependency; correctness is
+pinned by FIPS 180-4 / RFC 4231 known answers and by
+`tests/integration_gate_attestation_vectors.csv`, a golden-vector file
+consumed by both the Rust test and
+`services/quant-api/tests/test_attestation_vectors.py` (valid, tamper,
+wrong-key, expiry, lifetime, role/subject/actor/artifact mismatch,
+malformed, artifact-recompute and claim/replay cases). Divergences:
+Rust takes epoch microseconds directly (timezone-awareness is a Python
+parse-layer check), malformed fields report `*_evidence_malformed`
+where Python returns HTTP 422, and the secret-length rule counts bytes
+rather than characters (stricter for non-ASCII). Paper-only:
+verification never authorizes live trading.
