@@ -1,6 +1,9 @@
 # Legacy paper-history import — decision record (#364)
 
-> **BLANK / UNDECIDED.** No import has been approved or performed.
+> **DECIDED: Option C (full history replay)** — owner Hayat, 2026-12-22.
+> No import has been performed yet: no real legacy DB is present in the
+> repository, and the gated import code (PR #634) must merge first.
+> Default until §3 evidence is retained and reviewed: **no import runs**.
 > Background: `docs/workstreams/CANONICAL_PAPER_ACCOUNT.md` — the canonical
 > execution ledger is authoritative when `OSIRIS_PAPER_EXECUTION_DB` is set;
 > the legacy synthetic database is retained separately and labelled
@@ -25,7 +28,7 @@
 | --- | --- | --- |
 | A. Archive only (retain file + hash, never import) | History preserved for audit; canonical account unaffected | ☐ |
 | B. Import as opening balances only (cash/positions, no fill history) | Simpler reconciliation; P&L history discontinuous — must be labelled | ☐ |
-| C. Full history import (orders/fills replayed into canonical ledger) | Continuous history; highest risk of double-counting/idempotency collisions | ☐ |
+| C. Full history import (orders/fills replayed into canonical ledger) | Continuous history; highest risk of double-counting/idempotency collisions | ☑ |
 | D. Discard (delete after retention period: __________) | Irreversible; requires explicit owner acknowledgement below | ☐ |
 
 ## 3. If B or C: migration evidence required before the import runs
@@ -41,14 +44,45 @@
       source hash) so they are never mistaken for live paper execution
 - [ ] Independent reviewer of dry-run diff: name/date __________
 
-## 4. Decision (blank until signed)
+## 4. Decision
 
-- Decision: ☐ A archive ☐ B opening balances ☐ C full import ☐ D discard
-- Rationale: ____________________
-- Owner signature/date: ____________________
-- Reviewer signature/date (required for B/C/D): ____________________
+- Decision: ☐ A archive ☐ B opening balances ☑ C full import ☐ D discard
+- Rationale: owner chose full history replay for a continuous paper record.
+- Owner signature/date: Hayat, 2026-12-22 (recorded from owner instruction)
+- Reviewer signature/date (required for B/C/D): ____________________ (pending)
 - `live_trading_authorized` remains `false`; this decision concerns paper
-  history only. ☐ acknowledged
+  history only. ☑ acknowledged
+
+### Execution prerequisites (all must hold before apply)
+
+1. Gated import code merged (PR #634 / merge-train replacement) and CI green.
+2. Real legacy DB supplied by owner; §1 inventory filled from inspection
+   (path, SHA-256, counts, provenance; any real-money data → stop).
+3. Canonical ledger uninitialized (full-history apply refuses otherwise),
+   pre-import snapshot taken for rollback.
+4. §3 dry-run evidence retained and independently reviewed.
+
+Dry-run (read-only, writes nothing):
+
+```sh
+python scripts/legacy_paper_import.py --legacy-db <LEGACY_DB_PATH> \
+  --option full_history
+```
+
+Apply (only after prerequisites 1-4):
+
+```sh
+OSIRIS_LEGACY_IMPORT_DECISION=364-option-c-2026-12-22 \
+python scripts/legacy_paper_import.py --legacy-db <LEGACY_DB_PATH> \
+  --option full_history --apply \
+  --decision-id 364-option-c-2026-12-22 \
+  --expected-sha256 <SHA256_FROM_SECTION_1> \
+  --confirm IMPORT_LEGACY_PAPER_HISTORY
+```
+
+Imported orders are permanently labelled `reason=legacy_import` with
+`limits_evaluated=false` (asserted in
+`services/quant-api/tests/test_legacy_import_364.py`).
 
 #364's independent-acceptance remainder stays open until this decision is
 signed and, for B/C, the §3 evidence is retained and reviewed.

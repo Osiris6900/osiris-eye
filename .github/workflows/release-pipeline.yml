@@ -1,0 +1,151 @@
+name: Release pipeline (draft only, paper-only)
+
+# Human-triggered ONLY. No push/tag/schedule trigger, no auto-publish, no
+# tag is created or pushed by this workflow: it builds a reproducible
+# bundle, attests its provenance (GitHub artifact attestation + cosign
+# keyless signature over SHA256SUMS), and opens a DRAFT release for a human
+# to review. PAPER-ONLY: live_trading_authorized=false. See
+# docs/RELEASE_PIPELINE.md. Guard: scripts/check_release_pipeline.py.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Draft version, must contain 'paper' (e.g. v0.1.0-paper.1)"
+        required: true
+        type: string
+      compiled:
+        description: "Compiled artifacts to include"
+        required: true
+        default: all
+        type: choice
+        options: [all, cargo, web, none]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-pipeline
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Validate version input (paper-only, no shell injection)
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          case "$VERSION" in
+            v[0-9]*.[0-9]*.[0-9]*-paper*) ;;
+            *) echo "version must look like vX.Y.Z-paper.N" >&2; exit 1 ;;
+          esac
+          echo "live_trading_authorized=false"
+      - name: Build reproducible bundle (locked deps, deterministic source/SBOM)
+        env:
+          COMPILED: ${{ inputs.compiled }}
+        run: |
+          python3 scripts/reproducible_release_build.py build \
+            --out bundle --compiled "$COMPILED"
+          python3 scripts/reproducible_release_build.py verify --out bundle
+          python3 scripts/check_release_pipeline.py --require-workflow
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-bundle-unsigned
+          path: bundle/
+          if-no-files-found: error
+          retention-days: 14
+
+  attest:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # OIDC for attestation + cosign keyless, this job only
+      attestations: write # store the GitHub artifact attestation, this job only
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-bundle-unsigned
+          path: bundle
+      - name: Re-verify bundle hashes before attesting anything
+        run: |
+          cd bundle && sha256sum --check SHA256SUMS
+          grep -q '"live_trading_authorized": false' release-manifest.json
+      - name: Prepare attestation subjects (workspace-relative paths)
+        run: sed 's|  |  bundle/|' bundle/SHA256SUMS > subjects.sha256
+      - name: Attest build provenance for every bundle artifact
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-checksums: subjects.sha256
+      - uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
+      - name: Cosign keyless signature over SHA256SUMS
+        run: |
+          cosign sign-blob --yes \
+            --bundle bundle/SHA256SUMS.cosign.bundle \
+            bundle/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-bundle-attested
+          path: bundle/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: attest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the DRAFT release, this job only
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-bundle-attested
+          path: bundle
+      - name: Create DRAFT release (human reviews and publishes, or deletes)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          case "$VERSION" in
+            v[0-9]*.[0-9]*.[0-9]*-paper*) ;;
+            *) echo "version must look like vX.Y.Z-paper.N" >&2; exit 1 ;;
+          esac
+          cat > release-notes.md <<'EOF'
+          PAPER-ONLY draft release. live_trading_authorized=false.
+
+          Built by the human-triggered release-pipeline workflow from the
+          commit this draft targets. Provenance: GitHub artifact
+          attestation + cosign keyless signature over SHA256SUMS
+          (SHA256SUMS.cosign.bundle). Verify before trusting anything:
+          see docs/RELEASE_PIPELINE.md.
+
+          This draft does not promote any release gate and authorizes no
+          live trading. A human must review, then publish or delete it.
+          EOF
+          # --draft only; fails closed if the version already exists.
+          # No git tag is created or pushed by this workflow; GitHub
+          # creates the tag only if/when a human publishes the draft.
+          gh release create "$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Osiris Eye $VERSION (paper-only draft)" \
+            --notes-file release-notes.md \
+            --draft \
+            $(find bundle -type f | sort)

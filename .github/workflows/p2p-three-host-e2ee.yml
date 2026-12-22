@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - name: Connect to private test overlay
         uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
@@ -29,7 +31,7 @@ jobs:
           authkey: ${{ secrets.TS_AUTHKEY }}
           tags: tag:ci-p2p
       - name: Build P2P binary
-        run: cargo build --release --manifest-path services/p2p-node/Cargo.toml
+        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
       - name: Create ephemeral SSH key and Host A endpoint
         run: |
           set -euo pipefail
@@ -42,22 +44,16 @@ jobs:
           name: three-e2ee-a-pub-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/osiris-3host/host-a.pub
           retention-days: 1
-      - name: Wait for Host B and C endpoints
+      - name: Download validated Host B and C endpoints
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for artifact in "three-e2ee-b-endpoint-${{ github.run_id }}-${{ github.run_attempt }}" "three-e2ee-c-endpoint-${{ github.run_id }}-${{ github.run_attempt }}"; do
-            python3 scripts/p2p_workflow_coordination.py wait-artifact --name "$artifact" --timeout 600
+          for host in b c; do
+            python3 scripts/p2p_workflow_coordination.py download-artifact \
+              --name "three-e2ee-$host-endpoint-${{ github.run_id }}-${{ github.run_attempt }}" \
+              --destination "$RUNNER_TEMP/osiris-3host/host-$host.json" --timeout 600
           done
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: three-e2ee-b-endpoint-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/osiris-3host
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: three-e2ee-c-endpoint-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/osiris-3host
       - name: Pin SSH host keys and run three-host E2EE test
         run: |
           set -euo pipefail
@@ -121,24 +117,23 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
           tags: tag:ci-p2p
       - name: Build receiver
-        run: cargo build --release --manifest-path services/p2p-node/Cargo.toml
-      - name: Wait for sender SSH key
+        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
+      - name: Download validated sender SSH public key
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 scripts/p2p_workflow_coordination.py wait-artifact \
-            --name "three-e2ee-a-pub-${{ github.run_id }}-${{ github.run_attempt }}" --timeout 600
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: three-e2ee-a-pub-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/osiris-3host
+          python3 scripts/p2p_workflow_coordination.py download-artifact \
+            --name "three-e2ee-a-pub-${{ github.run_id }}-${{ github.run_attempt }}" \
+            --destination "$RUNNER_TEMP/osiris-3host/host-a.pub" --timeout 600
       - name: Start SSH receiver and publish endpoint
         run: |
           set -euo pipefail
@@ -147,8 +142,13 @@ jobs:
           sudo apt-get update && sudo apt-get install -y openssh-server
           printf 'restrict ' > "$HOME/.ssh/authorized_keys"
           cat "$dir/host-a.pub" >> "$HOME/.ssh/authorized_keys"; chmod 600 "$HOME/.ssh/authorized_keys"
-          sudo ssh-keygen -A; sudo /usr/sbin/sshd
           ip="$(tailscale ip -4 | head -n1)"; test -n "$ip"
+          python3 -c 'import ipaddress,sys; a=ipaddress.ip_address(sys.argv[1]); assert a.version==4 and a in ipaddress.ip_network("100.64.0.0/10"), a' "$ip"
+          sudo install -d -m 755 /etc/ssh/sshd_config.d
+          printf 'ListenAddress %s\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nPermitRootLogin no\nAllowUsers runner\n' "$ip" | sudo tee /etc/ssh/sshd_config.d/99-osiris-crosshost.conf >/dev/null
+          sudo ssh-keygen -A
+          sudo /usr/sbin/sshd -t
+          sudo /usr/sbin/sshd
           for _ in $(seq 1 30); do timeout 2 bash -c ":</dev/tcp/$ip/22" 2>/dev/null && break; sleep 1; done
           timeout 5 bash -c ":</dev/tcp/$ip/22"
           python3 scripts/p2p_workflow_coordination.py write-endpoint \
@@ -163,8 +163,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 scripts/p2p_workflow_coordination.py wait-artifact \
-            --name "three-e2ee-controller-finished-${{ github.run_id }}-${{ github.run_attempt }}" --timeout 900
+          python3 scripts/p2p_workflow_coordination.py download-artifact \
+            --name "three-e2ee-controller-finished-${{ github.run_id }}-${{ github.run_attempt }}" \
+            --destination "$RUNNER_TEMP/osiris-3host/result.json" --timeout 900
       - name: Remove ephemeral SSH authorization
         if: always()
         run: rm -f "$HOME/.ssh/authorized_keys"
@@ -175,24 +176,23 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
           tags: tag:ci-p2p
       - name: Build observer
-        run: cargo build --release --manifest-path services/p2p-node/Cargo.toml
-      - name: Wait for sender SSH key
+        run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
+      - name: Download validated sender SSH public key
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 scripts/p2p_workflow_coordination.py wait-artifact \
-            --name "three-e2ee-a-pub-${{ github.run_id }}-${{ github.run_attempt }}" --timeout 600
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: three-e2ee-a-pub-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/osiris-3host
+          python3 scripts/p2p_workflow_coordination.py download-artifact \
+            --name "three-e2ee-a-pub-${{ github.run_id }}-${{ github.run_attempt }}" \
+            --destination "$RUNNER_TEMP/osiris-3host/host-a.pub" --timeout 600
       - name: Start SSH receiver and publish endpoint
         run: |
           set -euo pipefail
@@ -201,8 +201,13 @@ jobs:
           sudo apt-get update && sudo apt-get install -y openssh-server
           printf 'restrict ' > "$HOME/.ssh/authorized_keys"
           cat "$dir/host-a.pub" >> "$HOME/.ssh/authorized_keys"; chmod 600 "$HOME/.ssh/authorized_keys"
-          sudo ssh-keygen -A; sudo /usr/sbin/sshd
           ip="$(tailscale ip -4 | head -n1)"; test -n "$ip"
+          python3 -c 'import ipaddress,sys; a=ipaddress.ip_address(sys.argv[1]); assert a.version==4 and a in ipaddress.ip_network("100.64.0.0/10"), a' "$ip"
+          sudo install -d -m 755 /etc/ssh/sshd_config.d
+          printf 'ListenAddress %s\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nPermitRootLogin no\nAllowUsers runner\n' "$ip" | sudo tee /etc/ssh/sshd_config.d/99-osiris-crosshost.conf >/dev/null
+          sudo ssh-keygen -A
+          sudo /usr/sbin/sshd -t
+          sudo /usr/sbin/sshd
           for _ in $(seq 1 30); do timeout 2 bash -c ":</dev/tcp/$ip/22" 2>/dev/null && break; sleep 1; done
           timeout 5 bash -c ":</dev/tcp/$ip/22"
           python3 scripts/p2p_workflow_coordination.py write-endpoint \
@@ -217,8 +222,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 scripts/p2p_workflow_coordination.py wait-artifact \
-            --name "three-e2ee-controller-finished-${{ github.run_id }}-${{ github.run_attempt }}" --timeout 900
+          python3 scripts/p2p_workflow_coordination.py download-artifact \
+            --name "three-e2ee-controller-finished-${{ github.run_id }}-${{ github.run_attempt }}" \
+            --destination "$RUNNER_TEMP/osiris-3host/result.json" --timeout 900
       - name: Remove ephemeral SSH authorization
         if: always()
         run: rm -f "$HOME/.ssh/authorized_keys"

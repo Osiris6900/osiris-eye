@@ -99,7 +99,7 @@ fn process_local_rotation_rollback_and_revocation_gate_admission() {
         &sender, 1, &recipient_peer.to_string(), &recipient_transport.public_key,
         1, b"process-local-observation", now, now + 120,
     ).unwrap();
-    let recipient_secret = x25519_dalek::StaticSecret::from(recipient_transport.private_bytes());
+    let recipient_secret = x25519_dalek::StaticSecret::from(*recipient_transport.private_bytes());
     let mut decrypts = 0u32;
     let plaintext = if admits(&sender_peer, &trusted, &revoked, &trust) {
         run_if_peer_allowed(&sender_peer, &trusted, &revoked, || {

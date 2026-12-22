@@ -27,7 +27,7 @@ obtaining a signed report.
 
 Audited at main `dd818e43b9051ace09234f6a697c6887d14d0837` (PR #553,
 2026-12-19). The inventory facts in `docs/release-gate-status.json`
-(19 workflow files, 119 pinned / 0 mutable action uses, advisory inputs
+(20 workflow files, 124 pinned / 0 mutable action uses, advisory inputs
 matching the worktree, `live_trading_authorized=false`) still match this
 tree, and `python scripts/check_release_gate_status.py` passes. Counts are
 unchanged: **3 Implemented with evidence / 14 Partial / 3 Remaining**; no

@@ -5,8 +5,11 @@ on:
       - 'services/p2p-node/Cargo.toml'
       - 'services/p2p-node/src/ghost_sniffer.rs'
       - '.github/workflows/ghost-sniffer-lock-refresh.yml'
+# Read-only: this job executes PR-branch code (cargo test build scripts),
+# so it must never hold a write token or persisted checkout credentials.
+# The refreshed lockfile is retained as an artifact for a human to commit.
 permissions:
-  contents: write
+  contents: read
 jobs:
   refresh:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/ghost-sniffer-public-feed-20261109'
@@ -16,18 +19,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: feat/ghost-sniffer-public-feed-20261109
-          persist-credentials: true
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - name: Update lockfile and check Rust binary
         run: |
           cargo generate-lockfile --manifest-path services/p2p-node/Cargo.toml
           cargo test --locked --manifest-path services/p2p-node/Cargo.toml --bin ghost_sniffer
-      - name: Commit updated lockfile only
-        run: |
-          if ! git diff --quiet -- services/p2p-node/Cargo.lock; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add services/p2p-node/Cargo.lock
-            git commit -m "build(feed): refresh Rust lockfile for ghost sniffer"
-            git push origin HEAD:feat/ghost-sniffer-public-feed-20261109
-          fi
+      - name: Retain refreshed lockfile for manual commit
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ghost-sniffer-cargo-lock-${{ github.run_id }}-${{ github.run_attempt }}
+          path: services/p2p-node/Cargo.lock
+          if-no-files-found: error
+          retention-days: 14
