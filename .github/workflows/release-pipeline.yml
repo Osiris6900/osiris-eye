@@ -51,10 +51,9 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          case "$VERSION" in
-            v[0-9]*.[0-9]*.[0-9]*-paper*) ;;
-            *) echo "version must look like vX.Y.Z-paper.N" >&2; exit 1 ;;
-          esac
+          if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-paper\.[0-9]+$'; then
+            echo "version must look like vX.Y.Z-paper.N" >&2; exit 1
+          fi
           echo "live_trading_authorized=false"
       - name: Build reproducible bundle (locked deps, deterministic source/SBOM)
         env:
@@ -118,15 +117,19 @@ jobs:
         with:
           name: release-bundle-attested
           path: bundle
+      - name: Re-verify attested bundle before creating any release
+        run: |
+          cd bundle && sha256sum --check SHA256SUMS
+          grep -q '"live_trading_authorized": false' release-manifest.json
+          test -f SHA256SUMS.cosign.bundle
       - name: Create DRAFT release (human reviews and publishes, or deletes)
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
-          case "$VERSION" in
-            v[0-9]*.[0-9]*.[0-9]*-paper*) ;;
-            *) echo "version must look like vX.Y.Z-paper.N" >&2; exit 1 ;;
-          esac
+          if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-paper\.[0-9]+$'; then
+            echo "version must look like vX.Y.Z-paper.N" >&2; exit 1
+          fi
           cat > release-notes.md <<'EOF'
           PAPER-ONLY draft release. live_trading_authorized=false.
 
@@ -142,10 +145,11 @@ jobs:
           # --draft only; fails closed if the version already exists.
           # No git tag is created or pushed by this workflow; GitHub
           # creates the tag only if/when a human publishes the draft.
+          mapfile -d '' -t ASSETS < <(find bundle -type f -print0 | sort -z)
           gh release create "$VERSION" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Osiris Eye $VERSION (paper-only draft)" \
             --notes-file release-notes.md \
             --draft \
-            $(find bundle -type f | sort)
+            "${ASSETS[@]}"

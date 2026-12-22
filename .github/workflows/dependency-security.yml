@@ -6,6 +6,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    # New advisories must surface even when no PR is open.
+    - cron: "17 3 * * 1"
 
 permissions:
   contents: read
@@ -86,7 +89,7 @@ jobs:
           node-version: "24"
       - name: Audit locked npm graph
         working-directory: apps/web
-        run: npm audit --audit-level=high --omit=dev
+        run: npm audit --audit-level=high
 
   rust-audit:
     runs-on: ubuntu-latest
