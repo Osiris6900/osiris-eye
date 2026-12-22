@@ -41,6 +41,8 @@ from . import (reconcile, registry, shadow, lineage, liquidity, signals, drift,
                capital, lifecycle, clock, quality, secrets, iam, deploy, compliance)
 from . import (adversarial, backtest_integrity, calendar, causal, derivatives,
                federated, health, invariants, tenancy)
+from . import (distributed_training, expansion_next, hardware_parity,
+               institutional, marketplace, platform414, research_agent)
 
 router = APIRouter(prefix="/research-lab", tags=["research-lab"])
 _tenants = tenancy.TenantGuard()
@@ -1022,3 +1024,628 @@ def r_durable_status():
     except Exception as exc:
         raise HTTPException(status_code=503,
                             detail="durable_storage_unavailable") from exc
+# --- Team Future #413/#414/#415 production integration -------------------
+# institutional.py, platform414.py, expansion_next.py (#728) and the
+# remaining #415 modules (distributed_training, hardware_parity,
+# marketplace, research_agent) were pure primitives with no HTTP surface:
+# unreachable in production.  Every stateless primitive is now wired
+# behind the same canonical gated RBAC (viewer denied), strict fields,
+# explicit thresholds (no silent defaults) and bounded inputs.
+# Deliberately NOT wired: platform414.SandboxSession / PaperTreasury
+# (stateful; the #744 durable store does not cover venue-session or
+# treasury namespaces, and an in-process store would fake durable
+# state -- durable namespaces + owner sandbox credentials remain), and
+# billing/payments/live routing (absent by construction; requesting a
+# billing/live capability is denied by the primitives themselves).
+# Caller-asserted claims (entitlements, rights, independent approval)
+# are labelled unverified in responses: this surface computes verdicts
+# over supplied inputs, it does not certify external facts.  Paper-only.
+
+
+def _bool_fields(p: dict, *fields: str) -> None:
+    for field in fields:
+        if field in p and not isinstance(p[field], bool):
+            _bad(f"{field} must be a boolean")
+
+
+def _int_fields(p: dict, *fields: str) -> None:
+    for field in fields:
+        if field in p and (isinstance(p[field], bool)
+                           or not isinstance(p[field], int)):
+            _bad(f"{field} must be an integer")
+
+
+def _obj(value, field: str) -> dict:
+    if not isinstance(value, dict):
+        _bad(f"{field} must be an object")
+    _finite_json(value, field)
+    return value
+
+
+def _obj_list(value, field: str, *, max_len: int = 1000) -> list:
+    _capped_list(value, field, max_len=max_len)
+    _finite_json(value, field)
+    return value
+
+
+def _str_list(value, field: str, *, max_len: int = 1000) -> list:
+    _capped_list(value, field, max_len=max_len)
+    for item in value:
+        _clean_id(item, f"{field}[]")
+    return value
+
+
+# --- #413 institutional ---------------------------------------------------
+@router.post("/gated/institutional/walk-forward-evidence",
+             dependencies=_GATED)
+def r_inst_walk_forward(p: dict[str, Any] = Body(...)):
+    _fields(p, ("folds", "min_folds", "require_costs"))
+    _obj_list(p["folds"], "folds")
+    _int_fields(p, "min_folds")
+    _bool_fields(p, "require_costs")
+    return _guarded(institutional.walk_forward_evidence, p["folds"],
+                    min_folds=p["min_folds"],
+                    require_costs=p["require_costs"])
+
+
+@router.post("/gated/institutional/model-promotion-gate",
+             dependencies=_GATED)
+def r_inst_promotion_gate(p: dict[str, Any] = Body(...)):
+    _fields(p, ("dataset_hash", "model_version", "rollback_version",
+                "psi", "leakage_checked", "max_psi"))
+    _scalar_numbers(p, "psi", "max_psi")
+    _bool_fields(p, "leakage_checked")
+    return _guarded(institutional.model_promotion_gate,
+                    dataset_hash=p["dataset_hash"],
+                    model_version=p["model_version"],
+                    rollback_version=p["rollback_version"], psi=p["psi"],
+                    leakage_checked=p["leakage_checked"],
+                    max_psi=p["max_psi"])
+
+
+@router.post("/gated/institutional/sor/select-venue", dependencies=_GATED)
+def r_inst_sor(p: dict[str, Any] = Body(...)):
+    # Selection only: routed stays False, live venues excluded.
+    _fields(p, ("venues", "side", "qty", "client_order_id"))
+    _obj_list(p["venues"], "venues", max_len=100)
+    _scalar_numbers(p, "qty")
+    _clean_id(p["client_order_id"], "client_order_id")
+    return _guarded(institutional.sor_select_venue, p["venues"],
+                    side=p["side"], qty=p["qty"],
+                    client_order_id=p["client_order_id"])
+
+
+@router.post("/gated/institutional/portfolio/constrained-allocation",
+             dependencies=_GATED)
+def r_inst_allocation(p: dict[str, Any] = Body(...)):
+    _fields(p, ("weights", "cap"), ("stress_losses", "drawdown_budget"))
+    _clean_map(p["weights"], "weights")
+    _scalar_numbers(p, "cap", "drawdown_budget")
+    if "stress_losses" in p:
+        _clean_map(p["stress_losses"], "stress_losses")
+    return _guarded(institutional.constrained_allocation, p["weights"],
+                    cap=p["cap"], stress_losses=p.get("stress_losses"),
+                    drawdown_budget=p.get("drawdown_budget"))
+
+
+@router.post("/gated/institutional/microstructure/book-snapshot",
+             dependencies=_GATED)
+def r_inst_book(p: dict[str, Any] = Body(...)):
+    _fields(p, ("bids", "asks"))
+    for side in ("bids", "asks"):
+        _capped_list(p[side], side, max_len=1000)
+        for level in p[side]:
+            if not isinstance(level, list) or len(level) != 2 \
+                    or not all(_is_number(v) for v in level):
+                _bad(f"{side} levels must be [price, qty] numbers")
+    return _guarded(institutional.book_snapshot_metrics,
+                    p["bids"], p["asks"])
+
+
+@router.post("/gated/institutional/events/audit", dependencies=_GATED)
+def r_inst_events(p: dict[str, Any] = Body(...)):
+    _fields(p, ("events", "signal_time"))
+    _obj_list(p["events"], "events")
+    result = _guarded(institutional.event_intelligence_audit, p["events"],
+                      signal_time=p["signal_time"])
+    # Rights are caller-asserted labels, not verified licences.
+    return {**result, "rights_verified": False}
+
+
+@router.post("/gated/institutional/journal/reconcile", dependencies=_GATED)
+def r_inst_journal(p: dict[str, Any] = Body(...)):
+    _fields(p, ("local", "remote"))
+    _obj_list(p["local"], "local", max_len=_MAX_LIST)
+    _obj_list(p["remote"], "remote", max_len=_MAX_LIST)
+    return _guarded(institutional.journal_reconcile,
+                    p["local"], p["remote"])
+
+
+@router.post("/gated/institutional/dr/drill-assessment",
+             dependencies=_GATED)
+def r_inst_dr(p: dict[str, Any] = Body(...)):
+    _fields(p, ("incident_at", "last_good_backup_at", "restored_at",
+                "rto_target_seconds", "rpo_target_seconds"))
+    _scalar_numbers(p, "rto_target_seconds", "rpo_target_seconds")
+    return _guarded(institutional.dr_drill_assessment,
+                    incident_at=p["incident_at"],
+                    last_good_backup_at=p["last_good_backup_at"],
+                    restored_at=p["restored_at"],
+                    rto_target_seconds=p["rto_target_seconds"],
+                    rpo_target_seconds=p["rpo_target_seconds"])
+
+
+@router.post("/gated/institutional/security/key-rotation-status",
+             dependencies=_GATED)
+def r_inst_key_rotation(p: dict[str, Any] = Body(...)):
+    _fields(p, ("keys", "now", "max_age_days"))
+    _obj_list(p["keys"], "keys")
+    _scalar_numbers(p, "max_age_days")
+    return _guarded(institutional.key_rotation_status, p["keys"],
+                    now=p["now"], max_age_days=p["max_age_days"])
+
+
+@router.post("/gated/institutional/observability/feed-freshness",
+             dependencies=_GATED)
+def r_inst_feed_freshness(p: dict[str, Any] = Body(...)):
+    _fields(p, ("feeds", "now"))
+    _obj_list(p["feeds"], "feeds")
+    return _guarded(institutional.feed_freshness_alerts, p["feeds"],
+                    now=p["now"])
+
+
+# --- #414 platform ---------------------------------------------------------
+@router.post("/gated/platform/derivatives/futures-margin",
+             dependencies=_GATED)
+def r_plat_futures_margin(p: dict[str, Any] = Body(...)):
+    _fields(p, ("qty", "price", "multiplier", "initial_rate",
+                "maintenance_rate", "equity"))
+    _scalar_numbers(p, *p.keys())
+    return _guarded(platform414.futures_margin, p["qty"], p["price"],
+                    p["multiplier"], p["initial_rate"],
+                    p["maintenance_rate"], p["equity"])
+
+
+@router.post("/gated/platform/derivatives/expiry-settlement",
+             dependencies=_GATED)
+def r_plat_expiry(p: dict[str, Any] = Body(...)):
+    _fields(p, ("qty", "entry_price", "settlement_price", "multiplier",
+                "expired"))
+    _scalar_numbers(p, "qty", "entry_price", "settlement_price",
+                    "multiplier")
+    _bool_fields(p, "expired")
+    return _guarded(platform414.expiry_settlement, p["qty"],
+                    p["entry_price"], p["settlement_price"],
+                    p["multiplier"], expired=p["expired"])
+
+
+@router.post("/gated/platform/arbitrage/research", dependencies=_GATED)
+def r_plat_arbitrage(p: dict[str, Any] = Body(...)):
+    _fields(p, ("buy", "sell", "fx_rate", "fee_bps", "max_skew_s", "qty"))
+    _obj(p["buy"], "buy")
+    _obj(p["sell"], "sell")
+    _scalar_numbers(p, "fx_rate", "fee_bps", "max_skew_s", "qty")
+    return _guarded(platform414.arbitrage_research, p["buy"], p["sell"],
+                    fx_rate=p["fx_rate"], fee_bps=p["fee_bps"],
+                    max_skew_s=p["max_skew_s"], qty=p["qty"])
+
+
+@router.post("/gated/platform/alt-data/admit", dependencies=_GATED)
+def r_plat_alt_data(p: dict[str, Any] = Body(...)):
+    _fields(p, ("record", "entitled_sources", "as_of"))
+    _obj(p["record"], "record")
+    _str_list(p["entitled_sources"], "entitled_sources")
+    _scalar_numbers(p, "as_of")
+    result = _guarded(platform414.alt_data_admit, p["record"],
+                      entitled_sources=p["entitled_sources"],
+                      as_of=p["as_of"])
+    # Entitlement list is caller-asserted, not a verified licence.
+    return {**result, "entitlement_verified": False}
+
+
+@router.post("/gated/platform/regime/label", dependencies=_GATED)
+def r_plat_regime_label(p: dict[str, Any] = Body(...)):
+    _fields(p, ("returns", "vol_volatile", "vol_crisis",
+                "trend_threshold"))
+    _strict_numbers(p["returns"], "returns")
+    _scalar_numbers(p, "vol_volatile", "vol_crisis", "trend_threshold")
+    return _guarded(platform414.regime_label, p["returns"],
+                    vol_volatile=p["vol_volatile"],
+                    vol_crisis=p["vol_crisis"],
+                    trend_threshold=p["trend_threshold"])
+
+
+@router.post("/gated/platform/regime/oos", dependencies=_GATED)
+def r_plat_regime_oos(p: dict[str, Any] = Body(...)):
+    _fields(p, ("returns", "window"))
+    _strict_numbers(p["returns"], "returns")
+    _int_fields(p, "window")
+    return _guarded(platform414.regime_oos, p["returns"],
+                    window=p["window"])
+
+
+@router.post("/gated/platform/execution/simulate", dependencies=_GATED)
+def r_plat_simulate(p: dict[str, Any] = Body(...)):
+    _fields(p, ("side", "qty", "limit_price", "book", "queue_ahead",
+                "impact_bps_per_unit", "cancel_before_fill"))
+    _obj_list(p["book"], "book")
+    _scalar_numbers(p, "qty", "limit_price", "queue_ahead",
+                    "impact_bps_per_unit")
+    _bool_fields(p, "cancel_before_fill")
+    return _guarded(platform414.simulate_execution, p["side"], p["qty"],
+                    p["limit_price"], book=p["book"],
+                    queue_ahead=p["queue_ahead"],
+                    impact_bps_per_unit=p["impact_bps_per_unit"],
+                    cancel_before_fill=p["cancel_before_fill"])
+
+
+@router.post("/gated/platform/iam/key-rotation-due", dependencies=_GATED)
+def r_plat_key_rotation(p: dict[str, Any] = Body(...)):
+    _fields(p, ("keys", "now", "max_age_s"))
+    _obj_list(p["keys"], "keys")
+    _scalar_numbers(p, "now", "max_age_s")
+    return _guarded(platform414.key_rotation_due, p["keys"], now=p["now"],
+                    max_age_s=p["max_age_s"])
+
+
+@router.post("/gated/platform/iam/privileged-access-review",
+             dependencies=_GATED)
+def r_plat_privileged(p: dict[str, Any] = Body(...)):
+    _fields(p, ("grants", "now", "stale_after_s"))
+    _obj_list(p["grants"], "grants")
+    _scalar_numbers(p, "now", "stale_after_s")
+    return _guarded(platform414.privileged_access_review, p["grants"],
+                    now=p["now"], stale_after_s=p["stale_after_s"])
+
+
+@router.post("/gated/platform/compliance/retention-report",
+             dependencies=_GATED)
+def r_plat_retention(p: dict[str, Any] = Body(...)):
+    _fields(p, ("records", "now", "retention_s"))
+    _obj_list(p["records"], "records")
+    _scalar_numbers(p, "now", "retention_s")
+    return _guarded(platform414.retention_report, p["records"],
+                    now=p["now"], retention_s=p["retention_s"])
+
+
+@router.post("/gated/platform/deploy/rollout-gate", dependencies=_GATED)
+def r_plat_rollout(p: dict[str, Any] = Body(...)):
+    _fields(p, ("current_pct", "error_rate", "max_error_rate",
+                "signed_artifact"))
+    _scalar_numbers(p, "current_pct", "error_rate", "max_error_rate")
+    _bool_fields(p, "signed_artifact")
+    return _guarded(platform414.rollout_gate,
+                    current_pct=p["current_pct"],
+                    error_rate=p["error_rate"],
+                    max_error_rate=p["max_error_rate"],
+                    signed_artifact=p["signed_artifact"])
+
+
+@router.post("/gated/platform/deploy/verify-artifact-manifest",
+             dependencies=_GATED)
+def r_plat_manifest(p: dict[str, Any] = Body(...)):
+    import base64
+    import binascii
+
+    _fields(p, ("files_base64", "manifest"))
+    if not isinstance(p["files_base64"], dict) \
+            or len(p["files_base64"]) > 100:
+        _bad("files_base64 must be an object of at most 100 files")
+    if not isinstance(p["manifest"], dict) or not p["manifest"] \
+            or len(p["manifest"]) > 100:
+        _bad("manifest must be a non-empty object of at most 100 entries")
+    files = {}
+    for name, encoded in p["files_base64"].items():
+        _clean_id(name, "files_base64 key")
+        if not isinstance(encoded, str) or len(encoded) > 1_400_000:
+            _bad("files_base64 values must be base64 strings <= 1MB decoded")
+        try:
+            files[name] = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError):
+            _bad(f"files_base64[{name}] is not valid base64")
+    for name, digest in p["manifest"].items():
+        _clean_id(name, "manifest key")
+        if not isinstance(digest, str) \
+                or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            _bad("manifest values must be lowercase sha256 hex")
+    return _guarded(platform414.verify_artifact_manifest, files,
+                    p["manifest"])
+
+
+@router.post("/gated/platform/model-governance/gate", dependencies=_GATED)
+def r_plat_governance(p: dict[str, Any] = Body(...)):
+    _fields(p, ("oos_passed", "leakage_checked", "drift_psi",
+                "independent_approval", "max_psi"))
+    _bool_fields(p, "oos_passed", "leakage_checked",
+                 "independent_approval")
+    _scalar_numbers(p, "drift_psi", "max_psi")
+    result = _guarded(platform414.model_governance_gate,
+                      oos_passed=p["oos_passed"],
+                      leakage_checked=p["leakage_checked"],
+                      drift_psi=p["drift_psi"],
+                      independent_approval=p["independent_approval"],
+                      max_psi=p["max_psi"])
+    # Approval is a caller-asserted boolean, not a verified signoff.
+    return {**result, "independent_approval_verified": False}
+
+
+# --- #413/#414/#415 expansion_next (#728) ----------------------------------
+@router.post("/gated/expansion/backtest/purged-kfold", dependencies=_GATED)
+def r_exp_purged_kfold(p: dict[str, Any] = Body(...)):
+    _fields(p, ("n_samples", "n_splits", "label_horizon", "embargo"))
+    _int_fields(p, "n_samples", "n_splits", "label_horizon", "embargo")
+    # Response is O(n_samples x n_splits) indices; bound it at the edge.
+    if p["n_samples"] > 2000 or p["n_splits"] > 20:
+        _bad("n_samples <= 2000 and n_splits <= 20 at this surface")
+    return _guarded(expansion_next.purged_kfold_splits, p["n_samples"],
+                    p["n_splits"], label_horizon=p["label_horizon"],
+                    embargo=p["embargo"])
+
+
+@router.post("/gated/expansion/backtest/deflated-sharpe",
+             dependencies=_GATED)
+def r_exp_deflated_sharpe(p: dict[str, Any] = Body(...)):
+    _fields(p, ("selected_sharpe", "trial_sharpes", "n_observations",
+                "skew", "kurtosis"))
+    _strict_numbers(p["trial_sharpes"], "trial_sharpes")
+    _scalar_numbers(p, "selected_sharpe", "skew", "kurtosis")
+    _int_fields(p, "n_observations")
+    return _guarded(expansion_next.deflated_sharpe,
+                    selected_sharpe=p["selected_sharpe"],
+                    trial_sharpes=p["trial_sharpes"],
+                    n_observations=p["n_observations"], skew=p["skew"],
+                    kurtosis=p["kurtosis"])
+
+
+@router.post("/gated/expansion/ml/champion-challenger",
+             dependencies=_GATED)
+def r_exp_champion_challenger(p: dict[str, Any] = Body(...)):
+    _fields(p, ("champion_losses", "challenger_losses",
+                "min_observations"))
+    _strict_numbers(p["champion_losses"], "champion_losses")
+    _strict_numbers(p["challenger_losses"], "challenger_losses")
+    _int_fields(p, "min_observations")
+    return _guarded(expansion_next.champion_challenger_shadow,
+                    p["champion_losses"], p["challenger_losses"],
+                    min_observations=p["min_observations"])
+
+
+@router.post("/gated/expansion/portfolio/risk-contributions",
+             dependencies=_GATED)
+def r_exp_risk_contributions(p: dict[str, Any] = Body(...)):
+    _fields(p, ("labels", "weights", "covariance"))
+    _str_list(p["labels"], "labels", max_len=100)
+    _strict_numbers(p["weights"], "weights", max_len=100)
+    _capped_list(p["covariance"], "covariance", max_len=100)
+    for row in p["covariance"]:
+        _strict_numbers(row, "covariance[]", max_len=100)
+    return _guarded(expansion_next.portfolio_risk_contributions,
+                    p["labels"], p["weights"], p["covariance"])
+
+
+@router.post("/gated/expansion/portfolio/rebalance-plan",
+             dependencies=_GATED)
+def r_exp_rebalance(p: dict[str, Any] = Body(...)):
+    _fields(p, ("current", "target", "band", "cost_bps",
+                "portfolio_value"))
+    _clean_map(p["current"], "current")
+    _clean_map(p["target"], "target")
+    _scalar_numbers(p, "band", "cost_bps", "portfolio_value")
+    return _guarded(expansion_next.rebalance_plan, p["current"],
+                    p["target"], band=p["band"], cost_bps=p["cost_bps"],
+                    portfolio_value=p["portfolio_value"])
+
+
+@router.post("/gated/expansion/derivatives/options-chain-arbitrage",
+             dependencies=_GATED)
+def r_exp_options_chain(p: dict[str, Any] = Body(...)):
+    _fields(p, ("quotes", "spot", "rate", "years", "dividend_yield",
+                "tolerance"))
+    _obj_list(p["quotes"], "quotes")
+    _scalar_numbers(p, "spot", "rate", "years", "dividend_yield",
+                    "tolerance")
+    return _guarded(expansion_next.options_chain_arbitrage, p["quotes"],
+                    spot=p["spot"], rate=p["rate"], years=p["years"],
+                    dividend_yield=p["dividend_yield"],
+                    tolerance=p["tolerance"])
+
+
+@router.post("/gated/expansion/derivatives/futures-basis-roll",
+             dependencies=_GATED)
+def r_exp_futures_basis(p: dict[str, Any] = Body(...)):
+    _fields(p, ("spot", "front_price", "front_days", "rate",
+                "dividend_yield"), ("next_price", "next_days"))
+    _scalar_numbers(p, "spot", "front_price", "front_days", "rate",
+                    "dividend_yield", "next_price", "next_days")
+    return _guarded(expansion_next.futures_basis_roll, spot=p["spot"],
+                    front_price=p["front_price"],
+                    front_days=p["front_days"], rate=p["rate"],
+                    dividend_yield=p["dividend_yield"],
+                    next_price=p.get("next_price"),
+                    next_days=p.get("next_days"))
+
+
+@router.post("/gated/expansion/sandbox/capability-negotiation",
+             dependencies=_GATED)
+def r_exp_sandbox_negotiation(p: dict[str, Any] = Body(...)):
+    # Live/withdrawal/billing requests are denied by the primitive.
+    _fields(p, ("venues", "requested"))
+    _obj_list(p["venues"], "venues", max_len=100)
+    _str_list(p["requested"], "requested", max_len=32)
+    return _guarded(expansion_next.sandbox_capability_negotiation,
+                    p["venues"], p["requested"])
+
+
+@router.post("/gated/expansion/federated/dp-budget", dependencies=_GATED)
+def r_exp_dp_budget(p: dict[str, Any] = Body(...)):
+    _fields(p, ("rounds", "epsilon_budget", "delta_budget"))
+    _obj_list(p["rounds"], "rounds", max_len=10_000)
+    _scalar_numbers(p, "epsilon_budget", "delta_budget")
+    return _guarded(expansion_next.dp_budget_accountant, p["rounds"],
+                    epsilon_budget=p["epsilon_budget"],
+                    delta_budget=p["delta_budget"])
+
+
+@router.post("/gated/expansion/federated/gaussian-sigma",
+             dependencies=_GATED)
+def r_exp_gaussian_sigma(p: dict[str, Any] = Body(...)):
+    _fields(p, ("sensitivity", "epsilon", "delta"))
+    _scalar_numbers(p, "sensitivity", "epsilon", "delta")
+    return _guarded(expansion_next.gaussian_mechanism_sigma,
+                    sensitivity=p["sensitivity"], epsilon=p["epsilon"],
+                    delta=p["delta"])
+
+
+@router.post("/gated/expansion/federated/secure-aggregation-check",
+             dependencies=_GATED)
+def r_exp_secure_aggregation(p: dict[str, Any] = Body(...)):
+    _fields(p, ("participants", "expected_ids", "tolerance"))
+    _obj_list(p["participants"], "participants", max_len=100)
+    _str_list(p["expected_ids"], "expected_ids", max_len=100)
+    _scalar_numbers(p, "tolerance")
+    result = _guarded(expansion_next.secure_aggregation_check,
+                      p["participants"], expected_ids=p["expected_ids"],
+                      tolerance=p["tolerance"])
+    # Synthetic harness only: plain vectors were caller-supplied, which a
+    # real secure-aggregation server must never see.
+    return {**result, "synthetic_harness_only": True}
+
+
+@router.post("/gated/expansion/causal/evalue", dependencies=_GATED)
+def r_exp_evalue(p: dict[str, Any] = Body(...)):
+    _fields(p, ("risk_ratio",), ("ci_limit",))
+    _scalar_numbers(p, "risk_ratio", "ci_limit")
+    return _guarded(expansion_next.causal_sensitivity_evalue,
+                    p["risk_ratio"], ci_limit=p.get("ci_limit"))
+
+
+@router.post("/gated/expansion/adversarial/trace-fuzz",
+             dependencies=_GATED)
+def r_exp_trace_fuzz(p: dict[str, Any] = Body(...)):
+    _fields(p, ("seed", "trials", "max_exposure"))
+    _int_fields(p, "seed", "trials")
+    _scalar_numbers(p, "max_exposure")
+    if p["trials"] > 1000:  # CPU bound at the HTTP edge
+        _bad("trials <= 1000 at this surface")
+    return _guarded(expansion_next.adversarial_trace_fuzz, seed=p["seed"],
+                    trials=p["trials"], max_exposure=p["max_exposure"])
+
+
+# --- #415 remaining R&D modules ---------------------------------------------
+@router.post("/gated/rd/distributed/plan-run", dependencies=_GATED)
+def r_rd_plan_run(p: dict[str, Any] = Body(...)):
+    _fields(p, ("config", "workers", "steps", "limits"))
+    _obj(p["config"], "config")
+    _obj_list(p["workers"], "workers", max_len=256)
+    _obj(p["limits"], "limits")
+    _int_fields(p, "steps")
+    return _guarded(distributed_training.plan_run, p["config"],
+                    p["workers"], steps=p["steps"], limits=p["limits"])
+
+
+@router.post("/gated/rd/distributed/checkpoint-id", dependencies=_GATED)
+def r_rd_checkpoint_id(p: dict[str, Any] = Body(...)):
+    _fields(p, ("config", "step"), ("parent_id",))
+    _obj(p["config"], "config")
+    _int_fields(p, "step")
+    if "parent_id" in p and p["parent_id"] is not None:
+        _clean_id(p["parent_id"], "parent_id")
+    digest = _guarded(distributed_training.checkpoint_id, p["config"],
+                      p["step"], p.get("parent_id"))
+    return {"checkpoint_id": digest, **_FLAGS}
+
+
+@router.post("/gated/rd/distributed/verify-checkpoint-chain",
+             dependencies=_GATED)
+def r_rd_verify_chain(p: dict[str, Any] = Body(...)):
+    _fields(p, ("config", "checkpoints"))
+    _obj(p["config"], "config")
+    _obj_list(p["checkpoints"], "checkpoints")
+    return _guarded(distributed_training.verify_checkpoint_chain,
+                    p["config"], p["checkpoints"])
+
+
+@router.post("/gated/rd/distributed/transition", dependencies=_GATED)
+def r_rd_transition(p: dict[str, Any] = Body(...)):
+    _fields(p, ("state", "event", "restarts_used", "max_restarts"),
+            ("checkpoint",))
+    _clean_id(p["state"], "state")
+    _clean_id(p["event"], "event")
+    _int_fields(p, "restarts_used", "max_restarts")
+    if "checkpoint" in p and p["checkpoint"] is not None:
+        _clean_id(p["checkpoint"], "checkpoint")
+    return _guarded(distributed_training.transition, p["state"],
+                    p["event"], restarts_used=p["restarts_used"],
+                    max_restarts=p["max_restarts"],
+                    checkpoint=p.get("checkpoint"))
+
+
+@router.post("/gated/rd/hardware/benchmark", dependencies=_GATED)
+def r_rd_hardware_benchmark(p: dict[str, Any] = Body(...)):
+    _fields(p, ("series", "candidates", "alpha", "tolerance"))
+    _strict_numbers(p["series"], "series", max_len=2000)
+    _obj_list(p["candidates"], "candidates", max_len=32)
+    _scalar_numbers(p, "alpha", "tolerance")
+    return _guarded(hardware_parity.benchmark_harness, p["series"],
+                    p["candidates"], alpha=p["alpha"],
+                    tolerance=p["tolerance"])
+
+
+@router.post("/gated/rd/marketplace/validate-listing",
+             dependencies=_GATED)
+def r_rd_marketplace_listing(p: dict[str, Any] = Body(...)):
+    # Payment/billing fields in a listing are rejected by the primitive.
+    _fields(p, ("listing",))
+    _obj(p["listing"], "listing")
+    return _guarded(marketplace.validate_listing, p["listing"])
+
+
+@router.post("/gated/rd/marketplace/review-transition",
+             dependencies=_GATED)
+def r_rd_marketplace_review(p: dict[str, Any] = Body(...)):
+    _fields(p, ("state", "action", "author_id"),
+            ("reviewer_id", "checklist"))
+    _clean_id(p["state"], "state")
+    _clean_id(p["action"], "action")
+    _clean_id(p["author_id"], "author_id")
+    if "reviewer_id" in p and p["reviewer_id"] is not None:
+        _clean_id(p["reviewer_id"], "reviewer_id")
+    if "checklist" in p and p["checklist"] is not None:
+        _obj(p["checklist"], "checklist")
+    return _guarded(marketplace.review_transition, p["state"],
+                    p["action"], author_id=p["author_id"],
+                    reviewer_id=p.get("reviewer_id"),
+                    checklist=p.get("checklist"))
+
+
+@router.post("/gated/rd/marketplace/check-entitlement",
+             dependencies=_GATED)
+def r_rd_marketplace_entitlement(p: dict[str, Any] = Body(...)):
+    # live_use is always denied; no payment can create a grant here.
+    _fields(p, ("listing_id", "listing_state", "grants", "user_id",
+                "action", "now"))
+    _obj_list(p["grants"], "grants")
+    result = _guarded(marketplace.check_entitlement,
+                      listing_id=p["listing_id"],
+                      listing_state=p["listing_state"],
+                      grants=p["grants"], user_id=p["user_id"],
+                      action=p["action"], now=p["now"])
+    return {**result, "grant_source_verified": False}
+
+
+@router.post("/gated/rd/research-agent/evaluate-session",
+             dependencies=_GATED)
+def r_rd_research_agent(p: dict[str, Any] = Body(...)):
+    _fields(p, ("agent_id", "steps", "budget", "backtest"), ("approval",))
+    _clean_id(p["agent_id"], "agent_id")
+    _obj_list(p["steps"], "steps")
+    _obj(p["budget"], "budget")
+    _obj(p["backtest"], "backtest")
+    if "approval" in p and p["approval"] is not None:
+        _obj(p["approval"], "approval")
+    result = _guarded(research_agent.evaluate_session, p["agent_id"],
+                      p["steps"], budget=p["budget"],
+                      backtest=p["backtest"],
+                      approval=p.get("approval"))
+    # Approver identity is caller-asserted, not authenticated here.
+    return {**result, "approver_identity_verified": False}
