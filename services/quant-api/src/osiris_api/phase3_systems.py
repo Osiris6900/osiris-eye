@@ -10,10 +10,22 @@ from typing import Any
 
 
 def _finite(value: Any, name: str) -> float:
-    number = float(value)
+    if isinstance(value, (bool, str, bytes)):
+        raise ValueError(f"{name} must be finite")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"{name} must be finite") from None
     if not math.isfinite(number):
         raise ValueError(f"{name} must be finite")
     return number
+
+
+def _dict_rows(value: Any, name: str) -> list:
+    if not isinstance(value, (list, tuple)) or any(
+            not isinstance(row, dict) for row in value):
+        raise ValueError(f"{name} must be a list of objects")
+    return list(value)
 
 
 def connector_contract(payload: dict[str, Any]) -> dict[str, Any]:
@@ -27,9 +39,16 @@ def connector_contract(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def market_replay(events: list[dict[str, Any]]) -> dict[str, Any]:
+    events = _dict_rows(events, "events")
     parsed = []
     for index, event in enumerate(events):
-        stamp = datetime.fromisoformat(str(event["timestamp"]).replace("Z", "+00:00"))
+        if "timestamp" not in event:
+            raise ValueError("replay events require a timestamp")
+        try:
+            stamp = datetime.fromisoformat(
+                str(event["timestamp"]).replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError("replay timestamps must be ISO-8601") from None
         if stamp.tzinfo is None:
             raise ValueError("replay timestamps must include timezone")
         parsed.append((stamp, index, event))
@@ -84,6 +103,7 @@ def factor_diagnostics(asset_returns: dict[str, list[float]],
 
 
 def derivatives_risk(positions: list[dict[str, Any]]) -> dict[str, Any]:
+    positions = _dict_rows(positions, "positions")
     totals = {key: 0.0 for key in ("delta", "gamma", "vega", "theta")}
     for p in positions:
         qty = _finite(p.get("quantity", 0), "quantity")
@@ -95,6 +115,7 @@ def derivatives_risk(positions: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def event_calendar_audit(events: list[dict[str, Any]]) -> dict[str, Any]:
+    events = _dict_rows(events, "events")
     issues = []
     for i, event in enumerate(events):
         for key in ("event_id", "event_time", "source", "event_type"):
@@ -135,6 +156,7 @@ def portfolio_stress(returns: dict[str, list[float]], weights: dict[str, float],
 
 
 def sre_health(services: list[dict[str, Any]]) -> dict[str, Any]:
+    services = _dict_rows(services, "services")
     if not services:
         raise ValueError("at least one service check is required")
     unhealthy = [s.get("service", "unknown") for s in services

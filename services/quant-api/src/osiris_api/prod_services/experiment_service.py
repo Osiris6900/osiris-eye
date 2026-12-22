@@ -39,14 +39,17 @@ import math
 import os
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
 try:
     import fcntl
-except ImportError:  # pragma: no cover - non-POSIX fallback
+except ImportError:  # non-POSIX: thread lock only, see _locked
     fcntl = None
 
+_PATH_LOCKS: dict[str, threading.RLock] = {}
+_PATH_LOCKS_GUARD = threading.Lock()
 
 def _canonical(value, _depth=0):
     """Strict JSON canonical form: string keys only, finite numbers.
@@ -151,7 +154,6 @@ def _resolve_key(store: dict, eid):
 
 
 class ProductionExperimentRegistry:
-    _thread_lock = threading.Lock()
 
     def __init__(self, path: str = None):
         self.path = Path(path or os.getenv("OSIRIS_EXPERIMENT_DB", "./experiments.json"))
@@ -164,7 +166,9 @@ class ProductionExperimentRegistry:
         try:
             loaded = json.loads(self.path.read_text())
         except (OSError, json.JSONDecodeError) as exc:
-            raise ValueError(f"experiment store unreadable/corrupt: {self.path}") from exc
+            # No filesystem path in the message: it reaches HTTP clients
+            # through the router's 422 detail.
+            raise ValueError("experiment store unreadable/corrupt") from exc
         return _validate_store(loaded)
 
     def _reload(self) -> None:
@@ -177,7 +181,17 @@ class ProductionExperimentRegistry:
 
     @contextmanager
     def _locked(self):
-        with self._thread_lock:
+        """Serialize read-modify-write across threads and processes.
+
+        Per-path RLock (the router builds a fresh registry per request,
+        so a per-instance lock cannot serialize concurrent records and
+        the second persist would silently drop the first), plus an
+        flock for cross-process writers.
+        """
+        key = str(self.path.resolve())
+        with _PATH_LOCKS_GUARD:
+            lock = _PATH_LOCKS.setdefault(key, threading.RLock())
+        with lock:
             handle = None
             try:
                 if fcntl is not None:
@@ -194,16 +208,15 @@ class ProductionExperimentRegistry:
     def _persist(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(
-            f"{self.path.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
+            self.path.suffix + f".{os.getpid()}.{uuid.uuid4().hex}.tmp")
         try:
-            with open(tmp, "w") as handle:
+            with open(tmp, "w", encoding="utf-8") as handle:
                 handle.write(json.dumps(self.store, indent=2, sort_keys=True))
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(tmp, self.path)
         finally:
-            if tmp.exists():
-                tmp.unlink()
+            tmp.unlink(missing_ok=True)
         try:
             dir_fd = os.open(self.path.parent, os.O_RDONLY)
             try:

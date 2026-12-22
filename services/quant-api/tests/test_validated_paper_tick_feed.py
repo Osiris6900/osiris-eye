@@ -217,11 +217,11 @@ def test_performance_route_fail_closed_without_claiming_live_trading(monkeypatch
     monkeypatch.delenv("OSIRIS_API_TOKEN", raising=False)
     assert TestClient(app).get("/api/v1/market-data/performance").status_code == 503
 
-    monkeypatch.setenv("OSIRIS_API_TOKEN", "paper-token")
+    monkeypatch.setenv("OSIRIS_API_TOKEN", "paper-token-fixture")
     assert TestClient(app).get("/api/v1/market-data/performance").status_code == 401
     allowed = TestClient(app).get(
         "/api/v1/market-data/performance",
-        headers={"authorization": "Bearer paper-token"},
+        headers={"authorization": "Bearer paper-token-fixture"},
     )
     assert allowed.status_code == 200
     body = allowed.json()
@@ -243,12 +243,42 @@ def test_tick_websocket_rejects_missing_token_and_bad_symbol(monkeypatch):
     except WebSocketDisconnect as exc:
         assert exc.code == 1008
 
-    monkeypatch.setenv("OSIRIS_API_TOKEN", "paper-token")
+    monkeypatch.setenv("OSIRIS_API_TOKEN", "paper-token-fixture")
     try:
         with client.websocket_connect(
             "/ws/market-data/ticks/bad symbol",
-            headers={"authorization": "Bearer paper-token"},
+            headers={"authorization": "Bearer paper-token-fixture"},
         ):
             assert False, "invalid symbol accepted"
     except WebSocketDisconnect as exc:
         assert exc.code == 1008
+
+
+def test_tick_websocket_many_concurrent_authenticated_clients(monkeypatch):
+    """Legitimate concurrent clients must not be throttled (no 429/1013),
+    while unauthenticated handshakes still fail closed alongside them."""
+    from contextlib import ExitStack
+
+    from fastapi.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+
+    from osiris_api.main import app
+    from osiris_api.ultra_fast_routes import initialize_market_feed
+
+    token = "paper-token-" + "fixture"
+    monkeypatch.setenv("OSIRIS_API_TOKEN", token)
+    initialize_market_feed(app)
+    headers = {"authorization": "Bearer " + token}
+    client = TestClient(app)
+    with ExitStack() as stack:
+        sessions = [
+            stack.enter_context(client.websocket_connect(
+                "/ws/market-data/ticks/BTCUSDT", headers=headers))
+            for _ in range(8)
+        ]
+        assert len(sessions) == 8
+        try:
+            with client.websocket_connect("/ws/market-data/ticks/BTCUSDT"):
+                assert False, "unauthenticated websocket accepted"
+        except WebSocketDisconnect as exc:
+            assert exc.code == 1008

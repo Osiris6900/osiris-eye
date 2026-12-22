@@ -147,6 +147,24 @@ def _http_get(url: str, timeout: float) -> bytes:
     return body
 
 
+def _parse_xml(body: bytes):
+    """Parse upstream XML, rejecting DTDs.
+
+    ElementTree expands internal entities, so a capped 2 MiB response can
+    still billion-laughs the process. Neither feed needs a DOCTYPE.
+    """
+    text = body.decode("utf-8", errors="replace").lstrip("\ufeff \t\r\n")
+    prolog = text
+    while prolog.startswith(("<?", "<!--")):
+        end = prolog.find("?>" if prolog.startswith("<?") else "-->")
+        if end < 0:
+            break
+        prolog = prolog[end + 2:].lstrip()
+    if prolog[:9].upper() == "<!DOCTYPE":
+        raise ValueError("xml_doctype_rejected")
+    return ET.fromstring(text)
+
+
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -413,7 +431,7 @@ def _fetch_jma(categories: tuple[str, ...], transport: Transport, timeout: float
         raise ValueError("invalid_jma_category:" + ",".join(sorted(unknown)))
     body = transport("https://www.data.jma.go.jp/developer/xml/feed/eqvol.xml", timeout)
     try:
-        root = ET.fromstring(body.decode("utf-8", errors="replace"))
+        root = _parse_xml(body)
     except ET.ParseError as exc:
         raise ValueError("invalid_jma_response") from exc
     namespace = {"atom": "http://www.w3.org/2005/Atom"}

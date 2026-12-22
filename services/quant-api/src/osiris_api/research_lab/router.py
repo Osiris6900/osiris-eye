@@ -286,7 +286,7 @@ def r_cmd():
         "overall_status": "unknown",
         "reason": "module_health_registry_not_configured",
         "healthy": None, "degraded": None, "total": None,
-        "live_trading_authorized": False})
+        "live_trading_authorized": False, "research_primitive": True})
 
 
 @router.post("/command/snapshot")
