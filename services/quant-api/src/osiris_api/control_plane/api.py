@@ -797,11 +797,15 @@ def metrics(request: Request):
 def reports(request: Request):
     db = database()
     actor = principal(request, db, "research-read")
+    from .shadow import ShadowService
+
     return {
         "jobs": Coordinator(db).jobs(),
         "experiments": db.list("agent-requests", limit=20),
         "models": db.list("models", limit=20),
-        "shadow_runs": db.list("shadow-runs", limit=20),
+        # Listed shadow bodies are seal-verified like individual reads;
+        # corrupt evidence fails closed instead of being listed as trusted.
+        "shadow_runs": run(ShadowService(db).list_runs, limit=20),
         "role": actor["role"],
         "live_execution": False,
         "independent_review": "pending",
