@@ -3,6 +3,7 @@ import { amount, balanceAmount, Bars, count, Dashboard, object, Provider, readAp
 import LiveCryptoTape from './LiveCryptoTape';
 import { SourceViews } from './SourceViews';
 import { IntelligencePanel } from './IntelligencePanel';
+import { SystemsStatusPanel } from './SystemsStatusPanel';
 import './dashboardWorkspace.css';
 
 function Panel({ title, children }: { title: string; children: React.ReactNode }) {
@@ -297,6 +298,7 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
         {['Dashboard', 'Global Markets', 'Live Markets'].includes(page) && <Feeds data={data}/>}
         {['Dashboard', 'Global Markets'].includes(page) && <KeylessArchive data={data}/>}
         {page === 'Dashboard' && <Network data={data}/>}
+        {page === 'Dashboard' && data.research_access === 'allowed' && <SystemsStatusPanel authorization={authorization}/>}
         {['Dashboard', 'AI Signals', 'Paper Trading'].includes(page) && <Signals data={data}/>}
       </div>
       {market && data.research_access === 'allowed' && <MarketBars authorization={authorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider}/>}

@@ -23,6 +23,9 @@ it.each([
 });
 
 vi.mock('../LiveCryptoTape', () => ({ default: () => <section aria-label="Live crypto prices"/> }));
+// Systems status has its own fetch + tests; stub it so dashboard
+// fetch-sequence assertions stay about the dashboard snapshot.
+vi.mock('../SystemsStatusPanel', () => ({ SystemsStatusPanel: () => <section aria-label="Systems status"/> }));
 const snapshot = () => ({
   schema: 'osiris.dashboard.v1', generated_at: new Date().toISOString(), role: 'analyst',
   live_trading_authorized: false, research_access: 'allowed',
