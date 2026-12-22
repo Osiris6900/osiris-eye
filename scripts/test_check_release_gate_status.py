@@ -112,6 +112,21 @@ class ReleaseGateInventoryTests(unittest.TestCase):
         errors = validate_document(self.manifest, "no counts stated here")
         self.assertTrue(any("no Implemented/Partial/Remaining counts" in e for e in errors))
 
+    def test_stale_current_pin_inventory_claim_is_rejected(self):
+        document = DOC_PATH.read_text(encoding="utf-8")
+        facts = self.manifest["facts"]
+        current = (f"current inventory is {facts['workflow_files']} workflow "
+                   f"files, {facts['pinned_action_uses']} pinned / "
+                   f"{facts['mutable_action_uses']} mutable")
+        self.assertIn(current, document)
+        drifted = document.replace(
+            current,
+            "current inventory is 19 workflow files, 119 pinned / 0 mutable",
+        )
+        errors = validate_document(self.manifest, drifted)
+        self.assertTrue(any("current inventory 19 workflow files" in e
+                            for e in errors))
+
     def test_implemented_with_one_bad_evidence_commit_is_rejected(self):
         manifest = copy.deepcopy(self.manifest)
         manifest["items"][1]["evidence_commits"].append("not-a-sha")
