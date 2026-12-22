@@ -71,7 +71,7 @@ COLLECTOR_SCHEMA = "osiris.host-auto-evidence.v1"
 _KEY_MARKERS = ("PRIVATE KEY", "node.key", "transport.key", "seed", "mnemonic")
 _PEER_ID_RE = re.compile(r"^peer_id=(\S+)\s*$", re.M)
 _LISTENER_RE = re.compile(r"listener_ready\b.*\baddress=(\S+)")
-_CONNECTED_RE = re.compile(r"peer_connected=(\S+)")
+_EVENT_RE = re.compile(r"peer_(connected|disconnected)=(\S+)")
 _RELAYED_RE = re.compile(r"peer_connection_path\b.*\brelayed=(true|false)\b")
 
 
@@ -142,20 +142,35 @@ def parse_node_log(text: str) -> dict:
     """Extract only the observed facts the evidence schema needs."""
     peer_match = _PEER_ID_RE.search(text)
     listener_match = _LISTENER_RE.search(text)
-    connected = _CONNECTED_RE.findall(text)
-    relayed_match = _RELAYED_RE.search(text)
+    # Event order matters: a peer that connected then disconnected is
+    # a join that happened, but it is not currently connected, and
+    # repeated connect lines for one peer are one joined peer -- the
+    # count must never inflate with reconnect churn (#366 honesty).
+    ever: list[str] = []
+    current: set[str] = set()
+    for kind, peer in _EVENT_RE.findall(text):
+        if kind == "connected":
+            if peer not in ever:
+                ever.append(peer)
+            current.add(peer)
+        else:
+            current.discard(peer)
+    relayed_matches = _RELAYED_RE.findall(text)
     excerpt = []
     for line in text.splitlines():
         if any(marker in line for marker in _KEY_MARKERS):
             continue  # never copy key-material lines into evidence
-        if line.startswith("peer_id=") or "listener_ready" in line or "peer_connected=" in line:
+        if (line.startswith("peer_id=") or "listener_ready" in line
+                or "peer_connected=" in line or "peer_disconnected=" in line):
             excerpt.append(line.strip())
     return {
         "peer_id": peer_match.group(1) if peer_match else "",
         "listener_address": listener_match.group(1) if listener_match else "",
-        "connected_peer_ids": connected,
-        "connection_relayed": relayed_match.group(1) if relayed_match else "not-observed",
-        "log_excerpt": excerpt[:50],
+        "connected_peer_ids": ever,
+        "currently_connected_peer_ids": sorted(current),
+        "connection_relayed": relayed_matches[-1] if relayed_matches else "not-observed",
+        # Latest lines, so a disconnect after many connects is visible.
+        "log_excerpt": excerpt[-50:],
     }
 
 
@@ -210,6 +225,8 @@ def build_bundle(*, registration: dict, facts: dict, bootstrap_peer: str,
             "schema": COLLECTOR_SCHEMA,
             "mode": "auto-first-join",
             "registered_at_utc": registration["registered_at_utc"],
+            "currently_connected_peer_ids":
+                facts.get("currently_connected_peer_ids", []),
             "log_excerpt": facts["log_excerpt"],
         },
         "limitations": [
