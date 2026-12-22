@@ -45,8 +45,18 @@ _LEGACY_ID_LEN = 16
 
 
 def experiment_id_for(cfg: dict) -> str:
+    """Full SHA-256 of the canonical config.
+
+    Canonicalize here, not only in ``record``: raw ``json.dumps`` coerces
+    int keys to strings and tuples to arrays, so ``{1: "a"}`` collided with
+    ``{"1": "a"}`` and ``{"x": (1,)}`` with ``{"x": [1]}`` for any direct
+    caller, merging distinct experiments under one immutable ID. IDs for
+    already-valid configs are unchanged.
+    """
+    if not isinstance(cfg, dict):
+        raise ValueError("config must be a dict")
     return hashlib.sha256(
-        json.dumps(cfg, sort_keys=True).encode()).hexdigest()
+        json.dumps(_canonical(cfg), sort_keys=True).encode()).hexdigest()
 
 
 def _resolve_key(store: dict, eid):
@@ -121,4 +131,15 @@ class ExperimentRegistry:
     def get(self, eid: str) -> Optional[dict]:
         key = _resolve_key(self.store, eid)
         record = self.store.get(key) if key is not None else None
-        return copy.deepcopy(record) if record is not None else None
+        if record is None:
+            return None
+        # The store is a plain dict; if a record was mutated behind the
+        # registry's back its config no longer hashes to its ID and it
+        # must not be served as the immutable experiment it claims to be.
+        config = record.get("config") if isinstance(record, dict) else None
+        if not isinstance(config, dict) or not config:
+            raise ValueError("experiment_record_tampered")
+        full_id = experiment_id_for(config)
+        if full_id != key and full_id[:_LEGACY_ID_LEN] != key:
+            raise ValueError("experiment_record_tampered")
+        return copy.deepcopy(record)

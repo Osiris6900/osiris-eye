@@ -55,20 +55,71 @@ def _manifest(inputs: dict) -> dict:
     }
 
 
+_RECORD_KEYS = {
+    "schema", "experiment_id", "requester", "created_at", "status", "inputs",
+    "manifest", "manifest_sha256", "request_fingerprint", "result",
+    "result_sha256", "live_execution", "deployment_authorized",
+    "receipt_sha256",
+}
+_MANIFEST_KEYS = {
+    "tool", "code_files", "code_sha256", "data_sha256", "parameters",
+    "parameters_sha256", "inputs_sha256", "runtime", "data_provenance",
+    "execution_attestation",
+}
+_CODE_FILES = {"backtesting.py", "control_plane/agents.py",
+               "control_plane/database.py", "control_plane/experiments.py"}
+
+
 def _verified(value: dict) -> dict:
+    """Recompute every binding, not just the receipt seal.
+
+    The receipt digest alone only proves the record is self-consistent:
+    anyone rewriting the stored JSON can recompute it. Verification must
+    therefore also recompute the request fingerprint from requester +
+    manifest, pin the status/provenance/attestation labels, require the
+    exact record/manifest shape, a timezone-aware timestamp, valid
+    identifiers and inputs that still pass the experiment input contract,
+    so a resealed record cannot quietly change who ran what, claim a
+    different status, or smuggle in inputs the runner would have refused.
+    """
     try:
+        if not isinstance(value, dict) or set(value) != _RECORD_KEYS:
+            raise ValueError("experiment_record_tampered")
         sealed = {key: item for key, item in value.items() if key != "receipt_sha256"}
         inputs, manifest = value["inputs"], value["manifest"]
+        if not isinstance(manifest, dict) or set(manifest) != _MANIFEST_KEYS:
+            raise ValueError("experiment_record_tampered")
+        stamp = datetime.fromisoformat(value["created_at"])
         if (
             value["schema"] != SCHEMA
+            or value["status"] != "completed_research"
+            or identifier(value["experiment_id"]) != value["experiment_id"]
+            or identifier(value["requester"]) != value["requester"]
+            or stamp.tzinfo is None or stamp.utcoffset() is None
             or value["receipt_sha256"] != digest(sealed)
             or value["manifest_sha256"] != digest(manifest)
             or value["result_sha256"] != digest(value["result"])
+            or value["request_fingerprint"] != digest(
+                {"requester": value["requester"], "manifest": manifest})
+            or manifest["tool"] != "backtest"
+            or manifest["data_provenance"] != "caller_supplied_arrays"
+            or manifest["execution_attestation"]
+            != "local_source_and_result_hashes_only"
+            or set(manifest["code_files"]) != _CODE_FILES
+            or any(not isinstance(v, str) or len(v) != 64
+                   or any(c not in "0123456789abcdef" for c in v)
+                   for v in manifest["code_files"].values())
+            or set(manifest["runtime"]) != {
+                "python", "implementation", "system", "machine"}
+            or any(not isinstance(v, str) or not v
+                   for v in manifest["runtime"].values())
+            or _inputs(inputs) != inputs
             or manifest["inputs_sha256"] != digest(inputs)
             or manifest["code_sha256"] != digest(manifest["code_files"])
             or manifest["data_sha256"] != digest({k: inputs[k] for k in ("signals", "asset_returns")})
             or manifest["parameters"] != {"cost_bps_per_unit_turnover": inputs["cost_bps_per_unit_turnover"]}
             or manifest["parameters_sha256"] != digest(manifest["parameters"])
+            or not isinstance(value["result"], dict)
             or value["live_execution"] is not False
             or value["deployment_authorized"] is not False
         ):
