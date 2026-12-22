@@ -2,13 +2,15 @@
 
 Records are hash-chained from server-stamped content. A checkpoint binds the
 chain head, sequence, and time, and is signed with Ed25519 when a signing key
-file is configured. The verifier fails closed: ``ok`` only when the chain,
+is configured. The verifier fails closed: ``ok`` only when the chain,
 the external anchor, and the signature agree. Missing or inconsistent evidence
 is ``unverifiable`` or ``tampered``.
 
-The signing key is read from ``OSIRIS_AUDIT_SIGNING_KEY_FILE``. That variable
-is unset by default. No private key is created or embedded here. See
-``docs/AUDIT_EVIDENCE_KEYS.md``.
+The signing key comes from the ``OSIRIS_AUDIT_SIGNING_KEY`` environment
+variable only (docs/KEY_CUSTODY.md): Python never reads a private key file,
+and the legacy ``OSIRIS_AUDIT_SIGNING_KEY_FILE`` is refused fail-closed.
+The variable is unset by default. No private key is created or embedded
+here. See ``docs/AUDIT_EVIDENCE_KEYS.md``.
 """
 from __future__ import annotations
 
@@ -84,13 +86,22 @@ def stamp_server_event(event: dict[str, Any], *, now: datetime | None = None) ->
 
 
 def load_signing_key() -> tuple[Ed25519PrivateKey | None, str | None]:
-    """Read the Ed25519 seed. An unset path returns ``(None, None)`` and does not raise."""
-    path = os.getenv("OSIRIS_AUDIT_SIGNING_KEY_FILE", "").strip()
-    if not path:
+    """Load the Ed25519 seed from the environment only.
+
+    ``OSIRIS_AUDIT_SIGNING_KEY`` holds a PKCS8 PEM or a standard-base64
+    32-byte seed. Unset returns ``(None, None)``. The legacy
+    ``OSIRIS_AUDIT_SIGNING_KEY_FILE`` is refused (``key_file_refused``):
+    Python does not read private key files, and silently ignoring the
+    operator's configured key would downgrade signing to unsigned.
+    """
+    if os.getenv("OSIRIS_AUDIT_SIGNING_KEY_FILE", "").strip():
+        return None, "key_file_refused"
+    configured = os.getenv("OSIRIS_AUDIT_SIGNING_KEY", "").strip()
+    if not configured:
         return None, None
     try:
-        raw = _read_regular_file(path)
-        text = raw.strip()
+        # PEM text in an env var may carry literal \n escapes.
+        text = configured.replace("\\n", "\n").encode("ascii").strip()
         if b"BEGIN" in text:
             key = load_pem_private_key(text, password=None)
             if not isinstance(key, Ed25519PrivateKey):
@@ -282,7 +293,9 @@ def write_anchor(path: str, envelope: dict[str, Any]) -> None:
     if target.is_symlink():
         raise ValueError("anchor_symlink_refused")
     raw = canonical(envelope)
-    if b"PRIVATE KEY" in raw:
+    from .secret_redaction import contains_secret
+
+    if b"PRIVATE KEY" in raw or contains_secret(raw.decode("utf-8", "ignore")):
         raise ValueError("anchor_refused_key_material")
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".tmp")

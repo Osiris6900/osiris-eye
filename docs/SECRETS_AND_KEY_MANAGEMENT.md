@@ -5,20 +5,20 @@ control-plane secrets module. It does not create a key, place an order, or
 enable live trading. `live_trading_authorized` and `LIVE_EXECUTION_ENABLED`
 stay false.
 
-No private key belongs in this repository. The commands below write a key ring
-on the operator host. Do not commit that file, paste it into chat, or pass the
-key material as a command-line argument.
+No private key belongs in this repository. Python secrets are
+environment-only (see `docs/KEY_CUSTODY.md`): Python never reads or writes a
+key-ring file. Do not paste key material into chat or pass it as a
+command-line argument.
 
 ## What is loaded
 
-One interface reads a key ring from either source:
-
-- `env:OSIRIS_KEY_RING`, the JSON document in that variable
-- `file:` plus the path in `OSIRIS_KEY_RING_FILE`
+One interface reads a key ring from the environment only:
+`env:OSIRIS_KEY_RING`, the JSON document in that variable. A `file:` source
+or `OSIRIS_KEY_RING_FILE` is refused fail-closed (`key_file_refused`).
 
 Each entry has a purpose, an explicit key id, a positive version, and a
-status of `active` or `retired`. Setting both sources, or setting either
-source together with `OSIRIS_CONTROL_MASTER_KEY`, is refused.
+status of `active` or `retired`. Setting the ring together with
+`OSIRIS_CONTROL_MASTER_KEY` is refused (`ambiguous_key_source`).
 
 Purposes:
 
@@ -42,79 +42,52 @@ export OSIRIS_CONTROL_MASTER_KEY=<standard-base64-of-32-random-bytes>
 ```
 
 The value is not a key id. A strong key without an id and version is refused
-with `key_id_required`. This path cannot rotate. Use a key ring file for that.
+with `key_id_required`. This path cannot rotate. Use `OSIRIS_KEY_RING` for that.
 
-## Provision
+## Provision and rotate
 
-Run these on the operator host. The CLI generates the key material, writes a
-new file with mode `0600`, and prints key ids and versions only.
+Provisioning and rotation happen in the operator's secret manager, not in
+this process: generating material here would require handing it back
+through a file, stdout, or a response. `keys --action init` and
+`keys --action rotate` therefore refuse with `key_provisioning_external`,
+and `--from-ring` / `--output` refuse with `key_file_refused`.
 
-```bash
-install -d -m 0700 /var/lib/osiris/keys
-
-python -m osiris_api.control_plane.cli keys --action init \
-  --purpose identity-master \
-  --key-id identity-master-1 \
-  --output /var/lib/osiris/keys/ring.json
-
-python -m osiris_api.control_plane.cli keys --action init \
-  --purpose audit-signing \
-  --key-id audit-signing-1 \
-  --from-ring /var/lib/osiris/keys/ring.json \
-  --output /var/lib/osiris/keys/ring-with-audit.json
-```
-
-Point the process at the file that contains every purpose you need:
+Build the ring document in the secret manager (each entry: purpose, key id,
+version, status, algorithm, base64 material), inject it, and validate:
 
 ```bash
-export OSIRIS_KEY_RING_FILE=/var/lib/osiris/keys/ring-with-audit.json
+export OSIRIS_KEY_RING=<ring-json-document-from-your-secret-manager>
 python -m osiris_api.control_plane.cli keys --action validate
 ```
 
 `validate` exits 0 when no key source is configured. That is normal for a
-paper-only process. It exits 2 when a configured source is invalid. The error
-text is a code such as `weak_key` or `key_file_world_readable`, not the key.
+paper-only process. It exits 2 when a configured source is invalid. The
+error text is a code such as `weak_key` or `key_file_refused`, not the key.
 
-Accepted files are regular files. Symlinks are refused. World-readable and
-world-writable files are refused. A key that is short, low-entropy, a
-placeholder (`changeme`, `placeholder`, `password`, and similar samples), or
-reused for two purposes is refused.
+A key that is short, low-entropy, a placeholder (`changeme`, `placeholder`,
+`password`, and similar samples), or reused for two purposes is refused.
 
-## Rotate the identity master key
-
-Rotation writes a new ring. The previous active key stays in the file as
-`retired`. New ciphertext uses the new active key. Ciphertext sealed by the
-retired key still opens. Then re-encrypt so the database no longer needs the
-retired key.
+To rotate the identity master key: add the new version as `active` in the
+secret manager, demote the previous active key to `retired`, redeploy with
+the updated `OSIRIS_KEY_RING`, then re-encrypt so the database no longer
+needs the retired key:
 
 ```bash
-python -m osiris_api.control_plane.cli keys --action rotate \
-  --purpose identity-master \
-  --key-id identity-master-2 \
-  --from-ring /var/lib/osiris/keys/ring-with-audit.json \
-  --output /var/lib/osiris/keys/ring-rotated.json
-
-export OSIRIS_KEY_RING_FILE=/var/lib/osiris/keys/ring-rotated.json
 python -m osiris_api.control_plane.cli keys --action reencrypt \
   --database /var/lib/osiris/control.sqlite3
 ```
 
-Keep the retired key until `reencrypt` has succeeded. After that, a later ring
-may omit it. Omitting it makes older ciphertext undecryptable. `reencrypt`
-stops rather than skipping rows when 1000 secrets are stored. It prints counts
-and key ids, not plaintext.
+Keep the retired key until `reencrypt` has succeeded. After that, a later
+ring may omit it. Omitting it makes older ciphertext undecryptable.
+`reencrypt` stops rather than skipping rows when 1000 secrets are stored.
+It prints counts and key ids, not plaintext.
 
-## Rotate the audit signing key
-
-Use the same `rotate` action with `--purpose audit-signing` and a new key id.
-Signatures name the key id and version that produced them. Verification uses
-that version, including a retired one. New signatures are produced only with
-the active version. Keep every retired signing key that still has signatures
-to verify.
-
-Package 57's single-file signing key is a separate, unmerged change. This
-package does not read that file. Callers on this branch use `sign_evidence`
-and `verify_evidence_signature`.
+Audit signing keys rotate the same way. Signatures name the key id and
+version that produced them; verification uses that version, including a
+retired one, and new signatures use only the active version. Keep every
+retired signing key that still has signatures to verify. The separate
+single audit signing key is `OSIRIS_AUDIT_SIGNING_KEY` (env only; see
+`docs/AUDIT_EVIDENCE_KEYS.md`).
 
 ## Startup and paper mode
 
