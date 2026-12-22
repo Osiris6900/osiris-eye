@@ -46,9 +46,22 @@ No semver-compatible upgrade removes it (rechecked against crates.io on
   - `src/parsers.rs`: `use paste::paste;` → `use pastey::paste;`
 - `Cargo.toml` is the upstream manifest with `paste = "1"` replaced by
   `pastey = "0.2"` (the maintained fork providing the same `paste!` API;
-  upstream 0.8.0 used it), `publish = false` added, and the upstream
-  `[dev-dependencies] netlink-packet-route = "0.13.0"` plus `examples/`
-  dropped so this copy cannot pull extra crates into any lockfile.
+  upstream 0.8.0 used it), `publish = false` and an empty `[workspace]`
+  table added, the description annotated as vendored, and `examples/`
+  dropped. The upstream `[dev-dependencies] netlink-packet-route = "0.13.0"`
+  is retained only so the vendored doctests run standalone; it is not part
+  of the p2p-node dependency graph or either lockfile, and a reviewer
+  should confirm that rather than trust this sentence.
+- `SHA256SUMS` records the SHA-256 of every other file in this directory.
+  `scripts/check_t01_residual.py` verifies the manifest, the pastey-only
+  dependency, both `[patch.crates-io]` entries, and that both lockfiles
+  resolve this crate as a path package with no registry checksum. Any
+  change to the vendored tree must update `SHA256SUMS` and this file in
+  the same commit, so the disposition a reviewer reads is the disposition
+  that builds. Hash agreement proves the tree is unchanged since the
+  manifest was written; it does not prove the tree matches upstream
+  0.8.2 beyond the two documented line changes — that comparison, against
+  the crates.io checksum above, is part of the independent review.
 - Applied via `[patch.crates-io]` in `services/p2p-node/Cargo.toml` and
   `services/p2p-node/fuzz/Cargo.toml`. The version remains 0.8.2 so the
   patch satisfies `if-watch`'s `^0.8.1` requirement.

@@ -2,10 +2,20 @@
 """Fail-closed validation of an independent cryptography review intake.
 
 Intake completeness is NOT proof of independence, a signed audit, or T06 signoff.
+The checks below only enforce internal consistency of the declarations a
+reviewer/operator record after a real engagement: full commissioning scope
+(docs/security-review-commission-scope.md), a dated review record with
+methodology/exclusions/signature-verification method, report + finding
+register artifacts, a remediation/retest record per finding, and rejection
+of placeholder/example values under any approval decision. A pending or
+rejected intake may still carry the blank template's example values, so the
+honest not-commissioned state stays representable. Nothing here fetches a
+URL, verifies a signature, or verifies independence.
 """
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import re
 from pathlib import Path
@@ -14,12 +24,41 @@ from urllib.parse import urlparse
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 FIELDS = {
-    "schema", "candidate_commit", "reviewer", "scope", "artifacts",
+    "schema", "candidate_commit", "reviewer", "review", "scope", "artifacts",
     "findings", "decision", "paper_only",
 }
 REVIEWER_FIELDS = {"organization", "lead", "independence_attested", "conflicts_disclosed"}
-SCOPE_FIELDS = {"p2p_e2ee", "identity_key_lifecycle", "relay_bootstrap", "replay_protection", "threat_model"}
+REVIEW_FIELDS = {"review_date", "methodology", "exclusions", "signature_verification"}
+# Mirrors the minimum technical scope in
+# docs/security-review-commission-scope.md (key lifecycle, recipient-only
+# E2EE, replay/recovery, network trust, operational security, paper-risk
+# boundary, test provenance) plus the supply-chain / incident / negative-test
+# lines of issue #323. Every line must be declared covered; an approval
+# cannot silently narrow the commissioned scope.
+SCOPE_FIELDS = {
+    "p2p_e2ee", "identity_key_lifecycle", "relay_bootstrap",
+    "replay_protection", "threat_model", "operational_security",
+    "paper_risk_boundary", "supply_chain_ci_provenance",
+    "incident_handling", "negative_tests",
+}
+FINDING_FIELDS = {"id", "severity", "status", "remediation_commit", "retest_passed"}
 DECISIONS = {"pending", "rejected", "approved_with_remediation", "approved"}
+APPROVALS = {"approved", "approved_with_remediation"}
+PLACEHOLDER_MARKERS = (
+    "example", "placeholder", "tbd", "todo", "not commissioned",
+    "not a real", "changeme", "your-", "xxx",
+)
+
+
+def _is_placeholder(value: object) -> bool:
+    return isinstance(value, str) and any(
+        marker in value.strip().lower() for marker in PLACEHOLDER_MARKERS
+    )
+
+
+def _is_repeated_hex(value: object) -> bool:
+    """All-same-character hex (``aaaa…``/``bbbb…``) is template filler."""
+    return isinstance(value, str) and len(set(value)) == 1
 
 
 def check(data: object) -> dict:
@@ -41,6 +80,12 @@ def check(data: object) -> dict:
         for field in ("independence_attested", "conflicts_disclosed"):
             if type(reviewer[field]) is not bool:
                 failures.append("invalid_" + field)
+    review = data["review"]
+    if not isinstance(review, dict) or set(review) != REVIEW_FIELDS or any(
+        value is not None and not isinstance(value, str) for value in review.values()
+    ):
+        failures.append("invalid_review_shape")
+        review = {}
     scope = data["scope"]
     if not isinstance(scope, dict) or set(scope) != SCOPE_FIELDS or any(
         type(value) is not bool for value in scope.values()
@@ -52,6 +97,8 @@ def check(data: object) -> dict:
     if not isinstance(artifacts, list) or not artifacts:
         failures.append("missing_artifacts")
     else:
+        seen_urls: set[str] = set()
+        seen_digests: set[str] = set()
         for item in artifacts:
             if not isinstance(item, dict) or set(item) != {"url", "sha256", "kind"}:
                 failures.append("invalid_artifact_shape")
@@ -66,39 +113,108 @@ def check(data: object) -> dict:
                 valid_url = False
             if not valid_url:
                 failures.append("invalid_artifact_url")
+            elif url in seen_urls:
+                failures.append("duplicate_artifact_url")
+            else:
+                seen_urls.add(url)
             if not isinstance(item["sha256"], str) or not DIGEST.fullmatch(item["sha256"]):
                 failures.append("invalid_artifact_digest")
+            elif item["sha256"] in seen_digests:
+                # One byte string cannot be both the signed report and the
+                # finding register/attestation.
+                failures.append("duplicate_artifact_digest")
+            else:
+                seen_digests.add(item["sha256"])
             if item["kind"] not in ("signed_report", "finding_register", "reviewer_attestation"):
                 failures.append("invalid_artifact_kind")
     findings = data["findings"]
     findings_valid = isinstance(findings, list) and not any(
-        not isinstance(f, dict) or set(f) != {"id", "severity", "status"}
+        not isinstance(f, dict) or set(f) != FINDING_FIELDS
         or not isinstance(f["id"], str) or not f["id"].strip()
         or f["severity"] not in ("critical", "high", "medium", "low", "informational")
         or f["status"] not in ("open", "mitigated", "accepted")
+        or not (f["remediation_commit"] is None
+                or (isinstance(f["remediation_commit"], str)
+                    and SHA.fullmatch(f["remediation_commit"])))
+        or type(f["retest_passed"]) is not bool
         for f in findings
     )
     if not findings_valid:
         failures.append("invalid_findings")
+    else:
+        ids = [finding["id"] for finding in findings]
+        if len(ids) != len(set(ids)):
+            failures.append("duplicate_finding_id")
+        for finding in findings:
+            # A mitigated critical/high finding is only closed by an exact
+            # fix commit plus an independent retest; "mitigated" alone is
+            # an assertion, not remediation evidence.
+            if finding["severity"] in ("critical", "high") \
+                    and finding["status"] == "mitigated" \
+                    and (not finding["remediation_commit"]
+                         or _is_repeated_hex(finding["remediation_commit"])
+                         or finding["retest_passed"] is not True):
+                failures.append("mitigated_critical_high_requires_remediation_and_retest")
     if not isinstance(data["decision"], str) or data["decision"] not in DECISIONS:
         failures.append("invalid_decision")
-    if isinstance(data["decision"], str) and data["decision"] in {
-        "approved", "approved_with_remediation",
-    }:
+    if isinstance(data["decision"], str) and data["decision"] in APPROVALS:
         # These are consistency checks on the reviewer's declarations, not
         # authentication of their identity, signature or independence.
         for field in ("independence_attested", "conflicts_disclosed"):
             if not isinstance(reviewer, dict) or reviewer.get(field) is not True:
                 failures.append("approval_requires_" + field)
-        if not isinstance(artifacts, list) or not any(
-            isinstance(item, dict) and set(item) == {"url", "sha256", "kind"}
-            and item["kind"] == "signed_report" for item in artifacts
-        ):
+        kinds = {
+            item["kind"] for item in artifacts
+            if isinstance(item, dict) and set(item) == {"url", "sha256", "kind"}
+        } if isinstance(artifacts, list) else set()
+        if "signed_report" not in kinds:
             failures.append("approval_requires_signed_report")
+        if "finding_register" not in kinds:
+            failures.append("approval_requires_finding_register")
+        # The blank template's example values must never ride an approval:
+        # a named reviewer, a real frozen commit, and real artifact
+        # locations/digests are the minimum shape of a completed review.
+        if isinstance(reviewer, dict) and (
+            _is_placeholder(reviewer.get("organization"))
+            or _is_placeholder(reviewer.get("lead"))
+        ):
+            failures.append("approval_rejects_placeholder_reviewer")
+        if _is_repeated_hex(data["candidate_commit"]):
+            failures.append("approval_rejects_placeholder_candidate_commit")
+        if isinstance(artifacts, list) and any(
+            isinstance(item, dict) and set(item) == {"url", "sha256", "kind"}
+            and (_is_placeholder(item["url"])
+                 or (isinstance(item["url"], str)
+                     and (urlparse(item["url"]).hostname or "").endswith(
+                         (".invalid", ".example", ".test", ".localhost")))
+                 or _is_repeated_hex(item["sha256"]))
+            for item in artifacts
+        ):
+            failures.append("approval_rejects_placeholder_artifact")
+        review_date = review.get("review_date")
+        try:
+            parsed_date = datetime.date.fromisoformat(review_date) \
+                if isinstance(review_date, str) else None
+        except ValueError:
+            parsed_date = None
+        if parsed_date is None or parsed_date.year < 2020 \
+                or parsed_date > datetime.date.today():
+            failures.append("approval_requires_valid_review_date")
+        for field in ("methodology", "exclusions", "signature_verification"):
+            value = review.get(field)
+            # "none" is an honest exclusions declaration; empty/placeholder
+            # text is not a methodology or a verification method.
+            if not isinstance(value, str) or not value.strip() \
+                    or _is_placeholder(value):
+                failures.append("approval_requires_" + field)
     if data["decision"] == "approved" and findings_valid and any(
-        finding["severity"] in ("critical", "high") and finding["status"] == "open"
+        finding["severity"] in ("critical", "high")
+        and finding["status"] in ("open", "accepted")
         for finding in findings
     ):
+        # Risk-accepted critical/high findings are still unresolved for an
+        # unconditional approval (evidence schema: unresolved count zero);
+        # they belong in approved_with_remediation or rejected.
         failures.append("approved_with_open_critical_high_findings")
     if data["paper_only"] is not True:
         failures.append("paper_only_required")

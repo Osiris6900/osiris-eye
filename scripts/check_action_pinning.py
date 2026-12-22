@@ -5,7 +5,7 @@ decoded) and scans every ``uses:`` (job-level reusable workflows and step
 actions), every ``container:``/``services:`` image, and local composite
 actions under ``.github/actions/``. Explicit top-level ``permissions:``
 are required, ``write-all`` is rejected at any level, and no permission
-may be ``write`` except the one documented legacy exception below -- a
+may be ``write`` except the documented dispatch-only exceptions below -- a
 job must not silently escalate beyond the read-only top level.
 This does not establish that pinned commits have been independently audited.
 """
@@ -18,12 +18,17 @@ import yaml
 SHA = re.compile(r"^[0-9a-fA-F]{40}$")
 DIGEST = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
 
-# Legacy exception: the temporary ghost-sniffer lock-refresh workflow
-# pushes a refreshed Cargo.lock to its feature branch. It is the only
-# write permission in the tree; removing that workflow (or its push step)
-# must remove this entry in the same change.
+# Write exceptions are dispatch-only release jobs (below). The
+# ghost-sniffer lock-refresh workflow is PR-triggered read-only
+# (owner decision 2026-12-22): refreshed Cargo.lock returns as an
+# artifact for a human to commit, so it needs no exception here.
 WRITE_EXCEPTIONS = {
-    ("ghost-sniffer-lock-refresh.yml", "contents"),
+    # release-pipeline.yml: workflow_dispatch only (owner-initiated, no
+    # PR/fork path); attest/release jobs run no repo code. Justifications
+    # in scripts/check_workflow_guardrails.py WRITE_ALLOWLIST.
+    ("release-pipeline.yml", "id-token"),
+    ("release-pipeline.yml", "attestations"),
+    ("release-pipeline.yml", "contents"),
 }
 
 
