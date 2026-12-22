@@ -7,3 +7,5 @@ from . import strategy_registry
 from . import invariants, derivatives, federated, adversarial, backtest_integrity, tenancy, causal, health
 from . import platform414
 from . import expansion_next
+from . import institutional
+from . import distributed_training, hardware_parity, marketplace, research_agent
