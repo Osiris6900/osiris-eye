@@ -44,6 +44,11 @@ _INLINE_SECRET = re.compile(
     r"|refresh[_-]?token|token|password|passwd|secret(?:[_-]?key)?"
     r"|private[_-]?key|client[_-]?secret|authorization|credential"
     r"|session(?:[_-]?id|[_-]?token)?|cookie)\b[\"']?(\s*[:=]\s*)"
+    # JSON literals are not secret values: "token":null (e.g. the RFC3161
+    # stub in audit anchors) must not trip contains_secret artifact gates.
+    # A value merely starting with those letters (token=nullabc) still
+    # redacts, as does a quoted "null".
+    r"(?!(?:null|true|false)(?![\w-]))"
     r"(?:\"[^\"]*\"|'[^']*'|[^\s,}\]]+)"
 )
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")

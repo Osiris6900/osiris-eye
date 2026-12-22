@@ -46,9 +46,13 @@ def audit(env, required) -> Dict:
             invalid.append(key)
         else:
             present.append(key)
-            if len(value.strip()) < 16:
-                # Present but brute-forceable: reported separately and
+            if len(value.strip()) < 8:
+                # Trivially brute-forceable: reported separately and
                 # fail-closed, without removing it from ``present``.
+                # This generic presence audit covers arbitrary env values,
+                # so the floor is 8; the credential inventory in
+                # control_plane.secrets applies the stricter 16-char
+                # weak_short rule to actual credentials.
                 weak.append(key)
     return {"present": present, "missing": missing, "invalid": invalid,
             "weak": weak,

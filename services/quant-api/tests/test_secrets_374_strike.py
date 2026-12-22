@@ -81,6 +81,16 @@ def test_redact_explicit_short_and_bytes_secrets():
     assert "keep=me" in redact("token=abc123456789 keep=me")
 
 
+def test_redact_json_literals_are_not_secrets():
+    # Audit anchors carry "token":null (RFC3161 stub); contains_secret
+    # gates must not refuse such artifacts, while real values still redact.
+    from osiris_api.secret_redaction import contains_secret
+
+    assert contains_secret('{"token":null,"session":false}') is False
+    assert "nullabc123" not in redact("token=nullabc123")
+    assert "abc123456" not in redact('{"token":"abc123456"}')
+
+
 def test_audit_weak_secret_fails_closed():
     out = audit({"A": "abc", "B": "a-very-long-secret-value"}, ["A", "B"])
     assert out["weak"] == ["A"] and out["fail_closed"] is True
