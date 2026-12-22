@@ -825,3 +825,98 @@ def r_tca_impact(p: dict[str, Any] = Body(...)):
     impact = _guarded(tca.square_root_impact, p["qty"], p["adv"],
                       p["sigma"], p.get("k", 0.5))
     return {"square_root_impact": impact, **_FLAGS}
+
+
+# --- #391/#381 wiring: fail-closed resolver + strategy registry ----------
+# Both primitives existed but were unreachable over HTTP: the only signal
+# route was the advisory vote (no priority/risk-override/idempotency/audit)
+# and the only strategy route was the stateless transition verdict (no
+# immutable registry, evidence binding or rollback). Gated (RBAC) routes
+# expose the real primitives; both ledgers are in-process and bounded /
+# fail-closed, durable storage remains external. Paper-only throughout.
+_signal_ledger = None
+_strategy_registry = None
+
+
+def _ledger():
+    global _signal_ledger
+    if _signal_ledger is None:
+        from ..signal_conflict_resolver import SignalConflictLedger
+        _signal_ledger = SignalConflictLedger()
+    return _signal_ledger
+
+
+def _strategies():
+    global _strategy_registry
+    if _strategy_registry is None:
+        from .strategy_registry import StrategyRegistry
+        _strategy_registry = StrategyRegistry()
+    return _strategy_registry
+
+
+@router.post("/gated/signals/resolve-conflict", dependencies=_GATED)
+def r_signal_resolve_conflict(p: dict[str, Any] = Body(...)):
+    _fields(p, ("request",))
+    if not isinstance(p["request"], dict):
+        _bad("request must be an object")
+    _finite_json(p["request"], "request")
+    # The resolver itself refuses malformed/conflicting books with a
+    # sealed record; only a structurally invalid envelope is a 422.
+    return _guarded(_ledger().resolve, p["request"])
+
+
+@router.post("/gated/signals/resolve-conflict/verify", dependencies=_GATED)
+def r_signal_resolve_verify(p: dict[str, Any] = Body(...)):
+    _fields(p, (), ("envelopes",))
+    if "envelopes" in p:
+        _capped_list(p["envelopes"], "envelopes", max_len=1024,
+                     allow_empty=True)
+        _finite_json(p["envelopes"], "envelopes")
+        from ..signal_conflict_resolver import verify_audit_chain
+        return _guarded(verify_audit_chain, p["envelopes"])
+    return _ledger().verify()
+
+
+@router.post("/gated/strategy/register", dependencies=_GATED)
+def r_strategy_register(p: dict[str, Any] = Body(...)):
+    _fields(p, ("strategy_id", "version", "artifact_sha256",
+                "registered_by", "at"), ("config_sha256",))
+    return _guarded(_strategies().register, p["strategy_id"], p["version"],
+                    artifact_sha256=p["artifact_sha256"],
+                    config_sha256=p.get("config_sha256"),
+                    registered_by=p["registered_by"], at=p["at"])
+
+
+@router.post("/gated/strategy/transition", dependencies=_GATED)
+def r_strategy_transition(p: dict[str, Any] = Body(...)):
+    _fields(p, ("strategy_id", "version", "target", "actor", "at"),
+            ("reason", "backtest_evidence_sha256",
+             "shadow_evidence_sha256", "risk_approved", "approved_by"))
+    if "risk_approved" in p and not isinstance(p["risk_approved"], bool):
+        _bad("risk_approved must be a boolean")
+    return _guarded(_strategies().transition, p["strategy_id"],
+                    p["version"], p["target"], actor=p["actor"], at=p["at"],
+                    reason=p.get("reason"),
+                    backtest_evidence_sha256=p.get("backtest_evidence_sha256"),
+                    shadow_evidence_sha256=p.get("shadow_evidence_sha256"),
+                    risk_approved=p.get("risk_approved", False),
+                    approved_by=p.get("approved_by"))
+
+
+@router.post("/gated/strategy/rollback", dependencies=_GATED)
+def r_strategy_rollback(p: dict[str, Any] = Body(...)):
+    _fields(p, ("strategy_id", "to_version", "actor", "approved_by",
+                "reason", "at"))
+    return _guarded(_strategies().rollback, p["strategy_id"],
+                    p["to_version"], actor=p["actor"],
+                    approved_by=p["approved_by"], reason=p["reason"],
+                    at=p["at"])
+
+
+@router.post("/gated/strategy/get", dependencies=_GATED)
+def r_strategy_get(p: dict[str, Any] = Body(...)):
+    _fields(p, ("strategy_id", "version"))
+    record = _guarded(_strategies().get, p["strategy_id"], p["version"])
+    if record is None:
+        raise HTTPException(status_code=404, detail="strategy_not_found")
+    return {**record, **_FLAGS}

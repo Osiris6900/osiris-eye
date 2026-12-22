@@ -9,6 +9,11 @@ Immutable: re-recording the same config with identical metrics is idempotent,
 but different metrics for an existing experiment id raise instead of silently
 overwriting the earlier record (the control-plane registry is the durable
 store; this primitive must not contradict its immutability contract).
+
+Each record carries ``record_sha256`` sealing config+metrics+timestamp
+(like the prod-services registry): ``get`` re-verifies it, so metrics
+mutated behind the registry's back are refused instead of served as the
+immutable experiment. Unkeyed seal = tamper evidence, not provenance.
 """
 import copy
 import hashlib
@@ -75,6 +80,14 @@ def _resolve_key(store: dict, eid):
     return None
 
 
+def _record_seal(eid: str, record: dict) -> str:
+    body = {"experiment_id": eid, "config": record["config"],
+            "metrics": record["metrics"],
+            "recorded_at": record["recorded_at"]}
+    return hashlib.sha256(
+        json.dumps(_canonical(body), sort_keys=True).encode()).hexdigest()
+
+
 class ExperimentRegistry:
     def __init__(self) -> None:
         self.store: Dict[str, dict] = {}
@@ -96,6 +109,12 @@ class ExperimentRegistry:
             legacy = self.store[legacy_id]
             if json.dumps(legacy.get("config"), sort_keys=True) == \
                     json.dumps(cfg, sort_keys=True):
+                # Check immutability BEFORE migrating: a conflicting
+                # re-record must leave the store exactly as it was.
+                if json.dumps(legacy.get("metrics"), sort_keys=True) != \
+                        json.dumps(metrics, sort_keys=True):
+                    raise ValueError(
+                        "experiment already recorded with different metrics (immutable)")
                 # Same experiment recorded under a truncated ID: migrate.
                 existing = self.store[eid] = self.store.pop(legacy_id)
             # else: truncated-ID collision with a different config; the
@@ -110,6 +129,8 @@ class ExperimentRegistry:
                     json.dumps(metrics, sort_keys=True):
                 raise ValueError(
                     "experiment already recorded with different metrics (immutable)")
+            if "record_sha256" not in existing:
+                existing["record_sha256"] = _record_seal(eid, existing)
             return {"experiment_id": eid,
                     "experiment_id_version": EXPERIMENT_ID_VERSION,
                     "legacy_experiment_id": legacy_id,
@@ -118,9 +139,11 @@ class ExperimentRegistry:
                     "recorded_at": existing["recorded_at"],
                     "live_trading_authorized": False}
         recorded_at = time.time()
-        self.store[eid] = {"config": copy.deepcopy(cfg),
-                           "metrics": copy.deepcopy(metrics),
-                           "recorded_at": recorded_at}
+        record = {"config": copy.deepcopy(cfg),
+                  "metrics": copy.deepcopy(metrics),
+                  "recorded_at": recorded_at}
+        record["record_sha256"] = _record_seal(eid, record)
+        self.store[eid] = record
         return {"experiment_id": eid,
                 "experiment_id_version": EXPERIMENT_ID_VERSION,
                 "legacy_experiment_id": legacy_id,
@@ -142,4 +165,12 @@ class ExperimentRegistry:
         full_id = experiment_id_for(config)
         if full_id != key and full_id[:_LEGACY_ID_LEN] != key:
             raise ValueError("experiment_record_tampered")
+        seal = record.get("record_sha256")
+        if seal is not None:
+            try:
+                valid = seal == _record_seal(key, record)
+            except (KeyError, ValueError, TypeError):
+                valid = False
+            if not valid:
+                raise ValueError("experiment_record_tampered")
         return copy.deepcopy(record)

@@ -74,6 +74,17 @@ class StrategyRegistry:
         self._last_at: Optional[datetime] = None
 
     # -- audit ---------------------------------------------------------
+    def _check_stamp(self, stamp: datetime) -> None:
+        """Reject a regressed timestamp BEFORE any state mutation.
+
+        Previously the check lived only in ``_append_audit``, which runs
+        after register/transition/rollback had already mutated records:
+        a regressed clock raised yet left the change in place with no
+        audit entry. Callers must check first, under the lock.
+        """
+        if self._last_at is not None and stamp < self._last_at:
+            raise ValueError("timestamp_regression")
+
     def _append_audit(self, at: str, stamp: datetime, action: str,
                       strategy_id, version, actor, allowed: bool,
                       reason: str, detail: dict) -> dict:
@@ -102,8 +113,13 @@ class StrategyRegistry:
             return copy.deepcopy(self._audit)
 
     @staticmethod
-    def verify_audit(entries) -> dict:
-        """Recompute a copied audit chain; detects tamper/reorder/gaps."""
+    def verify_audit(entries, expected_head_hash=None) -> dict:
+        """Recompute a copied audit chain; detects tamper/reorder/gaps.
+
+        A truncated prefix is internally consistent, so pass
+        ``expected_head_hash`` (the head recorded when the log was
+        exported) to detect truncation as well.
+        """
         if not isinstance(entries, list):
             return {"valid": False, "reason": "not_a_list",
                     "live_trading_authorized": False}
@@ -123,6 +139,10 @@ class StrategyRegistry:
                 return {"valid": False, "reason": "malformed_entry",
                         "at_seq": index, "live_trading_authorized": False}
             prev, last_at = entry["entry_hash"], stamp
+        if expected_head_hash is not None and expected_head_hash != prev:
+            return {"valid": False, "reason": "head_hash_mismatch",
+                    "entries": len(entries), "head_hash": prev,
+                    "live_trading_authorized": False}
         return {"valid": True, "entries": len(entries), "head_hash": prev,
                 "live_trading_authorized": False}
 
@@ -131,6 +151,7 @@ class StrategyRegistry:
                  config_sha256=None, registered_by, at) -> dict:
         stamp = _parse_at(at)
         with self._lock:
+            self._check_stamp(stamp)
             def deny(reason):
                 self._append_audit(at, stamp, "register", strategy_id,
                                    version, registered_by, False, reason, {})
@@ -194,6 +215,7 @@ class StrategyRegistry:
                    approved_by=None) -> dict:
         stamp = _parse_at(at)
         with self._lock:
+            self._check_stamp(stamp)
             record = self._records.get((strategy_id, version))
 
             def finish(allowed, why, detail=None):
@@ -250,6 +272,7 @@ class StrategyRegistry:
         """Switch paper deployment back to a previously-paper version."""
         stamp = _parse_at(at)
         with self._lock:
+            self._check_stamp(stamp)
             current = self._paper_version(strategy_id)
             target = self._records.get((strategy_id, to_version))
 

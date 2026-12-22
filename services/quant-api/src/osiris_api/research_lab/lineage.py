@@ -62,8 +62,11 @@ def _parse_time(value):
 
 
 def _stage_hash(previous_hash, stage, record):
+    # Strict canonical form, like feature_hash: default=str hashing let
+    # NaN/Infinity, int-vs-string keys and tuples-vs-lists collide or
+    # verify as lineage, so distinct (or invalid) records shared a chain.
     blob = json.dumps({"prev": previous_hash, "stage": stage,
-                       "record": record}, sort_keys=True, default=str)
+                       "record": _canonical(record)}, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -95,16 +98,21 @@ def build_chain(records: dict) -> dict:
             raise ValueError(f"stage {stage} needs a version or id")
         if previous_time is not None and when < previous_time:
             raise ValueError(f"stage {stage} precedes the previous stage")
+        record = _canonical(record)
         digest = _stage_hash(previous_hash, stage, record)
-        chain.append({"stage": stage, "record": dict(record),
+        chain.append({"stage": stage, "record": record,
                       "prev_hash": previous_hash, "hash": digest})
         previous_hash, previous_time = digest, when
     return {"chain": chain, "head_hash": previous_hash,
             "live_execution": False, "live_trading_authorized": False}
 
 
-def verify_chain(chain) -> dict:
-    """Verify stage order, hash linkage, timestamps; name the first break."""
+def verify_chain(chain, expected_head_hash=None) -> dict:
+    """Verify stage order, hash linkage, timestamps; name the first break.
+
+    Pass ``expected_head_hash`` to also detect a truncated/replaced
+    chain whose prefix is internally consistent.
+    """
     def fail(reason, stage=None):
         return {"pass": False, "reason": reason, "stage": stage,
                 "live_execution": False, "live_trading_authorized": False}
@@ -114,13 +122,19 @@ def verify_chain(chain) -> dict:
         return fail("chain must contain exactly the five lineage stages")
     previous_hash, previous_time = "", None
     for expected, link in zip(LINEAGE_STAGES, chain):
-        if not isinstance(link, dict) or link.get("stage") != expected \
+        if not isinstance(link, dict) \
+                or set(link) != {"stage", "record", "prev_hash", "hash"} \
+                or link.get("stage") != expected \
                 or not isinstance(link.get("record"), dict):
             return fail("stage_order", expected)
         if link.get("prev_hash") != previous_hash:
             return fail("broken_link", expected)
-        if link.get("hash") != _stage_hash(previous_hash, expected,
-                                           link["record"]):
+        try:
+            expected_hash = _stage_hash(previous_hash, expected,
+                                        link["record"])
+        except ValueError:
+            return fail("non_canonical_record", expected)
+        if link.get("hash") != expected_hash:
             return fail("hash_mismatch", expected)
         when = _parse_time(link["record"].get("timestamp"))
         if when is None:
@@ -128,6 +142,9 @@ def verify_chain(chain) -> dict:
         if previous_time is not None and when < previous_time:
             return fail("time_travel", expected)
         previous_hash, previous_time = link["hash"], when
+    if expected_head_hash is not None \
+            and expected_head_hash != previous_hash:
+        return fail("head_hash_mismatch")
     return {"pass": True, "reason": "ok", "head_hash": previous_hash,
             "stages": list(LINEAGE_STAGES), "live_execution": False,
             "live_trading_authorized": False}
