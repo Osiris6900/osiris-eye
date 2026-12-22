@@ -12,18 +12,22 @@ from typing import List
 def _sample(name, values):
     if not isinstance(values, (list, tuple)) or not values:
         raise ValueError(f"{name} must be a non-empty sequence")
+    if len(values) > 100_000:
+        raise ValueError(f"{name} exceeds 100000 values")
     out = []
     for value in values:
-        if isinstance(value, bool) or not math.isfinite(float(value)):
-            raise ValueError(f"{name} values must be finite")
+        # Strict: strings/None/huge ints must fail as ValueError, not be
+        # coerced by float() or escape as TypeError/OverflowError.
+        if type(value) not in (int, float) or abs(value) > 1e308 or not math.isfinite(value):
+            raise ValueError(f"{name} values must be finite numbers")
         out.append(float(value))
     return out
 
 
 def psi(base: List[float], cur: List[float], bins: int = 10) -> float:
     base, cur = _sample("base", base), _sample("cur", cur)
-    if isinstance(bins, bool) or not isinstance(bins, int) or bins < 2:
-        raise ValueError("bins must be an integer >= 2")
+    if isinstance(bins, bool) or not isinstance(bins, int) or not 2 <= bins <= 1000:
+        raise ValueError("bins must be an integer in [2, 1000]")
     lo, hi = min(base + cur), max(base + cur)
     if hi <= lo:
         return 0.0
@@ -41,6 +45,6 @@ def psi(base: List[float], cur: List[float], bins: int = 10) -> float:
 
 
 def verdict(v: float) -> str:
-    if isinstance(v, bool) or not math.isfinite(float(v)) or v < 0:
+    if type(v) not in (int, float) or v < 0 or abs(v) > 1e308 or not math.isfinite(v):
         raise ValueError("psi must be finite and non-negative")
     return "stable" if v < 0.1 else ("moderate" if v < 0.25 else "significant")

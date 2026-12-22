@@ -331,3 +331,61 @@ def test_drift_api_requires_mfa_and_exposes_verified_quarantine(api):
     assert prediction.status_code == 422
     assert prediction.json()["detail"] == "model_quarantined"
     assert "fixture-analyst-token" not in created.text
+
+
+def test_constant_baseline_upward_shift_quarantines(monitored):
+    # Regression: quantile edges all equal the constant, so an upward
+    # shift used to land in the baseline's top bin and PSI was 0.0.
+    db, store, monitor = monitored
+    make_snapshot(store, "baseline-const", [5] * 8, 100)
+    candidate = make_snapshot(store, "candidate-const", [500] * 8, 200)
+    report = monitor.evaluate(
+        "report-const", "alice", request(candidate, baseline="baseline-const")
+    )["report"]
+    assert report["input_drift"][0]["psi"] > report["thresholds"]["psi"]
+    assert report["output_drift"]["drifted"] is True
+    assert report["quarantined"] is True
+    with pytest.raises(ValueError, match="model_quarantined"):
+        ModelService(db).predict("model-a", [3.0])
+
+
+def test_moderate_drift_warns_without_quarantine(monitored):
+    db, store, monitor = monitored
+    make_snapshot(store, "baseline-wide", range(100), 100)
+    candidate = make_snapshot(store, "candidate-wide", range(8, 108), 300)
+    payload = request(candidate, baseline="baseline-wide", evaluation_as_of_ms=1000)
+    # Labels equal to model predictions isolate drift from calibration decay.
+    for label, row in zip(payload["candidate_labels"], candidate["rows"]):
+        label["value"] = ModelService(db).predict("model-a", row["values"])
+    report = monitor.evaluate("report-warn", "alice", payload)["report"]
+    assert 0.1 < report["input_drift"][0]["psi"] <= 0.25
+    assert report["alerts"] and all(a["severity"] == "warning" for a in report["alerts"])
+    assert report["quarantined"] is False and report["quarantine"] is None
+    assert monitor.quarantine("model-a") is None
+    assert ModelService(db).predict("model-a", [3.0]) == pytest.approx(6.0)
+
+
+def test_resealed_forged_report_and_quarantine_fail_closed(monitored):
+    from osiris_api.control_plane.database import digest
+
+    _, store, monitor = monitored
+    healthy_pair(store)
+    drifted = make_snapshot(store, "candidate-forge", range(1000, 1008), 300)
+    report = monitor.evaluate("report-forge", "alice", request(drifted))["report"]
+
+    forged = {k: v for k, v in report.items() if k != "report_sha256"}
+    forged["alerts"] = []
+    forged["quarantined"] = False
+    forged["quarantine"] = None
+    forged["report_sha256"] = digest(forged)
+    monitor.db.put(REPORTS, "report-forge", forged, expected_version=1)
+    with pytest.raises(ValueError, match="invalid_model_drift_report"):
+        monitor.get("report-forge")
+
+    quarantine = monitor.quarantine("model-a")
+    forged_q = {k: v for k, v in quarantine.items() if k != "quarantine_sha256"}
+    forged_q["reasons"] = ["not_a_real_reason"]
+    forged_q["quarantine_sha256"] = digest(forged_q)
+    monitor.db.put(QUARANTINES, "model-a", forged_q, expected_version=1)
+    with pytest.raises(ValueError, match="invalid_model_quarantine"):
+        monitor.quarantine("model-a")

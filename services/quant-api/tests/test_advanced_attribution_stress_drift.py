@@ -111,3 +111,25 @@ def test_research_stress_breach_and_var_validation():
         risk.historical_es([0.01, -0.02], confidence=1.5)
     with pytest.raises(ValueError):
         risk.historical_var([0.01, math.nan])
+
+
+def test_psi_strict_numeric_types_fail_closed():
+    for base, cur in [(["1", "2"], [1, 2]), ([None], [1]), ([True], [1]),
+                      ([10 ** 400], [1])]:
+        with pytest.raises(ValueError):
+            drift.psi(base, cur)
+    with pytest.raises(ValueError):
+        drift.verdict("0.5")
+    with pytest.raises(ValueError):
+        drift_service.psi_alert([1, 2], [1, 2], threshold="0.2")
+    with pytest.raises(ValueError):
+        drift.psi([1, 2], [1, 2], bins=10 ** 9)
+
+
+def test_psi_alert_tiny_sample_never_recommends_quarantine():
+    hot = drift_service.psi_alert([1], [100])
+    assert hot["alert"] is True
+    assert hot["sufficient_sample"] is False
+    assert hot["quarantine_recommended"] is False
+    assert hot["sample_sizes"] == {"base": 1, "cur": 1}
+    assert hot["live_trading_authorized"] is False
