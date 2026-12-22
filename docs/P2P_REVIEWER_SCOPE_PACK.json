@@ -4,7 +4,11 @@
   "t06_accepted": false,
   "independent_review_performed": false,
   "live_trading_authorized": false,
-  "trackers": ["#323", "#380", "#405"],
+  "trackers": [
+    "#323",
+    "#380",
+    "#405"
+  ],
   "gate": "T06",
   "reviewer": {
     "organization": null,
@@ -18,27 +22,38 @@
     "The reviewer delivers a signed report or a verifiable signed-report reference.",
     "Open critical and high findings have a fix commit and an independent retest, or the decision stays unapproved."
   ],
-  "in_flight_scaffolding": [
-    "Pull request #521 adds size-capped wire decoders and libFuzzer harnesses. It is not a coverage-guided campaign.",
-    "Pull request #525 documents transport defaults and a default-deny operator profile that is not the process default.",
-    "Pull request #528 keeps the paste 1.0.15 / RUSTSEC-2024-0436 residual visible. It does not accept T01."
-  ],
   "read_first": [
     "docs/security-review-commission-scope.md",
     "docs/security-reviewer-intake-checklist.md",
+    "docs/external-packets/323-380-reviewer-commissioning-packet.md",
+    "docs/release/T06_EXTERNAL_CRYPTO_AUDIT_INTAKE.md",
     "docs/P2P_SECURITY_MODEL.md",
+    "docs/P2P_TRANSPORT_THREAT_MODEL.md",
     "docs/P2P_RESILIENCE.md",
     "docs/P2P_DEPENDENCY_REVIEW.md",
-    "docs/P2P_KEY_ROTATION_REVOCATION_RUNBOOK.md"
+    "docs/P2P_KEY_ROTATION_REVOCATION_RUNBOOK.md",
+    "services/p2p-node/vendor/netlink-packet-core/VENDOR.md"
   ],
   "code": [
     {
       "path": "services/p2p-node/src/e2ee.rs",
-      "question": "Recipient X25519/HKDF/ChaCha20-Poly1305, key binding, low-order keys, and the lack of a ratchet."
+      "question": "Recipient X25519/HKDF/ChaCha20-Poly1305, key binding, low-order keys, zeroization, known-answer vectors, and the lack of a ratchet."
+    },
+    {
+      "path": "services/quant-api/src/osiris_api/p2p_e2ee.py",
+      "question": "Second, Python envelope implementation: is it wire-compatible with the Rust envelope or a parallel protocol, and do low-order/canonical-encoding/replay checks match?"
+    },
+    {
+      "path": "services/quant-api/src/osiris_api/p2p_identity.py",
+      "question": "Ed25519 node identity, enrollment challenge proof-of-possession, challenge expiry/replay."
     },
     {
       "path": "services/p2p-node/src/delivery_receipt.rs",
       "question": "Signed receipt acceptance, pending-attempt binding, and what a receipt does not attest."
+    },
+    {
+      "path": "services/p2p-node/src/verified_receipt_bridge.rs",
+      "question": "Linux peer-credential bridge from verified receipt to local ledger spool; who can forge or replay an enqueue?"
     },
     {
       "path": "services/p2p-node/src/revocation.rs",
@@ -49,27 +64,63 @@
       "question": "Unset allowlist means open admission. Revocation overrides trust."
     },
     {
+      "path": "services/p2p-node/src/peer_trust.rs",
+      "question": "Trust scoring inputs: can a peer inflate its own trust or frame another peer?"
+    },
+    {
       "path": "services/p2p-node/src/peer_key_store.rs",
       "question": "Durable remote key bindings and epoch rollback rejection."
     },
     {
+      "path": "services/p2p-node/src/paper_signal.rs",
+      "question": "Hand-rolled HMAC-SHA256, constant-time compare, secret zeroization, cross-language canonical contract; paper-only boundary."
+    },
+    {
+      "path": "services/quant-api/src/osiris_api/paper_integration.py",
+      "question": "Quant-api side of the paper-signal HMAC contract and fail-closed defaults; no live-order path."
+    },
+    {
+      "path": "services/p2p-node/src/wire_decode.rs",
+      "question": "Size-capped wire decoders feeding the fuzz targets; allocation bounds before signature work."
+    },
+    {
+      "path": "services/p2p-node/fuzz/fuzz_targets/decode_encrypted_envelope.rs",
+      "question": "Fuzz harness coverage of envelope screening; a harness is not a coverage-guided campaign."
+    },
+    {
       "path": "services/p2p-node/src/main.rs",
-      "question": "Noise/Yamux transport, GossipSub strict signatures, UPnP, DCUtR, AutoNAT, relay defaults, and replay journal."
+      "question": "Noise/Yamux transport, GossipSub strict signatures, UPnP, DCUtR, AutoNAT, relay defaults, replay journal, identity/transport key file creation and permissions."
     },
     {
       "path": "services/p2p-node/src/bin/relay.rs",
       "question": "Standalone relay stays down unless OSIRIS_RELAY_SERVER_ENABLED=true."
+    },
+    {
+      "path": "services/p2p-node/Cargo.toml",
+      "question": "Crypto dependency selection/features and the [patch.crates-io] vendoring entry."
+    },
+    {
+      "path": "services/p2p-node/Cargo.lock",
+      "question": "Locked crypto crate versions; vendored netlink-packet-core is path-sourced with no registry checksum."
+    },
+    {
+      "path": "services/p2p-node/vendor/netlink-packet-core/SHA256SUMS",
+      "question": "Vendored-crate byte pinning; compare against upstream 0.8.2 (crates.io checksum in VENDOR.md) beyond the two documented paste-to-pastey line changes."
     }
   ],
   "commands": [
     "cargo test --locked --manifest-path services/p2p-node/Cargo.toml --all-targets",
     "python3 scripts/check_release_gate_status.py",
     "python3 scripts/check_p2p_known_vulnerable_locks.py services/p2p-node/Cargo.lock",
-    "python3 -m unittest scripts/test_check_external_crypto_review_intake.py"
+    "python3 scripts/check_t01_residual.py",
+    "python3 scripts/check_reviewer_scope_pack.py",
+    "python3 -m unittest scripts/test_check_external_crypto_review_intake.py",
+    "python3 -m pytest services/quant-api/tests/test_p2p_e2ee.py -q"
   ],
   "does_not_prove": [
     "Single-process and loopback tests are not independent-host evidence.",
     "CI success is not an independent cryptographic review.",
+    "Vendored-tree hash agreement is not proof the tree matches upstream beyond the documented changes.",
     "This pack does not appoint a reviewer and does not accept T06 or T20.",
     "No setting in this pack enables live broker or exchange routing."
   ]
