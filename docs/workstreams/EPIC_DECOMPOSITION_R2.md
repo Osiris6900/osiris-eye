@@ -77,15 +77,15 @@ router: exposing them is a separate review decision.
 
 | Package | In-repo status | Remaining blocker |
 |---|---|---|
-| Distributed AI training | done-in-repo: `registry.py` deterministic experiment records; implemented-now: invariant/fingerprint primitives support checkpoint identity | Worker fleet = cloud spend + credentials: owner approval and budget required. Not started. |
+| Distributed AI training | done-in-repo: `registry.py`; round-5: `research_lab/distributed_training.py` — synthetic-worker-only planning, hard worker/step/compute/cost/restart caps, deterministic checkpoint identity + chain verification, fault-recovery state machine (no checkpoint or no restart budget => failed) | Real worker fleet = cloud spend + credentials: owner approval and budget required. Not started. |
 | Federated learning | implemented-now: authorized robust aggregation, norm bound, quorum, poisoning screen | Real participant enrolment/identity + privacy review (human/legal) before any real data. |
 | Causal inference | implemented-now: spec validation, bad-control rejection, placebo falsification; done-in-repo: `hypothesis_ledger.py` | Point-in-time licensed dataset + independent review of any causal claim. |
 | Adversarial market simulator | implemented-now: seeded crash/stale/spoof/outage/flash scenarios + gate | None for synthetic scope; empirical calibration needs licensed data. |
-| Autonomous research agent | done-in-repo: `research_cycle.py`, `keyless_research.py`, registry; human-approval gates in lifecycle | Bounded-compute budget (cloud spend) + owner approval policy for deployment. Deployment stays human-gated. |
-| Strategy marketplace | not implemented (deliberately) | **Owner/legal decision + payments**: signed-provenance primitives exist (`lineage.py` chain) but entitlements/payments need separate approval. |
-| Hardware acceleration | not implemented | GPU hardware/cloud budget (owner spend approval) + benchmark environment. |
+| Autonomous research agent | done-in-repo: `research_cycle.py`, `keyless_research.py`, registry; round-5: `research_lab/research_agent.py` — sandbox step/compute/wall budget + tool allow-list (execution/payment/shell tools forbidden), backtest-fingerprint binding, mandatory non-self human approval of exact fingerprint, paper-research scope only | Real compute budget (cloud spend) + owner approval policy for any deployment. Deployment stays human-gated. |
+| Strategy marketplace | round-5: `research_lab/marketplace.py` — provenance (lineage head + backtest fingerprint) + disclosure validation, guaranteed-return language refused, author!=reviewer review workflow with mandatory checklist, deny-by-default paper-use entitlements; price/payment fields rejected, `live_use` always denied | **Owner/legal decision + payments**: payments/billing remain out of scope without separate approval; no payment can create an entitlement in this primitive. |
+| Hardware acceleration | round-5: `research_lab/hardware_parity.py` — deterministic CPU EWMA reference, candidate parity within tolerance + bitwise determinism over >=2 runs; non-CPU device claims reported unverified and cannot pass (`gpu_verified=false`) | GPU hardware/cloud budget (owner spend approval) + benchmark environment for any GPU claim. |
 | Zero-trust P2P security | done-in-repo: `p2p_identity.py`, `p2p_e2ee.py`, IAM/secrets primitives, revocation store | Multi-host mutual-auth/rotation/revocation evidence needs second independent host (#405/#366). |
-| Data lineage | done-in-repo: `model_feature_lineage.py`, feature hash; implemented-now: hash-linked signal→fill chain | Wiring the chain into the live paper pipeline paths (follow-up code slice, reviewable). |
+| Data lineage | done-in-repo: `model_feature_lineage.py`, feature hash, hash-linked chain; round-5: `research_lab/paper_lineage.py` wired into `paper_pipeline._account_result` — every returned/persisted paper result carries a verified source→transformation→model→risk→paper_fill chain, incomplete/mismatched lineage fails closed, replay/blocked-receipt-then-fill reproduce the identical head | Independent acceptance run + signoff (#367/#371); lineage proves provenance, not profitability or live readiness. |
 | Formal verification | implemented-now: trace invariant checker + bounded model checker with counterexamples | Unbounded proof (e.g. TLA+/Lean) + independent review if stronger assurance is wanted; bounded checking is the current evidence level. |
 
 ## Masters #405 / #409
@@ -96,3 +96,14 @@ items reduce to the external blockers above — second independent host
 review (#323), independent model/risk/release signoff (#369/#371), and
 owner decisions on billing/marketplace/cloud spend. None can be closed by
 unit tests, and none was ticked or claimed by this round.
+
+## Round 5 (#415 follow-up slices, base 33f07a2)
+
+Added `research_lab/distributed_training.py`, `research_agent.py`,
+`marketplace.py`, `hardware_parity.py`, `paper_lineage.py` (+ wiring in
+`paper_pipeline.py`) with `tests/test_epic_advanced_415_r5.py` (12 tests).
+Invariants unchanged: paper-only, `live_trading_authorized=false`, no
+billing/marketplace payments, no cloud/GPU spend, no fabricated evidence.
+These primitives do not tick any #415 checkbox: real fleet, GPU,
+marketplace payments, participant enrolment, licensed data and
+independent signoffs remain external (see table above).
