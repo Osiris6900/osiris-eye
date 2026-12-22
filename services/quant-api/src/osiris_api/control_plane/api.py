@@ -214,6 +214,19 @@ def dashboard_response(payload: dict, request: Request, response: Response) -> d
     return payload
 
 
+def _keyless_archive_summary() -> dict:
+    """Dashboard keyless archive projection; broken chain stays honest."""
+    from ..keyless_pipeline import archive_summary
+
+    try:
+        return archive_summary()
+    except ValueError:
+        return {"schema": "osiris.keyless-archive-summary.v1", "available": False,
+                "chain_verified": False, "records": 0, "series": [],
+                "licensed": False, "relay_to_peers_authorized": False,
+                "live_trading_authorized": False}
+
+
 @router.get("/dashboard")
 def dashboard(request: Request, response: Response):
     """Reuse the account/health projections; never run a strategy or place an order."""
@@ -239,6 +252,7 @@ def dashboard(request: Request, response: Response):
         "paper": paper, "risk": risk,
         "portfolio": portfolio_attribution(network["generated_at"]) if research_allowed else None,
         "pipeline": get_paper_pipeline_status() if research_allowed else None,
+        "keyless_archive": _keyless_archive_summary() if research_allowed else None,
         "research_access": "allowed" if research_allowed else "denied",
         "providers": [{key: item[key] for key in (
             "provider", "mode", "supported_asset_classes", "available",
@@ -299,6 +313,42 @@ def test_keyless_connection(request: Request, response: Response, payload: dict 
         status = (409 if code == "version_conflict" else 503 if code ==
                   "keyless_connection_unavailable" else 422)
         raise HTTPException(status, code) from None
+    return dashboard_response(result, request, response)
+
+
+@router.post("/connections/keyless-ingest")
+def keyless_ingest(request: Request, response: Response, payload: dict = Body(...)):
+    """Bounded keyless (Coinbase/Kraken) ingest into the local archive.
+
+    Keyless data is not licensed and is never relayed to peers; the
+    response carries those labels. Operations scope only.
+    """
+    from ..keyless_pipeline import ingest_keyless
+
+    db = database()
+    principal(request, db, "operations")
+    if set(payload) != set():
+        raise HTTPException(422, "invalid_keyless_ingest_request")
+    try:
+        result = ingest_keyless()
+    except ValueError as error:
+        code = str(error)
+        raise HTTPException(
+            503 if code == "keyless_pipeline_unavailable" else 422, code) from None
+    return dashboard_response(result, request, response)
+
+
+@router.get("/connections/keyless-archive")
+def keyless_archive(request: Request, response: Response):
+    """Verified local keyless archive summary for the dashboard."""
+    from ..keyless_pipeline import archive_summary
+
+    db = database()
+    principal(request, db, "research-read")
+    try:
+        result = archive_summary()
+    except ValueError as error:
+        raise HTTPException(503, str(error)) from None
     return dashboard_response(result, request, response)
 
 
