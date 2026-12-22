@@ -2,7 +2,9 @@
 """The T01 residual check records paste and refuses to accept the gate."""
 
 import json
+import shutil
 import subprocess
+import tempfile
 import sys
 import unittest
 from pathlib import Path
@@ -69,6 +71,51 @@ class T01ResidualTest(unittest.TestCase):
         bad["findings"][0]["classification"] = "vulnerability"
         with self.assertRaises(ValueError):
             residual.paste_in_report(bad)
+
+    def _vendored_tree(self, tmp):
+        root = Path(tmp)
+        for rel in (
+            "services/p2p-node/vendor/netlink-packet-core",
+            "docs/CRATE_LICENSE_PROVENANCE.json",
+            "services/p2p-node/Cargo.toml",
+            "services/p2p-node/Cargo.lock",
+            "services/p2p-node/fuzz/Cargo.toml",
+            "services/p2p-node/fuzz/Cargo.lock",
+        ):
+            src, dst = ROOT / rel, root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if src.is_dir():
+                shutil.copytree(src, dst)
+            else:
+                shutil.copy2(src, dst)
+        return root
+
+    def test_vendored_disposition_verifies_and_never_claims_upstream_match(self):
+        result = residual.vendored_evaluate(ROOT)
+        self.assertTrue(result["vendored_disposition_verified"])
+        self.assertFalse(result["vendored_matches_upstream_proven"])
+        self.assertGreaterEqual(result["vendored_files_hashed"], 17)
+
+    def test_vendored_tampering_fails_closed(self):
+        vendor_rel = "services/p2p-node/vendor/netlink-packet-core"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._vendored_tree(tmp)
+            target = root / vendor_rel / "src" / "lib.rs"
+            target.write_text(target.read_text() + "\n// tampered\n")
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                residual.vendored_evaluate(root)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._vendored_tree(tmp)
+            (root / vendor_rel / "src" / "extra.rs").write_text("pub fn x() {}\n")
+            with self.assertRaisesRegex(ValueError, "file set disagrees"):
+                residual.vendored_evaluate(root)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._vendored_tree(tmp)
+            manifest = root / "services/p2p-node/fuzz/Cargo.toml"
+            manifest.write_text(manifest.read_text().replace(
+                "vendor/netlink-packet-core", "vendor/elsewhere"))
+            with self.assertRaisesRegex(ValueError, "patch.crates-io"):
+                residual.vendored_evaluate(root)
 
 
 if __name__ == "__main__":

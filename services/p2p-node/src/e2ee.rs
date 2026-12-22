@@ -12,6 +12,7 @@ use rand_core::{OsRng, RngCore};
 use sha2::Sha256;
 use serde::{Deserialize, Serialize};
 use x25519_dalek::StaticSecret;
+use zeroize::Zeroizing;
 
 const KEY_BINDING_SCHEMA: &str = "osiris.p2p.key-binding.v1";
 const MAX_KEY_BINDING_LIFETIME_SECS: u64 = 30 * 24 * 60 * 60;
@@ -58,14 +59,16 @@ impl TransportKeyPair {
         &self.private_key
     }
 
-    pub fn from_private_bytes(bytes: [u8; 32]) -> Self {
-        let private_key = StaticSecret::from(bytes);
+    pub fn from_private_bytes(bytes: Zeroizing<[u8; 32]>) -> Self {
+        let private_key = StaticSecret::from(*bytes);
         let public_key = x25519_dalek::PublicKey::from(&private_key).to_bytes();
         Self { private_key, public_key }
     }
 
-    pub fn private_bytes(&self) -> [u8; 32] {
-        self.private_key.to_bytes()
+    /// Copy of the secret for persistence; zeroized on drop. Callers must
+    /// not copy it into a plain buffer that outlives the write.
+    pub fn private_bytes(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.private_key.to_bytes())
     }
 }
 
@@ -418,16 +421,18 @@ fn derive_message_key(
     sender_epoch: u64,
     recipient_epoch: u64,
     message_id: &str,
-) -> Result<[u8; 32], &'static str> {
-    if shared_secret.iter().all(|byte| *byte == 0) {
+) -> Result<Zeroizing<[u8; 32]>, &'static str> {
+    // Constant-time all-zero test: fold every byte, never short-circuit on
+    // the position of the first nonzero byte of a secret.
+    if shared_secret.iter().fold(0u8, |acc, byte| acc | byte) == 0 {
         return Err("invalid_low_order_shared_secret");
     }
     let hkdf = Hkdf::<Sha256>::new(Some(salt), shared_secret);
     let info = format!(
         "OSIRIS-EYE-P2P-E2EE-v1|{sender_peer_id}|{recipient_peer_id}|{sender_epoch}|{recipient_epoch}|{message_id}"
     );
-    let mut key = [0u8; 32];
-    hkdf.expand(info.as_bytes(), &mut key).map_err(|_| "hkdf_expand_failed")?;
+    let mut key = Zeroizing::new([0u8; 32]);
+    hkdf.expand(info.as_bytes(), &mut *key).map_err(|_| "hkdf_expand_failed")?;
     Ok(key)
 }
 
@@ -484,7 +489,7 @@ pub fn encrypt_for_recipient(
         shared.as_bytes(), &salt, &envelope.sender_peer_id, recipient_peer_id,
         sender_key_epoch, recipient_key_epoch, &envelope.message_id,
     )?;
-    let cipher = ChaCha20Poly1305::new_from_slice(&key).map_err(|_| "invalid_aead_key")?;
+    let cipher = ChaCha20Poly1305::new_from_slice(&*key).map_err(|_| "invalid_aead_key")?;
     let ciphertext = cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad: &aad })
         .map_err(|_| "envelope_encryption_failed")?;
     envelope.ciphertext = STANDARD_NO_PAD.encode(ciphertext);
@@ -572,7 +577,7 @@ pub fn decrypt_for_recipient(
         shared.as_bytes(), &salt, &envelope.sender_peer_id, &envelope.recipient_peer_id,
         envelope.sender_key_epoch, envelope.recipient_key_epoch, &envelope.message_id,
     )?;
-    let cipher = ChaCha20Poly1305::new((&key).into());
+    let cipher = ChaCha20Poly1305::new((&*key).into());
     cipher.decrypt(Nonce::from_slice(&nonce), Payload { msg: &ciphertext, aad: &aad })
         .map_err(|_| "envelope_decryption_failed")
 }
@@ -920,6 +925,67 @@ mod adversarial_envelope_tests {
                 100, 100 + MAX_ENVELOPE_LIFETIME_SECS + 1,
             ).err(),
             Some("invalid_envelope_input"),
+        );
+    }
+}
+
+#[cfg(test)]
+mod known_answer_tests {
+    use super::*;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn x25519_matches_rfc7748_vector() {
+        // RFC 7748 section 6.1: Alice's private/public key pair.
+        let alice_private: [u8; 32] = [
+            0x77, 0x07, 0x6d, 0x0a, 0x73, 0x18, 0xa5, 0x7d, 0x3c, 0x16, 0xc1, 0x72,
+            0x51, 0xb2, 0x66, 0x45, 0xdf, 0x4c, 0x2f, 0x87, 0xeb, 0xc0, 0x99, 0x2a,
+            0xb1, 0x77, 0xfb, 0xa5, 0x1d, 0xb9, 0x2c, 0x2a,
+        ];
+        let pair = TransportKeyPair::from_private_bytes(Zeroizing::new(alice_private));
+        assert_eq!(
+            hex(&pair.public_key),
+            "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+        );
+        // RFC 7748 section 5.2 first vector: X25519(scalar, u-coordinate).
+        let scalar = StaticSecret::from([
+            0xa5, 0x46, 0xe3, 0x6b, 0xf0, 0x52, 0x7c, 0x9d, 0x3b, 0x16, 0x15, 0x4b,
+            0x82, 0x46, 0x5e, 0xdd, 0x62, 0x14, 0x4c, 0x0a, 0xc1, 0xfc, 0x5a, 0x18,
+            0x50, 0x6a, 0x22, 0x44, 0xba, 0x44, 0x9a, 0xc4,
+        ]);
+        let u = x25519_dalek::PublicKey::from([
+            0xe6, 0xdb, 0x68, 0x67, 0x58, 0x30, 0x30, 0xdb, 0x35, 0x94, 0xc1, 0xa4,
+            0x24, 0xb1, 0x5f, 0x7c, 0x72, 0x66, 0x24, 0xec, 0x26, 0xb3, 0x35, 0x3b,
+            0x10, 0xa9, 0x03, 0xa6, 0xd0, 0xab, 0x1c, 0x4c,
+        ]);
+        assert_eq!(
+            hex(scalar.diffie_hellman(&u).as_bytes()),
+            "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552",
+        );
+    }
+
+    #[test]
+    fn derive_message_key_matches_independent_hkdf_vector() {
+        // Expected value computed with a hand-rolled RFC 5869 HKDF-SHA256
+        // (Python hmac/hashlib), not with the hkdf crate under test:
+        // IKM=00..1f, salt=20..3f,
+        // info="OSIRIS-EYE-P2P-E2EE-v1|sender-peer|recipient-peer|3|5|message-id-kat".
+        let shared: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let salt: [u8; 32] = core::array::from_fn(|i| (i + 32) as u8);
+        let key = derive_message_key(
+            &shared, &salt, "sender-peer", "recipient-peer", 3, 5, "message-id-kat",
+        )
+        .unwrap();
+        assert_eq!(
+            hex(&*key),
+            "78475cb7b6e5a61fa18da19965c8b8431dcacf3aeac9ff5835de77ca6221d405",
+        );
+        assert_eq!(
+            derive_message_key(&[0u8; 32], &salt, "s", "r", 1, 1, "m").err(),
+            Some("invalid_low_order_shared_secret"),
         );
     }
 }
