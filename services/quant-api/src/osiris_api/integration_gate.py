@@ -42,6 +42,7 @@ from typing import Literal
 from fastapi import APIRouter
 from pydantic import BaseModel, Field, field_validator
 
+from .attestation_rust_bridge import rust_attestation_status, rust_verify_gate_attestations
 from .paper_kill_switch import paper_kill_switch_engaged
 
 router = APIRouter(prefix="/platform/integration", tags=["paper-integration"])
@@ -403,6 +404,44 @@ def paper_gate(request: PaperGateRequest):
     reasons = list(dict.fromkeys(reasons))
     allowed = not reasons
     if allowed:
+        # Rust trust boundary: an otherwise-eligible gate must also
+        # pass the digest-pinned Rust attestation verifier when it is
+        # configured (or required). Rust re-verifies all four HMAC
+        # attestations and recomputes both artifact hashes; any
+        # disagreement/unavailability blocks before the single-use
+        # claim, so it never burns the observation evidence.
+        rust_ok, rust_reason, rust_reasons = rust_verify_gate_attestations({
+            "now_us": _epoch_us(now),
+            "observation_artifact": {
+                "source": obs.source, "instrument": obs.instrument,
+                "event_us": _epoch_us(obs.event_time),
+                "available_us": _epoch_us(obs.available_at),
+                "price": obs.price,
+            },
+            "intent_artifact": {
+                "model_id": intent.model_id, "instrument": intent.instrument,
+                "quantity": intent.quantity,
+                "max_notional": intent.max_notional,
+            },
+            "attestations": [
+                {"expected_role": role, "expected_subject": subject,
+                 "artifact_kind": kind, "trusted": sorted(trusted),
+                 "attestation": {
+                     "role": att.role, "actor": att.actor,
+                     "subject": att.subject,
+                     "artifact_sha256": att.artifact_sha256,
+                     "issued_us": _epoch_us(att.issued_at),
+                     "expires_us": _epoch_us(att.expires_at),
+                     "signature": att.signature}}
+                for (role, att, subject, trusted, _artifact), kind in zip(
+                    checks,
+                    ("observation", "none", "none", "intent"))
+            ],
+        })
+        if not rust_ok:
+            allowed = False
+            reasons = list(dict.fromkeys([rust_reason, *rust_reasons]))
+    if allowed:
         # Claim last, atomically: a blocked attempt must not burn evidence,
         # and concurrent replays cannot both pass.
         if not _claim_signature(obs.evidence.signature,
@@ -433,5 +472,6 @@ def paper_gate(request: PaperGateRequest):
         "effective_max_age_seconds": effective_max_age,
         "kill_switch": {"server_engaged": server_kill,
                         "caller_engaged": request.kill_switch},
+        "rust_attestation_verifier": rust_attestation_status(),
         "evidence": evidence_summary,
     }
