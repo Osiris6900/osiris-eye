@@ -27,6 +27,9 @@ def monitor_portfolio_risk(positions: list[dict[str, Any]], nav: float,
     nav = _num(nav, "nav", 0)
     if nav <= 0:
         raise ValueError("nav must be positive")
+    if not isinstance(positions, list):
+        raise ValueError("positions must be a list")
+    confidence = _num(confidence, "confidence")
     leverage = _num(max_gross_leverage, "max_gross_leverage", 0)
     name_limit = _num(max_name_weight, "max_name_weight", 0)
     if leverage <= 0 or name_limit > 1 or not 0.5 < confidence < 1:
@@ -34,11 +37,15 @@ def monitor_portfolio_risk(positions: list[dict[str, Any]], nav: float,
     by_asset: dict[str, float] = {}
     gross = 0.0
     for row in positions:
-        if not isinstance(row, dict) or not isinstance(row.get("asset"), str) or not row["asset"]:
+        if not isinstance(row, dict) or not isinstance(row.get("asset"), str) \
+                or not row["asset"].strip():
             raise ValueError("each position requires an asset")
+        asset = row["asset"].strip()  # "A" and " A" are one name, one limit
         value = _num(row.get("market_value"), "market_value")
-        by_asset[row["asset"]] = by_asset.get(row["asset"], 0.0) + value
+        by_asset[asset] = by_asset.get(asset, 0.0) + value
         gross += abs(value)
+    if not isfinite(gross) or any(not isfinite(v) for v in by_asset.values()):
+        raise ValueError("exposure overflow")
     weights = {k: abs(v) / nav for k, v in by_asset.items()}
     breaches = []
     if gross / nav > leverage:
@@ -47,6 +54,8 @@ def monitor_portfolio_risk(positions: list[dict[str, Any]], nav: float,
         breaches.append("single_name_concentration")
     var_es = None
     if returns is not None:
+        if not isinstance(returns, (list, tuple)):
+            raise ValueError("returns must be a list")
         sample = sorted(_num(x, "returns") for x in returns)
         if len(sample) < 20 or any(x < -1 for x in sample):
             raise ValueError("returns require at least 20 observations and must be >= -1")
@@ -56,7 +65,8 @@ def monitor_portfolio_risk(positions: list[dict[str, Any]], nav: float,
         var_es = {"historical_var": var, "expected_shortfall": max(0.0, -mean(tail))}
     return {"status": "breach" if breaches else "pass", "gross_exposure_nav": gross/nav,
             "asset_weights": weights, "breaches": breaches, "historical_risk": var_es,
-            "greeks_included": False, "new_risk_allowed": not breaches}
+            "greeks_included": False, "new_risk_allowed": not breaches,
+            "paper_only": True, "live_trading_authorized": False}
 
 
 def audit_vendor_failover(feeds: list[dict[str, Any]], max_age_seconds: float = 60,
@@ -114,15 +124,29 @@ def allocate_risk_budget(strategies: list[dict[str, Any]], total_risk_budget: fl
     cap = _num(max_strategy_weight, "max_strategy_weight", 0)
     if budget <= 0 or cap <= 0 or cap > 1:
         raise ValueError("budget must be positive and cap in (0,1]")
+    if not isinstance(strategies, (list, tuple)):
+        raise ValueError("strategies must be a list")
     rows = []
+    seen = set()
     for row in strategies:
-        if not isinstance(row, dict) or not isinstance(row.get("strategy"), str):
+        if not isinstance(row, dict) or not isinstance(row.get("strategy"), str) \
+                or not row["strategy"].strip():
             raise ValueError("each strategy requires a name")
+        # "s1" and " s1" are one strategy: as two rows each took the full
+        # cap, handing one strategy twice its maximum weight. A repeated
+        # exact name silently overwrote the earlier allocation.
+        name = row["strategy"].strip()
+        if name in seen:
+            raise ValueError("duplicate strategy name")
+        seen.add(name)
         score = _num(row.get("risk_adjusted_score"), "risk_adjusted_score", 0)
-        rows.append((row["strategy"], score))
+        rows.append((name, score))
     total = sum(x[1] for x in rows)
+    if not isfinite(total):
+        raise ValueError("risk scores overflow")
     if total <= 0:
-        return {"allocations": [], "unallocated_budget": budget, "status": "blocked"}
+        return {"allocations": [], "unallocated_budget": budget, "status": "blocked",
+                "paper_only": True, "live_trading_authorized": False}
     raw = [(name, score/total) for name, score in rows]
     weights = {name: min(weight, cap) for name, weight in raw}
     used = sum(weights.values())
@@ -130,6 +154,7 @@ def allocate_risk_budget(strategies: list[dict[str, Any]], total_risk_budget: fl
                             for k, v in weights.items()],
             "unallocated_budget": budget * max(0, 1-used),
             "status": "pass", "execution_enabled": False,
+            "paper_only": True, "live_trading_authorized": False,
             "note": "Capped weights are not redistributed; constraints may leave budget unused"}
 
 

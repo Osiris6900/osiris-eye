@@ -68,17 +68,21 @@ def portfolio_risk_governor(positions, max_gross_exposure, max_single_name_weigh
     nav_values = []
     asset_values = {}
     for p in positions:
-        if not isinstance(p, dict) or not p.get("asset"):
+        if not isinstance(p, dict) or not isinstance(p.get("asset"), str) \
+                or not p["asset"].strip():
             raise ValueError("each position requires asset")
+        asset = p["asset"].strip()  # "A" and " A" are one name, one limit
         nav_values.append(_num(p.get("nav"), "nav", 0))
         market_value = _num(p.get("market_value"), "market_value", 0)
-        asset_values[p["asset"]] = asset_values.get(p["asset"], 0.0) + market_value
+        asset_values[asset] = asset_values.get(asset, 0.0) + market_value
     if not nav_values or nav_values[0] <= 0:
         raise ValueError("portfolio nav must be positive")
     nav = nav_values[0]
     if any(abs(value - nav) > max(1e-8, nav * 1e-8) for value in nav_values[1:]):
         raise ValueError("all position rows must reference the same portfolio nav")
     gross_value = sum(asset_values.values())
+    if not isfinite(gross_value):
+        raise ValueError("exposure overflow")
     gross = gross_value / nav
     largest = max(asset_values.values()) / nav if asset_values else 0.0
     breaches = []
@@ -87,7 +91,8 @@ def portfolio_risk_governor(positions, max_gross_exposure, max_single_name_weigh
     if dd >= dd_limit: breaches.append("drawdown_limit")
     return {"status": "blocked" if breaches else "within_limits", "gross_exposure": gross,
             "largest_name_weight": largest, "breaches": breaches,
-            "new_risk_allowed": not breaches, "execution_enabled": False}
+            "new_risk_allowed": not breaches, "execution_enabled": False,
+            "paper_only": True, "live_trading_authorized": False}
 
 
 def catalyst_impact_scenarios(weights, scenarios):
