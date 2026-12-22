@@ -66,3 +66,15 @@ for the production/independent-evidence reasons in the last column.
   weakened (the Brinson test now pins each component exactly).
 
 Team2 slice (#380, merged with #373/#374): deterministic property/mutation regressions for the redaction and IAM parsers (seeded, in the normal suite) plus the route RBAC drift guard; still not a fuzz campaign or pentest.
+
+Team Security gap round (#373-#384, on main ff6ac5c): adversarial audit of
+the merged slices found and fixed crash/clear-on-incomplete-evidence gaps -
+huge-int crashes in IAM/clock/deployment gates, compliance digest crash on
+mixed-type keys and incomplete fills reported clear, weak/placeholder-prefix
+secrets counted present, data-quality identity casing splits, feed-gate
+control-char identities, unbounded clock seq, repeated-byte backup keys,
+registry zero-digest evidence and audit reason log injection, duplicate
+capital position rows/keys, non-finite surveillance fills, same-namespace
+canary/production targets, empty identity config digest, huge deploy
+versions. Tests: test_security_team_373_384_gaps.py (11). Still internal
+hardening only; every external remainder in the table above stands.

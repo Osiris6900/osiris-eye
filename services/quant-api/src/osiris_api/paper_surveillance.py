@@ -121,9 +121,15 @@ def review_paper_journal() -> dict[str, Any]:
 def _valid_fill(row) -> bool:
     if row["side"] not in ("BUY", "SELL"):
         return False
+    if not isinstance(row["symbol"], str) or not row["symbol"].strip():
+        return False
     try:
-        return Decimal(str(row["quantity"])) > 0 \
-            and Decimal(str(row["price"])) > 0
+        quantity = Decimal(str(row["quantity"]))
+        price = Decimal(str(row["price"]))
+        # Decimal("Infinity") > 0 is True: non-finite fills are corrupt
+        # evidence, not reviewed volume.
+        return quantity.is_finite() and price.is_finite() \
+            and quantity > 0 and price > 0
     except (InvalidOperation, ValueError):
         return False
 

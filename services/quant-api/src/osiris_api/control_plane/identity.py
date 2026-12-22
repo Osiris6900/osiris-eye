@@ -254,6 +254,13 @@ class IdentityService:
 
     def login(self, actor: str, role: str, code: str, config_digest: str) -> str:
         actor = identifier(actor)
+        if (not isinstance(config_digest, str)
+                or not config_digest.strip()
+                or len(config_digest) > 128
+                or any(ord(c) < 33 or ord(c) == 127 for c in config_digest)):
+            # An empty/blank digest binds the session to no config at
+            # all: any later config would compare equal to it.
+            raise ValueError("invalid_config_digest")
         authenticated_at = self.verify(actor, code)
         denial: str | None = None
         token: str | None = None

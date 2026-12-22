@@ -27,10 +27,29 @@ _SIDES = frozenset({"buy", "sell", "BUY", "SELL"})
 _MIN_GROUP_CANCELS = 3
 
 
+def _canonical(value):
+    """Deterministic JSON-able form of arbitrary caller evidence.
+
+    Mixed-type dict keys crashed ``json.dumps(sort_keys=True)`` and
+    ``default=repr`` made set/object digests order-dependent; a report
+    must bind to its inputs, never crash or drift on them."""
+    if isinstance(value, dict):
+        return {repr(k): _canonical(v) for k, v in
+                sorted(value.items(), key=lambda kv: repr(kv[0]))}
+    if isinstance(value, (list, tuple)):
+        return [_canonical(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted((_canonical(v) for v in value), key=repr)
+    if isinstance(value, float) and not math.isfinite(value):
+        return repr(value)
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return repr(value)
+
+
 def _evidence_digest(events, params) -> str:
-    canonical = json.dumps({"events": events, "params": params},
-                           sort_keys=True, separators=(",", ":"),
-                           default=repr)
+    canonical = json.dumps(_canonical({"events": events, "params": params}),
+                           sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -113,6 +132,16 @@ def review(events, cancel_ratio_threshold: float = 0.8,
         side = event.get("side")
         if side is not None and side not in _SIDES:
             flags.append("invalid_side")
+        if etype == "fill" and (
+                side not in _SIDES or "price" not in event
+                or "quantity" not in event
+                or not isinstance(event.get("account"), str)
+                or not event["account"].strip()
+                or not isinstance(event.get("symbol"), str)
+                or not event["symbol"].strip()):
+            # A fill missing side/price/quantity/account/symbol cannot
+            # be wash-checked; incomplete evidence is never "clear".
+            flags.append("incomplete_fill_evidence")
         ts = event.get("ts")
         if not _valid_number(ts) or ts < 0:
             flags.append("invalid_timestamp")

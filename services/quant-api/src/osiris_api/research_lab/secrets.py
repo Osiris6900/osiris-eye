@@ -13,7 +13,7 @@ _PLACEHOLDERS = frozenset({
 })
 _PLACEHOLDER_PREFIXES = ("changeme", "placeholder", "replace", "your-",
                          "example-", "sample-", "dummy-", "test-secret",
-                         "test-key", "insert-")
+                         "test-key", "insert-", "secret", "password")
 
 
 def _is_placeholder(value: str) -> bool:
@@ -46,8 +46,9 @@ def audit(env, required) -> Dict:
             invalid.append(key)
         else:
             present.append(key)
-            if len(value.strip()) < 8:
-                # Trivially brute-forceable: reported separately and
+            if len(value.strip()) < 8 or len(set(value.strip())) < 4:
+                # Trivially brute-forceable (short, or near-zero entropy
+                # like "aaaaaaaa"): reported separately and
                 # fail-closed, without removing it from ``present``.
                 # This generic presence audit covers arbitrary env values,
                 # so the floor is 8; the credential inventory in

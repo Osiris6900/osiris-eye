@@ -66,9 +66,18 @@ def session_valid(role: str, *, issued_at: float, now: float,
     if not isinstance(role, str) or role not in ROLE_ACTIONS:
         return deny("unknown_role")
     for value in (issued_at, now, max_age_seconds):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                or not math.isfinite(value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
             return deny("invalid_timestamp")
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:  # huge int is invalid, never a crash
+            finite = False
+        if not finite:
+            return deny("invalid_timestamp")
+    if issued_at < 0 or now < 0:
+        # A pre-epoch "session" is a broken/forged clock reading, not a
+        # fresh session that happens to satisfy the age arithmetic.
+        return deny("invalid_timestamp")
     if max_age_seconds <= 0 or max_age_seconds > 3600:
         return deny("invalid_max_age")
     if now < issued_at:

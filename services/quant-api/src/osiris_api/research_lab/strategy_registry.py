@@ -44,7 +44,19 @@ _MAX_REASON = 512
 
 
 def _is_digest(value) -> bool:
-    return isinstance(value, str) and _SHA256_RE.match(value) is not None
+    # The all-zero digest is the genesis/null sentinel, never evidence
+    # of a real artifact, backtest or shadow run.
+    return (isinstance(value, str) and _SHA256_RE.match(value) is not None
+            and value != _GENESIS)
+
+
+def _clean_reason(reason):
+    """Audit-bound free text: bounded and control-character free, so a
+    crafted reason cannot inject lines into exported audit logs."""
+    if (isinstance(reason, str) and len(reason) <= _MAX_REASON
+            and not any(ord(c) < 32 or ord(c) == 127 for c in reason)):
+        return reason
+    return None
 
 
 def _parse_at(at) -> datetime:
@@ -199,6 +211,9 @@ class StrategyRegistry:
                     "audit_entry": entry, "live_trading_authorized": False}
 
     def get(self, strategy_id, version) -> Optional[dict]:
+        if not lifecycle.is_valid_identifier(strategy_id) \
+                or not lifecycle.is_pinned_version(version):
+            return None
         with self._lock:
             record = self._records.get((strategy_id, version))
             return copy.deepcopy(record) if record is not None else None
@@ -264,7 +279,7 @@ class StrategyRegistry:
                 "backtest_evidence_sha256": backtest_evidence_sha256,
                 "shadow_evidence_sha256": shadow_evidence_sha256,
                 "approved_by": approved_by if lifecycle.is_valid_identifier(approved_by) else None,
-                "reason_text": reason if isinstance(reason, str) and len(reason) <= _MAX_REASON else None,
+                "reason_text": _clean_reason(reason),
             })
 
     def rollback(self, strategy_id, to_version, *, actor, approved_by,
@@ -284,8 +299,8 @@ class StrategyRegistry:
                      if lifecycle.is_pinned_version(to_version) else None,
                      "approved_by": approved_by
                      if lifecycle.is_valid_identifier(approved_by) else None,
-                     "reason_text": reason if isinstance(reason, str)
-                     and 0 < len(reason.strip()) <= _MAX_REASON else None})
+                     "reason_text": _clean_reason(reason)
+                     if isinstance(reason, str) and reason.strip() else None})
                 return {"allowed": allowed, "reason": why,
                         "strategy_id": strategy_id if lifecycle.is_valid_identifier(strategy_id) else None,
                         "paper_version": self._paper_version(strategy_id),
@@ -306,8 +321,7 @@ class StrategyRegistry:
                 return finish(False, "approval_required")
             if actor.casefold() == approved_by.casefold():
                 return finish(False, "separation_of_duties")
-            if not isinstance(reason, str) or not reason.strip() \
-                    or len(reason) > _MAX_REASON:
+            if _clean_reason(reason) is None or not reason.strip():
                 return finish(False, "reason_required")
             self._records[(strategy_id, current)]["state"] = "shadow"
             target["state"] = "paper"

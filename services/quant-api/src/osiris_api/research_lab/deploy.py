@@ -16,7 +16,9 @@ def _parse_version(value):
     if not isinstance(value, str):
         return None
     match = _VERSION.fullmatch(value)
-    if not match:
+    if not match or len(value) > 32:
+        # Unbounded digit strings crash int() (digit limit) instead of
+        # denying; a release version is short by construction.
         return None
     return tuple(int(part or 0) for part in match.groups())
 

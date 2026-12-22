@@ -61,7 +61,10 @@ def validate_observation(
     if observation.authenticated is not True:
         return reject("unauthenticated")
     if any(not isinstance(value, str) or not value.strip()
+           or any(ord(c) < 32 or ord(c) == 127 for c in value)
            for value in (observation.source, observation.instrument)):
+        # Control characters in source/instrument are log/provenance
+        # injection, not an identity a decision can be bound to.
         return reject("invalid_identity")
     if not _finite_number(observation.price) or observation.price <= 0:
         return reject("invalid_price")

@@ -141,9 +141,14 @@ def score(records, as_of: str, max_age_seconds: float = 300.0,
         else:
             invalid += 1
             flag(index, "invalid_value")
-        source = _clean_str(record.get("source"))
-        symbol = _clean_str(record.get("symbol")) \
+        # Identity is case-insensitive: "AAPL"/"aapl" (or "Feed"/"feed")
+        # are one instrument/source, so a conflict cannot hide behind
+        # casing and duplicates cannot split across spellings.
+        raw_source = _clean_str(record.get("source"))
+        source = raw_source.casefold() if raw_source else None
+        raw_symbol = _clean_str(record.get("symbol")) \
             or _clean_str(record.get("instrument"))
+        symbol = raw_symbol.upper() if raw_symbol else None
         if source is None:
             missing_provenance += 1
             flag(index, "missing_provenance")
