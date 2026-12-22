@@ -9,6 +9,7 @@
 //! labelled non-live stages `shadow`, `canary` and `rollback` exist here;
 //! there is no live stage and a valid verdict never authorizes live
 //! deployment or live trading (`live_trading_authorized` stays false).
+//! Shadow/canary/rollback are labels for paper evaluation stages only.
 //!
 //! Canonical signed form (byte-identical to Python
 //! `osiris_api.p1_rust_bridge.promotion_message`):
