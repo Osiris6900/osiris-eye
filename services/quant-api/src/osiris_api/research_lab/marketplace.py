@@ -51,7 +51,18 @@ def validate_listing(listing) -> Dict:
     """Validate provenance + disclosure; return deterministic listing id."""
     if not isinstance(listing, dict):
         return _fail("listing_required")
-    present_payments = sorted(PAYMENT_FIELDS.intersection(listing))
+    def _nested_payment_keys(node):
+        found = set()
+        if isinstance(node, dict):
+            found |= PAYMENT_FIELDS.intersection(node)
+            for value in node.values():
+                found |= _nested_payment_keys(value)
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                found |= _nested_payment_keys(value)
+        return found
+
+    present_payments = sorted(_nested_payment_keys(listing))
     if present_payments:
         return _fail("payments_out_of_scope", fields=present_payments)
     provenance = listing.get("provenance")
@@ -80,10 +91,16 @@ def validate_listing(listing) -> Dict:
                 or claims.get("hypothetical") is not True:
             return _fail("performance_claim_needs_methodology_period_"
                          "hypothetical_flag")
-    haystack = " ".join(
-        str(listing.get(field, "")) for field in ("title", "summary"))
-    haystack += " " + " ".join(str(disclosure.get(f, ""))
-                               for f in DISCLOSURE_FIELDS)
+    def _all_text(node):
+        if isinstance(node, str):
+            return node
+        if isinstance(node, dict):
+            return " ".join(_all_text(v) for v in node.values())
+        if isinstance(node, (list, tuple)):
+            return " ".join(_all_text(v) for v in node)
+        return ""
+
+    haystack = _all_text(listing)
     lowered = haystack.lower()
     for phrase in _BANNED_PHRASES:
         if phrase in lowered:
@@ -91,7 +108,9 @@ def validate_listing(listing) -> Dict:
                          phrase=phrase)
     listing_id = feature_hash(
         f"marketplace-listing-{provenance['strategy_id']}",
-        {"provenance": provenance, "disclosure": disclosure},
+        {"provenance": provenance, "disclosure": disclosure,
+         "title": listing.get("title"), "summary": listing.get("summary"),
+         "performance_claims": claims},
         "marketplace-listing-v1")
     return {"pass": True, "reason": "ok", "listing_id": listing_id,
             "state": "draft", "payments_enabled": False,
@@ -104,6 +123,8 @@ def review_transition(state, action, *, author_id, reviewer_id=None,
     target = _REVIEW_TRANSITIONS.get((state, action))
     if target is None:
         return _fail("illegal_review_transition", state=state)
+    if action == "submit" and not _text(author_id):
+        return _fail("author_required", state=state)
     if action != "submit":
         if not _text(reviewer_id):
             return _fail("reviewer_required", state=state)
@@ -157,6 +178,10 @@ def check_entitlement(*, listing_id, listing_state, grants, user_id,
                 or grant.get("listing_id") != listing_id \
                 or grant.get("scope") != action:
             continue
+        if grant.get("revoked") or grant.get("suspended") \
+                or str(grant.get("status", "")).lower() in (
+                    "revoked", "suspended", "expired", "disabled"):
+            continue  # revoked/suspended grant never entitles
         expires = _parse_time(grant.get("expires_at"))
         if expires is None or expires <= moment:
             continue  # expired/malformed grant never entitles
