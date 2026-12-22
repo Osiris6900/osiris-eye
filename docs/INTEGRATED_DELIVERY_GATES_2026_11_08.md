@@ -28,6 +28,31 @@ Python deployment resolution unresolved
 `osiris.python-deployment-lock.v1`). None of this is final-candidate
 audit/SBOM/provenance acceptance: T01 and T18 stay Partial, and no gate
 is promoted by this run.
+## 2026-12-22 Team Release inventory refresh (#348/#323, no gate promoted)
+
+Audited against exact main `ff6ac5c27bf5690a080001d37738c00cf20eeabd`
+(merge of #737; #738/#736/#733/#731 also merged). `baseline_commit` in
+`docs/release-gate-status.json` is rebound to that commit. Counts remain
+**3 Implemented with evidence / 14 Partial / 3 Remaining**; no gate is
+promoted and `live_trading_authorized=false` (PAPER-ONLY). Remaining gates
+are T06 (independent crypto review, #323), T09 (feed entitlements) and T20
+(independent paper-only signoff) — all external/human evidence.
+
+Advisory/SBOM staleness check: `docs/P2P_DEPENDENCY_ADVISORIES.json` was
+queried against OSV on 2026-12-22T11:47:48Z at source
+`79c1a7142ff005d1d14c924c07ed8f2e7262ac41`, covering 867 packages
+(704 crates.io, 139 npm, 24 PyPI) with 0 findings. All 8 recorded input
+SHA-256 hashes re-verified byte-identical against `ff6ac5c`, so the
+advisory inputs are not stale and no regeneration was needed; SBOM
+generation remains fail-closed in CI (#733). T01 stays Partial pending
+final-candidate audit/SBOM/provenance acceptance.
+
+Crypto prep (#323/T06): internal review found 0 new Critical/High
+(internal only); #736 attestation separator/control rejection and #731
+crypto audit prep are merged. Unsigned commissioning prep bound to the
+exact commit above: `docs/release/323-crypto-review-prep-2026-12-22.md`.
+T06 stays Remaining — no independent reviewer has been commissioned or
+signed anything.
 
 ## 2026-12-22 round-5 checker/reconciliation note (#348, no gate promoted)
 
