@@ -63,6 +63,20 @@ venue calibration.
 - This decision does **not** authorize live trading: ☐ acknowledged
 - Reviewer signature / organization / date: ____________________
 
+Machine enforcement (code, not this form): promotion
+(`ModelService.promote`, `POST /control-plane/models/promote`) accepts only
+an Ed25519-signed decision naming `reviewer_id`, `decision:
+approved_paper_research`, scope `paper-research`, and the exact
+`artifact_sha256` / `lineage_sha256` / `report_sha256` /
+`governance_sha256` examined, with `issued_at_ms`/`expires_at_ms` spanning
+at most 90 days. It fails closed when the reviewer equals the lineage
+freezer (author) or the governance proposer, when any hash does not match
+the stored frozen lineage/governance, or when the decision is expired.
+Alias resolution re-verifies all of this on every use, so an expired or
+evidence-orphaned signoff stops resolving. The signing key is supplied via
+`OSIRIS_MODEL_REVIEW_PUBLIC_KEY`; custody of the private key by a genuinely
+independent reviewer remains a human/process requirement code cannot prove.
+
 ## 6. Risk-owner limit decision (blank until signed)
 
 - Numeric limits decided (order/position/gross, concentration, drawdown
