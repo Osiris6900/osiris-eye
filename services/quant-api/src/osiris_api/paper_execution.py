@@ -45,6 +45,7 @@ from .paper_kill_switch import (
     paper_kill_switch_explicitly_engaged,
 )
 from .risk import RiskLimits, bind_paper_clock_gate, check_execution, reset_paper_clock_gate
+from .rust_exact_risk import max_deviation_bps, rust_exact_risk_status, rust_exact_risk_veto
 
 _INSTRUMENT_REASONS = frozenset({
     "unknown_instrument",
@@ -1498,6 +1499,7 @@ def execution_context(
 def _fill_risk_reason(
     conn: sqlite3.Connection, account: sqlite3.Row, order: sqlite3.Row,
     quantity: Decimal, price: Decimal, now: object, *, market_data_fresh: bool,
+    fee: Decimal = Decimal("0"), observed_at: object = None,
 ) -> str | None:
     """An accepted order is not a permanent exemption from current risk limits."""
     position, gross = _book(conn, order["symbol"], price)
@@ -1517,6 +1519,7 @@ def _fill_risk_reason(
             persisted=bool(account["kill_switch"])),
         market_data_fresh=market_data_fresh, risk_service_available=True,
         as_of=now if isinstance(now, str) else None,
+        fee=fee, observed_at=observed_at,
     )
     return None if approved else reason
 
@@ -1743,17 +1746,67 @@ def _pretrade_inputs(
     }
 
 
+def _exact_risk_material(conn, account, *, side, symbol, qty, price, fee,
+                         position, gross, now, observed_at):
+    """Exact-decimal material for the Rust risk veto, from the ledger.
+
+    Cash/held are the actual ledger balances at decision time (the
+    reserved-cash/quantity checks in submit/fill remain separate and
+    unchanged). The reference mark is the independent stored mark;
+    freshness age is measured on the caller's observation time. Any
+    material that cannot be built exactly returns None, which the
+    caller treats as a veto whenever the Rust bridge is configured
+    or required.
+    """
+    bps = max_deviation_bps()
+    if bps is None:
+        return None
+    held, _avg = _position(conn, symbol)
+    mark_row = conn.execute(
+        "SELECT price FROM paper_exec_marks WHERE symbol=?", (symbol,)
+    ).fetchone()
+    observed = _parse_time(observed_at)
+    current = _parse_time(now)
+    age_text = None
+    if observed is not None and current is not None:
+        delta = current - observed
+        micros = (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+        age_text = _canonical(Decimal(micros) / Decimal(1_000_000))
+    return {
+        "side": side,
+        "quantity": _canonical(qty),
+        "price": _canonical(price),
+        "fee": _canonical(fee),
+        "cash": account["cash"],
+        "held_quantity": _canonical(held),
+        "position_notional": _canonical(position),
+        "gross_exposure": _canonical(gross),
+        "max_order_notional": account["max_order_notional"],
+        "max_position_notional": account["max_position_notional"],
+        "max_gross_exposure": account["max_gross_exposure"],
+        "mark_price": None if mark_row is None else mark_row["price"],
+        "mark_age_seconds": age_text,
+        "max_mark_age_seconds": account["max_market_age_seconds"],
+        "max_future_skew_seconds": account["max_future_skew_seconds"],
+        "max_deviation_bps": bps,
+    }
+
+
 def _decide_pretrade(
     conn, account, *, side, symbol, qty, price, position, gross, now,
     kill_switch_active, market_data_fresh, risk_service_available,
-    as_of=None,
+    as_of=None, fee: Decimal = Decimal("0"), observed_at: object = None,
 ) -> tuple[bool, str, bool, dict[str, Any]]:
     """One paper pre-trade decision: float gate, then the exact ledger veto.
 
     ``check_execution`` is the Python authority that matches the Rust kernel's
     shared vectors. The decimal veto adds the exact daily-loss and exposure
-    checks the float kernel can round away. An error from the float gate
-    rejects. This does not submit an order.
+    checks the float kernel can round away. When the Rust exact-risk
+    bridge is configured (or REQUIRED), the Rust exact-decimal veto
+    additionally decides mark freshness, reference-price deviation and
+    fill-time cash/position sufficiency; disagreement or a broken
+    binary vetoes. An error from the float gate rejects. This does
+    not submit an order.
     """
     inputs = _pretrade_inputs(
         account, side=side, symbol=symbol, qty=qty, price=price,
@@ -1789,6 +1842,28 @@ def _decide_pretrade(
         )
         if exact_reason is not None:
             approved, reason = False, exact_reason
+    if approved:
+        # Rust exact-decimal authority (authorize/submit/fill all pass
+        # through here). Unconfigured+not-required keeps legacy
+        # Python-only behaviour and records that honestly.
+        inputs["rust_exact_risk"] = rust_exact_risk_status()
+        try:
+            material = _exact_risk_material(
+                conn, account, side=side, symbol=symbol, qty=qty,
+                price=price, fee=fee, position=position, gross=gross,
+                now=now, observed_at=observed_at,
+            )
+        except Exception:  # noqa: BLE001 - unbuildable material must not approve
+            material = None
+        if material is None:
+            status = inputs["rust_exact_risk"]
+            if status["configured"] or status["required"]:
+                approved, reason = False, "rust_exact_risk_unavailable"
+        else:
+            vetoed, veto_reason = rust_exact_risk_veto(material)
+            inputs["rust_exact_risk_reason"] = veto_reason
+            if vetoed:
+                approved, reason = False, veto_reason
     return approved, reason, limits_evaluated, inputs
 
 
@@ -1836,6 +1911,10 @@ def authorize_paper_submission(
                 started = _pretrade_monotonic()
             else:
                 fresh = _symbol_mark_fresh(conn, account, normalized, now)
+                mark_row = conn.execute(
+                    "SELECT observed_at FROM paper_exec_marks WHERE symbol=?",
+                    (normalized,),
+                ).fetchone()
                 # An explicitly engaged operator switch blocks broker
                 # approval too, not only internal fills: approval here is
                 # what lets the paper broker submit (#348/T16).
@@ -1850,6 +1929,7 @@ def authorize_paper_submission(
                     qty=quantity, price=price, position=position, gross=gross, now=now,
                     kill_switch_active=kill, market_data_fresh=fresh,
                     risk_service_available=True, as_of=now,
+                    observed_at=None if mark_row is None else mark_row["observed_at"],
                 )
             if _pretrade_monotonic() - started > _PRETRADE_TIMEOUT_SECONDS:
                 approved, reason, evaluated = False, "risk_service_unavailable", False
@@ -1932,7 +2012,7 @@ def _submit_new_order(
             position=position_notional, gross=gross, now=now,
             kill_switch_active=effective_kill, market_data_fresh=fresh,
             risk_service_available=risk_service_available is True,
-            as_of=as_of,
+            as_of=as_of, fee=cost, observed_at=observed_at,
         )
     realized_delta = Decimal("0")
     filled_quantity = Decimal("0")
@@ -2383,6 +2463,7 @@ def _apply_paper_fill(
                 if problem is None:
                     problem = _fill_risk_reason(
                         conn, account, order, fill_qty, fill_px, now, market_data_fresh=fresh,
+                        fee=fill_fee, observed_at=observed_at,
                     )
                 if problem is not None:
                     event = (

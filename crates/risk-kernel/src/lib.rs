@@ -13,6 +13,8 @@
 //! never panic on untrusted input: unwrap/expect are denied outside tests.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 pub mod attestation;
+pub mod broker_gateway;
+pub mod exact_risk;
 pub mod identity_session;
 pub mod kill_switch;
 pub mod network_recovery;
