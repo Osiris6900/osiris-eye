@@ -112,8 +112,9 @@ inconsistent. The checks derive expected counts from the current lock inputs;
 they do not require a fixed number of advisories after remediation.
 
 The retained report is `docs/P2P_DEPENDENCY_ADVISORIES.json`, queried at
-`2026-12-22T01:58:27Z` with source commit
-`2f5309852027161934b79a3c1a37be594ccb9517`. That commit contains every hashed
+`2026-12-22T08:52:05Z` with source commit
+`8a917487c54d83ac9e5ebb2880bf73adb884c338` (main after #693/#695/#696/#700/#702/#703/#704 merged;
+#701 mt3/r5-348 merge-train rebind at that tip). That commit contains every hashed
 input: all four Cargo locks (including `services/p2p-node/fuzz/Cargo.lock`),
 the npm lock, `services/quant-api/pyproject.toml`,
 and `services/quant-api/requirements-lock.txt`. The query covered 661 packages
@@ -121,7 +122,8 @@ and `services/quant-api/requirements-lock.txt`. The query covered 661 packages
 0 maintenance-only groups; `--fail-on-vulnerability` exited 0. Python
 deployment coverage is `scanned`, not `unresolved`. `libsqlite3-sys` 0.39.1,
 `rusqlite` 0.41.1, `pastey` 0.2.3, and `vite` 8.3.7 were in that query and
-were not matched.
+were not matched. parse5 is pinned to 8.1.1 via npm override
+`^8.1.1` (GHSA-wp8c-jm64-5g84).
 
 The previous retained report recorded source commit
 `c6649a79c8d20a13332b11d112b1f243ca38bf95`. That commit is not an ancestor of
