@@ -13,7 +13,7 @@
       "status": "scanned"
     },
     "crates.io": {
-      "packages": 498,
+      "packages": 704,
       "status": "scanned"
     },
     "npm": {
@@ -30,16 +30,19 @@
   ],
   "query": {
     "batch_size": 100,
-    "batches": 7,
-    "queried_at": "2026-12-22T08:52:05Z",
+    "batches": 9,
+    "queried_at": "2026-12-22T11:47:48Z",
     "querybatch_url": "https://api.osv.dev/v1/querybatch",
     "service": "OSV",
     "vulnerability_url_template": "https://api.osv.dev/v1/vulns/{id}"
   },
   "schema": "osiris.dependency-advisory-report.v1",
   "source": {
-    "commit": "8a917487c54d83ac9e5ebb2880bf73adb884c338",
+    "commit": "79c1a7142ff005d1d14c924c07ed8f2e7262ac41",
     "inputs": {
+      "apps/angel-desktop/Cargo.lock": {
+        "sha256": "515b5b896c6dc6bfb11fae9518affb5678d08e547f64492f842f8c8a0834f32a"
+      },
       "apps/web/package-lock.json": {
         "sha256": "79e6e80193980bc69d4db082a4da4fdab852c0ad6d4d19119d0e5f506e76bd8e"
       },
@@ -68,7 +71,7 @@
     "advisory_groups": 0,
     "affected_packages": 0,
     "maintenance_only_groups": 0,
-    "queried_packages": 661,
+    "queried_packages": 867,
     "raw_advisory_matches": 0,
     "vulnerability_groups": 0
   }
