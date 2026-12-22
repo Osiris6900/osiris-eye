@@ -1,0 +1,42 @@
+"""Validator for docs/systems_70_registry.json + docs/SYSTEMS_70_MAP.md.
+
+Fails if ids are not exactly 1..70, a cited code/test path disappears,
+status counts drift from the systems list, or paper-only flags flip.
+"""
+import collections
+import json
+import os
+from pathlib import Path
+
+ROOT = Path(os.environ.get("OSIRIS_REPO_ROOT") or Path(__file__).resolve().parents[3])
+
+
+def _registry():
+    return json.loads((ROOT / "docs" / "systems_70_registry.json").read_text())
+
+
+def test_systems_70_registry_shape_and_paper_only():
+    reg = _registry()
+    assert reg["paper_only"] is True
+    assert reg["live_trading_authorized"] is False
+    assert reg["total_systems"] == 70
+    systems = reg["systems"]
+    assert [s["id"] for s in systems] == list(range(1, 71))
+    assert all(s["paper_only"] is True for s in systems)
+    assert all(s["status"] in {"implemented", "partial", "gap"} for s in systems)
+    assert dict(collections.Counter(s["status"] for s in systems)) == reg["status_counts"]
+
+
+def test_systems_70_cited_paths_exist_and_map_matches():
+    reg = _registry()
+    missing = [
+        p
+        for s in reg["systems"]
+        for p in s["code_paths"] + s["tests"]
+        if not (ROOT / p).is_file()
+    ]
+    assert missing == []
+    doc = (ROOT / "docs" / "SYSTEMS_70_MAP.md").read_text()
+    for s in reg["systems"]:
+        assert f"| {s['id']} | {s['name']} | {s['status']} |" in doc
+    assert "live_trading_authorized=false" in doc

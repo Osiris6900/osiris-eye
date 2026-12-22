@@ -1,0 +1,1136 @@
+{
+  "schema": "osiris-eye.systems-registry/v1",
+  "generated_from_main": "bd88d6a26aec856dc1421e7d2962e147ad76a3ce",
+  "paper_only": true,
+  "live_trading_authorized": false,
+  "total_systems": 70,
+  "status_counts": {
+    "implemented": 11,
+    "partial": 58,
+    "gap": 1
+  },
+  "status_definitions": {
+    "implemented": "Code + tests present in repo for the paper/research scope; not a live-trading or external-acceptance claim.",
+    "partial": "Foundation/diagnostics present, or completion depends on external evidence (licence, second host, independent reviewer, real data).",
+    "gap": "No dedicated module found in repo by filename/module search; adjacent inputs listed."
+  },
+  "systems": [
+    {
+      "id": 1,
+      "name": "Trading Dashboard",
+      "status": "implemented",
+      "code_paths": [
+        "apps/web/src/DashboardWorkspace.tsx",
+        "apps/web/src/PaperPipelinePanel.tsx",
+        "apps/web/src/dashboardData.ts"
+      ],
+      "tests": [
+        "apps/web/src/test/DashboardWorkspace.test.tsx",
+        "services/quant-api/tests/test_control_plane_dashboard.py"
+      ],
+      "notes": "Paper/keyless panels; no live trading UI authorization.",
+      "paper_only": true
+    },
+    {
+      "id": 2,
+      "name": "AI Signals",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/signal_conflict_resolver.py",
+        "services/quant-api/src/osiris_api/prod_services/signal_service.py",
+        "apps/web/src/paperSignal.ts"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_signal_conflict_resolver.py",
+        "apps/web/src/paperSignal.test.ts"
+      ],
+      "notes": "Deterministic/research signals; no validated live edge claimed.",
+      "paper_only": true
+    },
+    {
+      "id": 3,
+      "name": "Automatic / Paper Trading",
+      "status": "implemented",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/paper_pipeline.py",
+        "services/quant-api/src/osiris_api/paper_execution.py",
+        "services/quant-api/src/osiris_api/ghost_trade_router.py",
+        "scripts/paper_demo.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_paper_pipeline_acceptance.py",
+        "scripts/test_paper_demo.py"
+      ],
+      "notes": "Paper-only end-to-end; live_trading_authorized=false.",
+      "paper_only": true
+    },
+    {
+      "id": 4,
+      "name": "Market Data Ingestion & Keyless Feeds",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/keyless_connection.py",
+        "services/quant-api/src/osiris_api/public_market_data.py",
+        "services/quant-api/src/osiris_api/provider_connectors.py",
+        "crates/native-feed/src/lib.rs"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_keyless_connection.py",
+        "services/quant-api/tests/test_public_market_data.py"
+      ],
+      "notes": "Keyless public sources; licensed vendor feeds/entitlements external.",
+      "paper_only": true
+    },
+    {
+      "id": 5,
+      "name": "Feed & Data Quality",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/feed_quality_gate.py",
+        "services/quant-api/src/osiris_api/feed_admission.py",
+        "scripts/market_data_quality_clock_guard.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_feed_quality_gate.py",
+        "services/quant-api/tests/test_data_quality_377.py"
+      ],
+      "notes": "Fail-closed gates; external feed acceptance pending.",
+      "paper_only": true
+    },
+    {
+      "id": 6,
+      "name": "Instrument Master",
+      "status": "implemented",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/instrument_master.py",
+        "services/quant-api/src/osiris_api/instrument_routes.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_instrument_master.py",
+        "services/quant-api/tests/test_instrument_master_416.py"
+      ],
+      "notes": "Persistent master + fixture; full licensed universe external.",
+      "paper_only": true
+    },
+    {
+      "id": 7,
+      "name": "Exchange Calendar & Trading Hours",
+      "status": "implemented",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/exchange_calendar.py",
+        "services/quant-api/src/osiris_api/exchange_holiday_calendar.py",
+        "services/quant-api/src/osiris_api/calendar_routes.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_exchange_calendar.py",
+        "services/quant-api/tests/test_r5_calendar_386.py"
+      ],
+      "notes": "Calendar refresh from sources; keep holiday data current.",
+      "paper_only": true
+    },
+    {
+      "id": 8,
+      "name": "Corporate Actions",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/corporate_action_adjustment.py",
+        "services/quant-api/src/osiris_api/paper_corporate_actions.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_corporate_action_adjustment.py",
+        "services/quant-api/tests/test_paper_corporate_actions_416.py"
+      ],
+      "notes": "Adjustment logic present; licensed corporate-action feed external.",
+      "paper_only": true
+    },
+    {
+      "id": 9,
+      "name": "Order Book & Market Microstructure",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/market_mechanics_microstructure.py",
+        "services/quant-api/src/osiris_api/paper_depth_execution.py",
+        "services/quant-api/src/osiris_api/advanced_systems.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_market_mechanics_microstructure.py",
+        "services/quant-api/tests/test_paper_depth_execution.py"
+      ],
+      "notes": "Displayed-depth diagnostics; no full L2/L3 licensed book.",
+      "paper_only": true
+    },
+    {
+      "id": 10,
+      "name": "Smart Execution Simulator",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/paper_execution_realism.py",
+        "services/quant-api/src/osiris_api/advanced_systems.py",
+        "services/quant-api/src/osiris_api/paper_depth_execution.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_paper_execution_realism_370.py",
+        "services/quant-api/tests/test_depth_paper_acceptance.py"
+      ],
+      "notes": "Partial fills/fees/shortfall simulation; broker realism external (#370).",
+      "paper_only": true
+    },
+    {
+      "id": 11,
+      "name": "Paper Order Management (OMS)",
+      "status": "implemented",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/paper_order_guard.py",
+        "services/quant-api/src/osiris_api/durable_paper_ledger.py",
+        "scripts/paper_order_journal.py",
+        "scripts/paper_order_idempotency.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_paper_order_lifecycle_179.py",
+        "scripts/test_paper_order_idempotency.py"
+      ],
+      "notes": "Paper OMS only; no live broker OMS.",
+      "paper_only": true
+    },
+    {
+      "id": 12,
+      "name": "Pre-trade Risk Gateway",
+      "status": "implemented",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/paper_execution_gate.py",
+        "services/quant-api/src/osiris_api/risk.py",
+        "services/quant-api/src/osiris_api/risk/engine.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_pretrade_risk_gateway_416.py",
+        "services/quant-api/tests/test_paper_execution_gate.py"
+      ],
+      "notes": "Fail-closed paper gate; Rust risk kernel is trust boundary.",
+      "paper_only": true
+    },
+    {
+      "id": 13,
+      "name": "Portfolio Construction & Optimization",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/portfolio_construction.py",
+        "services/quant-api/src/osiris_api/platform_modules.py",
+        "scripts/portfolio_proposal_contract.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_portfolio_construction.py",
+        "services/quant-api/tests/test_platform_modules.py"
+      ],
+      "notes": "Baseline optimizer; covariance/constraints/costs incomplete.",
+      "paper_only": true
+    },
+    {
+      "id": 14,
+      "name": "Portfolio Risk (VaR/ES)",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/risk.py",
+        "services/quant-api/src/osiris_api/risk/engine.py",
+        "crates/risk-kernel/src/lib.rs"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_risk_conformance.py",
+        "services/quant-api/tests/test_risk_boundary_regressions.py"
+      ],
+      "notes": "Historical VaR/ES primitives; independent sign-off external.",
+      "paper_only": true
+    },
+    {
+      "id": 15,
+      "name": "Stress Testing",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/paper_stress.py",
+        "services/quant-api/src/osiris_api/prod_services/stress_service.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_r5_388_stress.py",
+        "services/quant-api/tests/test_paper_stress_416.py"
+      ],
+      "notes": "Scenario stress present; calibrated joint scenarios partial.",
+      "paper_only": true
+    },
+    {
+      "id": 16,
+      "name": "Liquidity Intelligence",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/research_lab/liquidity.py",
+        "services/quant-api/src/osiris_api/prod_services/liquidity_service.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_liquidity_intelligence_396.py"
+      ],
+      "notes": "Diagnostics (#396); live depth/venue liquidity external.",
+      "paper_only": true
+    },
+    {
+      "id": 17,
+      "name": "Backtesting Engine",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/backtesting.py",
+        "services/quant-api/src/osiris_api/phase5_backtesting.py",
+        "services/quant-api/src/osiris_api/research_lab/backtest_integrity.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_phase5_backtesting.py",
+        "services/quant-api/tests/test_epic_backtest_integrity_413.py"
+      ],
+      "notes": "Point-in-time/cost integrity partial; licensed history external.",
+      "paper_only": true
+    },
+    {
+      "id": 18,
+      "name": "Walk-Forward & OOS Validation",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/walk_forward.py",
+        "services/quant-api/src/osiris_api/model_oos_harness.py",
+        "services/quant-api/src/osiris_api/ridge_oos_costs.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_walk_forward_178.py",
+        "services/quant-api/tests/test_model_oos_harness.py"
+      ],
+      "notes": "OOS harness present; independent approval external (#369).",
+      "paper_only": true
+    },
+    {
+      "id": 19,
+      "name": "Strategy Discovery & Research Lab",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/research.py",
+        "services/quant-api/src/osiris_api/hypothesis_ledger.py",
+        "services/quant-api/src/osiris_api/research_lab/strategy_registry.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_research_lab.py",
+        "services/quant-api/tests/test_hypothesis_ledger.py"
+      ],
+      "notes": "Discovery diagnostics; multiple-testing/OOS discipline required.",
+      "paper_only": true
+    },
+    {
+      "id": 20,
+      "name": "Factor & Alpha Research",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/advanced_intelligence.py",
+        "services/quant-api/src/osiris_api/ridge_oos_costs.py",
+        "services/quant-api/src/osiris_api/module_registry.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_advanced_intelligence.py",
+        "services/quant-api/tests/test_ridge_oos_costs.py"
+      ],
+      "notes": "No dedicated factor module file; registry/research foundations only.",
+      "paper_only": true
+    },
+    {
+      "id": 21,
+      "name": "Regime & Change-Point Engine",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/advanced_systems.py",
+        "services/quant-api/src/osiris_api/macro_economic_watch.py",
+        "services/quant-api/src/osiris_api/module_registry.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_advanced_market_services.py"
+      ],
+      "notes": "Heuristic regime diagnostics; calibrated regime model partial.",
+      "paper_only": true
+    },
+    {
+      "id": 22,
+      "name": "Monte Carlo & Scenario Simulation",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/advanced_systems.py",
+        "services/quant-api/src/osiris_api/paper_stress.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_advanced_attribution_stress_drift.py"
+      ],
+      "notes": "Seeded Gaussian scenarios; not a forecast.",
+      "paper_only": true
+    },
+    {
+      "id": 23,
+      "name": "News, Sentiment & Macro Intelligence",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/macro_economic_watch.py",
+        "services/quant-api/src/osiris_api/event_market_impact.py",
+        "services/quant-api/src/osiris_api/world_event_watch.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_event_correlation.py",
+        "services/quant-api/tests/test_world_event_watch.py"
+      ],
+      "notes": "Source/time audit; licensed news/sentiment feed external.",
+      "paper_only": true
+    },
+    {
+      "id": 24,
+      "name": "Alternative Data Lab",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/celestial_watch.py",
+        "services/quant-api/src/osiris_api/ocean_watch.py",
+        "services/quant-api/src/osiris_api/own_sensor_watch.py",
+        "services/quant-api/src/osiris_api/frontier_watch.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_celestial_watch.py",
+        "services/quant-api/tests/test_ocean_watch.py"
+      ],
+      "notes": "Experimental watch modules; predictive value unproven.",
+      "paper_only": true
+    },
+    {
+      "id": 25,
+      "name": "Options & Derivatives Intelligence",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/market_mechanics_flows.py",
+        "services/quant-api/src/osiris_api/research_lab/derivatives.py",
+        "apps/web/src/MarketMechanics.tsx"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_epic_derivatives_414.py",
+        "services/quant-api/tests/test_market_mechanics_flows.py"
+      ],
+      "notes": "Caller-data diagnostics (GEX/max-pain etc.); no options chain feed.",
+      "paper_only": true
+    },
+    {
+      "id": 26,
+      "name": "Multi-Agent AI Research Team",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/control_plane/agents.py",
+        "services/quant-api/src/osiris_api/control_plane/agent_worker.py",
+        "services/quant-api/src/osiris_api/research_lab/research_agent.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_control_plane_coordination.py"
+      ],
+      "notes": "Approval-gated typed contracts; autonomous runtime partial.",
+      "paper_only": true
+    },
+    {
+      "id": 27,
+      "name": "Signal Conflict Resolver",
+      "status": "implemented",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/signal_conflict_resolver.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_r5_391_signal_conflict.py",
+        "services/quant-api/tests/test_signal_conflict_resolver.py"
+      ],
+      "notes": "Deterministic conflict resolution (#391), paper/research.",
+      "paper_only": true
+    },
+    {
+      "id": 28,
+      "name": "Feature Store & Lineage",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/model_feature_lineage.py",
+        "services/quant-api/src/osiris_api/control_plane/features.py",
+        "services/quant-api/src/osiris_api/prod_services/lineage_service.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_r5_feature_store_392.py",
+        "services/quant-api/tests/test_model_feature_lineage.py"
+      ],
+      "notes": "Lineage present (#392); full online feature store partial.",
+      "paper_only": true
+    },
+    {
+      "id": 29,
+      "name": "Model Drift Monitor",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/control_plane/drift.py",
+        "services/quant-api/src/osiris_api/prod_services/drift_service.py",
+        "services/quant-api/src/osiris_api/research_lab/drift.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_model_drift.py",
+        "services/quant-api/tests/test_team2_ai_sweep_400_394_393_392_391_369.py"
+      ],
+      "notes": "Drift diagnostics (#393); production monitoring partial.",
+      "paper_only": true
+    },
+    {
+      "id": 30,
+      "name": "Experiment Registry & Reproducibility",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/prod_services/experiment_service.py",
+        "services/quant-api/src/osiris_api/control_plane/experiments.py",
+        "scripts/research_experiment_lineage.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_experiment_registry.py",
+        "services/quant-api/tests/test_r5_issue400_registry.py"
+      ],
+      "notes": "Registry/lineage (#400); durable research storage partial.",
+      "paper_only": true
+    },
+    {
+      "id": 31,
+      "name": "Shadow Trading Engine",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/control_plane/shadow.py",
+        "services/quant-api/src/osiris_api/prod_services/shadow_service.py",
+        "services/quant-api/src/osiris_api/research_lab/shadow.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_shadow_engine_r5_394.py",
+        "services/quant-api/tests/test_shadow_engine.py"
+      ],
+      "notes": "Shadow comparison (#394); live shadow feed external.",
+      "paper_only": true
+    },
+    {
+      "id": 32,
+      "name": "Paper Attribution & PnL",
+      "status": "implemented",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/paper_attribution.py",
+        "services/quant-api/src/osiris_api/paper_strategy_pnl.py",
+        "services/quant-api/src/osiris_api/prod_services/attribution_service.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_paper_attribution_395.py",
+        "services/quant-api/tests/test_paper_strategy_pnl_416.py"
+      ],
+      "notes": "Paper-book attribution (#395).",
+      "paper_only": true
+    },
+    {
+      "id": 33,
+      "name": "Capital Allocation Controls",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/paper_capital.py",
+        "services/quant-api/src/osiris_api/research_lab/capital.py",
+        "services/quant-api/src/osiris_api/paper_collateral.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_capital_allocation_382.py",
+        "services/quant-api/tests/test_paper_capital_416.py"
+      ],
+      "notes": "Paper capital caps (#382); real treasury external.",
+      "paper_only": true
+    },
+    {
+      "id": 34,
+      "name": "Kill Switch & Incident Control",
+      "status": "implemented",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/paper_kill_switch.py",
+        "services/quant-api/src/osiris_api/control_plane/incidents.py",
+        "scripts/incident_control_check.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_348_killswitch_failure_injection.py",
+        "services/quant-api/tests/test_hidden_b_kill_switch_unification.py",
+        "services/quant-api/tests/test_incident_control.py"
+      ],
+      "notes": "Failure-injection tested; paper-only.",
+      "paper_only": true
+    },
+    {
+      "id": 35,
+      "name": "Compliance & Surveillance",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/paper_surveillance.py",
+        "services/quant-api/src/osiris_api/research_lab/compliance.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_compliance_surveillance_383.py",
+        "services/quant-api/tests/test_paper_surveillance_416.py"
+      ],
+      "notes": "Paper surveillance (#383); regulated compliance external.",
+      "paper_only": true
+    },
+    {
+      "id": 36,
+      "name": "Strategy Lifecycle Management",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/research_lab/lifecycle.py",
+        "services/quant-api/src/osiris_api/research_lab/strategy_registry.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_strategy_lifecycle_381.py"
+      ],
+      "notes": "Lifecycle states (#381); promotion sign-off external.",
+      "paper_only": true
+    },
+    {
+      "id": 37,
+      "name": "Data Entitlement & Licensing Guard",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/authorized_feeds.py",
+        "services/quant-api/src/osiris_api/feed_admission.py",
+        "scripts/check_vendor_entitlement_evidence.py",
+        "config/license_policy.json"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_authorized_feeds_178.py",
+        "scripts/test_check_vendor_entitlement_evidence.py"
+      ],
+      "notes": "Guard fail-closed; vendor licences themselves external.",
+      "paper_only": true
+    },
+    {
+      "id": 38,
+      "name": "Point-in-Time Provenance",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/point_in_time_provenance.py",
+        "services/quant-api/src/osiris_api/data_store.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_point_in_time_provenance.py"
+      ],
+      "notes": "Provenance checks; full PIT store partial.",
+      "paper_only": true
+    },
+    {
+      "id": 39,
+      "name": "Clock Sync & Event Ordering",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/control_plane/clock.py",
+        "services/quant-api/src/osiris_api/control_plane/clock_ordering.py",
+        "scripts/clock_drift_ordering_check.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_clock_ordering_r5_378.py",
+        "services/quant-api/tests/test_clock_ordering.py"
+      ],
+      "notes": "Ordering guards (#378); host NTP evidence external.",
+      "paper_only": true
+    },
+    {
+      "id": 40,
+      "name": "P2P Network & Peer Discovery",
+      "status": "partial",
+      "code_paths": [
+        "services/p2p-node/src/main.rs",
+        "services/p2p-node/src/lib.rs",
+        "services/p2p-node/src/convergence.rs",
+        "deploy/p2p/bootstrap-peers.txt"
+      ],
+      "tests": [
+        "services/p2p-node/tests/two_node_loopback.rs",
+        "services/quant-api/tests/test_p2p_convergence_wiring.py"
+      ],
+      "notes": "Loopback/local evidence; genuine second-host evidence external (#405/#366).",
+      "paper_only": true
+    },
+    {
+      "id": 41,
+      "name": "P2P E2EE & Peer Identity",
+      "status": "partial",
+      "code_paths": [
+        "services/p2p-node/src/e2ee.rs",
+        "services/p2p-node/src/peer_auth.rs",
+        "services/quant-api/src/osiris_api/p2p_identity.py",
+        "services/quant-api/src/osiris_api/p2p_e2ee.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_p2p_e2ee.py",
+        "services/quant-api/tests/test_p2p_identity.py"
+      ],
+      "notes": "Crypto present; independent review external (#323).",
+      "paper_only": true
+    },
+    {
+      "id": 42,
+      "name": "Peer Trust, Quarantine & Revocation",
+      "status": "partial",
+      "code_paths": [
+        "services/p2p-node/src/peer_trust.rs",
+        "services/p2p-node/src/revocation.rs",
+        "scripts/p2p_peer_quarantine.py"
+      ],
+      "tests": [
+        "services/p2p-node/tests/peer_trust_policy.rs",
+        "services/p2p-node/tests/revocation_policy.rs"
+      ],
+      "notes": "Policy tested locally; multi-host revocation evidence external.",
+      "paper_only": true
+    },
+    {
+      "id": 43,
+      "name": "Delivery Receipts & Replay Protection",
+      "status": "partial",
+      "code_paths": [
+        "services/p2p-node/src/delivery_receipt.rs",
+        "services/quant-api/src/osiris_api/receipt_replay_gate.py",
+        "services/quant-api/src/osiris_api/recipient_receipt_ledger.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_receipt_replay_gate.py",
+        "services/quant-api/tests/test_recipient_receipt_ledger.py"
+      ],
+      "notes": "Receipt chain present; sustained relay evidence external.",
+      "paper_only": true
+    },
+    {
+      "id": 44,
+      "name": "Distributed State Reconciliation & Convergence",
+      "status": "partial",
+      "code_paths": [
+        "services/p2p-node/src/convergence.rs",
+        "services/quant-api/src/osiris_api/paper_convergence.py",
+        "services/quant-api/src/osiris_api/research_lab/network_convergence.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_r5_397_reconciliation.py",
+        "services/quant-api/tests/test_network_convergence_397_398_375_378.py"
+      ],
+      "notes": "Convergence wired (#397); cross-host state proof external.",
+      "paper_only": true
+    },
+    {
+      "id": 45,
+      "name": "Market Connectivity & Provider Routing",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/market_connectivity.py",
+        "services/quant-api/src/osiris_api/provider_router.py",
+        "services/quant-api/src/osiris_api/market_gateway.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_market_connectivity.py",
+        "services/quant-api/tests/test_provider_router.py"
+      ],
+      "notes": "Routing/fail-closed; licensed provider connectivity external.",
+      "paper_only": true
+    },
+    {
+      "id": 46,
+      "name": "Ultra-fast Feed Engine",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/ultra_fast_engine.py",
+        "services/quant-api/src/osiris_api/adapters/ultra_fast_feed.py",
+        "crates/native-feed/src/main.rs"
+      ],
+      "tests": [
+        "tests/test_ultra_fast_feed.py",
+        "crates/native-feed/tests/cli.rs"
+      ],
+      "notes": "Benchmark/engine present; production latency proof partial.",
+      "paper_only": true
+    },
+    {
+      "id": 47,
+      "name": "Stream Fleet & Symbol Normalization",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/stream_fleet.py",
+        "services/quant-api/src/osiris_api/stream_symbol_normalizer.py",
+        "services/quant-api/src/osiris_api/stream_watch.py",
+        "services/quant-api/src/osiris_api/keyless_stream_validation.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_stream_fleet.py",
+        "services/quant-api/tests/test_stream_symbol_normalizer.py",
+        "services/quant-api/tests/test_keyless_stream_validation.py"
+      ],
+      "notes": "Keyless streams validated; licensed streams external.",
+      "paper_only": true
+    },
+    {
+      "id": 48,
+      "name": "Anomaly Detection",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/ocean_anomaly.py",
+        "services/quant-api/src/osiris_api/advanced_intelligence.py",
+        "services/quant-api/src/osiris_api/feed_quality_gate.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_ocean_expansion.py",
+        "services/quant-api/tests/test_advanced_intelligence.py"
+      ],
+      "notes": "Diagnostics; labelled-event calibration partial.",
+      "paper_only": true
+    },
+    {
+      "id": 49,
+      "name": "Knowledge Graph & Event Correlation",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/event_correlation.py",
+        "services/quant-api/src/osiris_api/advanced_systems.py",
+        "services/quant-api/src/osiris_api/event_market_impact.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_event_correlation.py",
+        "services/quant-api/tests/test_aligned_event_impact.py"
+      ],
+      "notes": "Integrity/correlation diagnostics; full graph store partial.",
+      "paper_only": true
+    },
+    {
+      "id": 50,
+      "name": "Command Centre & Admin Operations",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/admin_centre.py",
+        "services/quant-api/src/osiris_api/control_plane/command_centre.py",
+        "apps/web/src/AdminCentre.tsx"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_command_centre_399.py",
+        "services/quant-api/tests/test_admin_centre_180.py"
+      ],
+      "notes": "Operator centre (#399); external ops acceptance partial.",
+      "paper_only": true
+    },
+    {
+      "id": 51,
+      "name": "Observability, Health & SRE",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/operator_health_gate.py",
+        "services/quant-api/src/osiris_api/control_plane/observability.py",
+        "services/quant-api/src/osiris_api/p2p_local_health.py",
+        "services/quant-api/src/osiris_api/delivery_metrics.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_operator_health_gate.py",
+        "services/quant-api/tests/test_delivery_metrics.py"
+      ],
+      "notes": "Health/metrics present; production SLO evidence partial.",
+      "paper_only": true
+    },
+    {
+      "id": 52,
+      "name": "Deployment Control Centre",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/control_plane/deployment.py",
+        "services/quant-api/src/osiris_api/research_lab/deploy.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_deployment_control_384.py"
+      ],
+      "notes": "Deployment controls (#384); production deploy authorization external.",
+      "paper_only": true
+    },
+    {
+      "id": 53,
+      "name": "Secrets & Key Management",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/control_plane/secrets.py",
+        "services/quant-api/src/osiris_api/secret_redaction.py",
+        "scripts/scan_committed_secrets.py",
+        "scripts/token_rotation.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_secrets_374_strike.py",
+        "services/quant-api/tests/test_secrets_key_management_416.py"
+      ],
+      "notes": "Redaction/rotation (#374); external KMS/custody partial.",
+      "paper_only": true
+    },
+    {
+      "id": 54,
+      "name": "Identity & Access Management (IAM)",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/control_plane/identity.py",
+        "services/quant-api/src/osiris_api/research_lab/iam.py",
+        "crates/risk-kernel/src/identity_session.rs"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_iam_373.py",
+        "services/quant-api/tests/test_r2_bug_hunt_identity_session.py"
+      ],
+      "notes": "IAM foundations (#373); enterprise IdP external.",
+      "paper_only": true
+    },
+    {
+      "id": 55,
+      "name": "Multi-tenancy, Marketplace & Billing",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/research_lab/tenancy.py",
+        "services/quant-api/src/osiris_api/research_lab/marketplace.py",
+        "services/quant-api/src/osiris_api/research_lab/platform414.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_epic_tenancy_414.py",
+        "services/quant-api/tests/test_team5_expansion_failclosed_414_415.py"
+      ],
+      "notes": "Tenancy/marketplace fail-closed; billing/treasury external (#414).",
+      "paper_only": true
+    },
+    {
+      "id": 56,
+      "name": "Federated & Distributed AI",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/research_lab/federated.py",
+        "services/quant-api/src/osiris_api/research_lab/distributed_training.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_epic_federated_415.py"
+      ],
+      "notes": "Research foundations (#415); distributed runtime partial.",
+      "paper_only": true
+    },
+    {
+      "id": 57,
+      "name": "Causal & Adversarial Research",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/research_lab/causal.py",
+        "services/quant-api/src/osiris_api/research_lab/adversarial.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_epic_causal_415.py",
+        "services/quant-api/tests/test_epic_adversarial_415.py"
+      ],
+      "notes": "Research diagnostics; validated causal claims not made.",
+      "paper_only": true
+    },
+    {
+      "id": 58,
+      "name": "Formal Methods & Invariants",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/research_lab/invariants.py",
+        "services/quant-api/src/osiris_api/research_lab/hardware_parity.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_epic_invariants_415.py"
+      ],
+      "notes": "Invariant checks; full formal verification partial.",
+      "paper_only": true
+    },
+    {
+      "id": 59,
+      "name": "Legacy Data Import & Migration",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/legacy_paper_import.py",
+        "scripts/legacy_paper_import.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_legacy_import_364.py"
+      ],
+      "notes": "Import code merged; real legacy DB + reviewer sign-off external (#364).",
+      "paper_only": true
+    },
+    {
+      "id": 60,
+      "name": "Transaction Cost Analysis (TCA)",
+      "status": "implemented",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/prod_services/tca_service.py",
+        "services/quant-api/src/osiris_api/research_lab/tca.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_r5_389_tca.py"
+      ],
+      "notes": "Paper/research TCA (#389); live fill TCA not applicable paper-only.",
+      "paper_only": true
+    },
+    {
+      "id": 61,
+      "name": "Safe Model Deployment & Rollback",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/model_release_gate.py",
+        "services/quant-api/src/osiris_api/model_risk_governance.py",
+        "services/quant-api/src/osiris_api/control_plane/deployment.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_model_release_gate.py",
+        "services/quant-api/tests/test_deployment_control_384.py"
+      ],
+      "notes": "Release gate present; no dedicated rollback module found (filename search) \u2014 explicit rollback is the gap.",
+      "paper_only": true
+    },
+    {
+      "id": 62,
+      "name": "Portfolio Accounting & Reconciliation",
+      "status": "implemented",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/durable_paper_ledger.py",
+        "services/quant-api/src/osiris_api/control_plane/accounting.py",
+        "services/quant-api/src/osiris_api/prod_services/reconcile_service.py",
+        "services/quant-api/src/osiris_api/research_lab/reconcile.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_paper_broker_reconciliation_416.py",
+        "services/quant-api/tests/test_r5_397_reconciliation.py",
+        "services/quant-api/tests/test_durable_paper_ledger.py"
+      ],
+      "notes": "Paper accounting/reconciliation; external broker statement external.",
+      "paper_only": true
+    },
+    {
+      "id": 63,
+      "name": "Network Path & Venue Intelligence",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/market_connectivity.py",
+        "services/quant-api/src/osiris_api/provider_router.py",
+        "services/p2p-node/src/peer_metrics.rs",
+        "services/p2p-node/src/net_guard.rs"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_market_connectivity.py",
+        "services/quant-api/tests/test_p2p_local_peer_metrics.py"
+      ],
+      "notes": "Path/peer metrics present; no dedicated venue-intelligence module (filename search).",
+      "paper_only": true
+    },
+    {
+      "id": 64,
+      "name": "Strategy Capacity Engine",
+      "status": "gap",
+      "code_paths": [
+        "scripts/check_p2p_capacity_evidence.py",
+        "services/quant-api/src/osiris_api/paper_depth_execution.py",
+        "services/quant-api/src/osiris_api/research_lab/liquidity.py"
+      ],
+      "tests": [
+        "scripts/test_check_p2p_capacity_evidence.py",
+        "services/quant-api/tests/test_liquidity_intelligence_396.py"
+      ],
+      "notes": "GAP: only P2P capacity evidence + depth/liquidity inputs; no strategy-capacity (AUM/participation decay) engine module found.",
+      "paper_only": true
+    },
+    {
+      "id": 65,
+      "name": "Independent Risk Governance",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/model_risk_governance.py",
+        "scripts/independent_paper_risk.py",
+        "crates/risk-kernel/src/lib.rs",
+        "services/quant-api/src/osiris_api/risk.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_model_risk_governance.py",
+        "scripts/test_independent_paper_risk.py",
+        "services/quant-api/tests/test_model_promotion_369.py"
+      ],
+      "notes": "Internal governance present; independent reviewer sign-off external (#369/#323).",
+      "paper_only": true
+    },
+    {
+      "id": 66,
+      "name": "Audit & Compliance Evidence Chain",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/phase15_audit_chain.py",
+        "services/quant-api/src/osiris_api/phase16_durable_audit.py",
+        "services/quant-api/src/osiris_api/phase17_audit_checkpoint.py",
+        "services/quant-api/src/osiris_api/phase18_audit_bundle.py",
+        "services/quant-api/src/osiris_api/audit_evidence.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_phase15_audit_chain.py",
+        "services/quant-api/tests/test_phase16_durable_audit.py",
+        "services/quant-api/tests/test_audit_evidence_416.py"
+      ],
+      "notes": "Tamper-evident chain/bundles; external checkpoint anchoring partial.",
+      "paper_only": true
+    },
+    {
+      "id": 67,
+      "name": "Alerting & Notifications",
+      "status": "partial",
+      "code_paths": [
+        "services/quant-api/src/osiris_api/admin_alert_store.py",
+        "services/quant-api/src/osiris_api/peer_metric_alerts.py",
+        "services/quant-api/src/osiris_api/delivery_metrics.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_peer_metric_alerts.py",
+        "services/quant-api/tests/test_delivery_metrics.py"
+      ],
+      "notes": "Alert store/rules present; external delivery channel evidence partial.",
+      "paper_only": true
+    },
+    {
+      "id": 68,
+      "name": "Backup & Disaster Recovery",
+      "status": "partial",
+      "code_paths": [
+        "scripts/encrypted_backup.py",
+        "scripts/recovery_drill_371.py",
+        "scripts/run_encrypted_dr_drill.py"
+      ],
+      "tests": [
+        "scripts/test_encrypted_backup_dr.py",
+        "services/quant-api/tests/test_recovery_drill_371_379_380.py",
+        "services/quant-api/tests/test_paper_service_dr_acceptance.py"
+      ],
+      "notes": "Encrypted backup/DR drills (#379); cross-host restore evidence external.",
+      "paper_only": true
+    },
+    {
+      "id": 69,
+      "name": "Security & Identity Verification",
+      "status": "partial",
+      "code_paths": [
+        "services/p2p-node/src/peer_auth.rs",
+        "services/quant-api/src/osiris_api/secret_redaction.py",
+        "scripts/scan_committed_secrets.py",
+        "services/quant-api/src/osiris_api/rust_trust_boundary.py"
+      ],
+      "tests": [
+        "services/quant-api/tests/test_security_verification_380.py",
+        "services/quant-api/tests/test_hidden_b_rust_trust_boundary.py",
+        "scripts/test_scan_committed_secrets.py"
+      ],
+      "notes": "Internal verification (#380); independent crypto/security review external (#323).",
+      "paper_only": true
+    },
+    {
+      "id": 70,
+      "name": "Release Governance & Gates",
+      "status": "partial",
+      "code_paths": [
+        "docs/release-gate-status.json",
+        "scripts/check_release_gate_status.py",
+        "scripts/check_release_readiness.py",
+        "services/quant-api/src/osiris_api/model_release_gate.py"
+      ],
+      "tests": [
+        "scripts/test_check_release_gate_status.py",
+        "services/quant-api/tests/test_release_recovery_gate.py"
+      ],
+      "notes": "Gate inventory/checkers present; remaining gates need external evidence (#348), not fabricated.",
+      "paper_only": true
+    }
+  ]
+}
