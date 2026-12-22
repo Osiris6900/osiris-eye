@@ -11,18 +11,18 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub fn historical_var(returns: &[f64], confidence: f64) -> Option<f64> {
-    // Non-finite returns are rejected, never sorted (partial_cmp on NaN
-    // would panic on unwrap).
+    // Non-finite returns are rejected, never sorted. total_cmp (not
+    // partial_cmp().unwrap()) so sorting can never panic on any input.
     if returns.is_empty() || returns.iter().any(|v| !v.is_finite())
         || !(0.0 < confidence && confidence < 1.0) { return None; }
-    let mut r = returns.to_vec(); r.sort_by(|a,b| a.partial_cmp(b).unwrap());
+    let mut r = returns.to_vec(); r.sort_by(|a,b| a.total_cmp(b));
     let idx = ((1.0 - confidence) * (r.len() - 1) as f64).floor() as usize;
     Some(-r[idx])
 }
 pub fn historical_es(returns: &[f64], confidence: f64) -> Option<f64> {
     if returns.is_empty() || returns.iter().any(|v| !v.is_finite())
         || !(0.0 < confidence && confidence < 1.0) { return None; }
-    let mut r = returns.to_vec(); r.sort_by(|a,b| a.partial_cmp(b).unwrap());
+    let mut r = returns.to_vec(); r.sort_by(|a,b| a.total_cmp(b));
     let k = ((1.0 - confidence) * r.len() as f64).ceil().max(1.0) as usize;
     // Tail sum can overflow to -inf for extreme finite returns; an
     // infinite ES must not reach a `es > limit` comparison as a pass.
@@ -209,11 +209,11 @@ pub fn quality_score(values:&[f64],fresh:&[bool],z:usize) -> bool {
     // std; max studentized deviation is (n-1)/sqrt(n), so z=4 can never
     // fire for n<=17). Add a median/MAD modified z-score check.
     let mut sorted=values.to_vec();
-    sorted.sort_by(|a,b|a.partial_cmp(b).unwrap());
+    sorted.sort_by(|a,b|a.total_cmp(b));
     let median=|s:&[f64]| if s.len()%2==1 {s[s.len()/2]} else {(s[s.len()/2-1]+s[s.len()/2])/2.0};
     let med=median(&sorted);
     let mut devs:Vec<f64>=values.iter().map(|v|(v-med).abs()).collect();
-    devs.sort_by(|a,b|a.partial_cmp(b).unwrap());
+    devs.sort_by(|a,b|a.total_cmp(b));
     let mad=median(&devs);
     let robust_outliers=if mad==0.0 {
         values.iter().filter(|v|**v!=med).count()
@@ -387,4 +387,10 @@ mod tests {
         assert!(super::brinson(&bm(&[("A",0.5)]),&bm(&[("A",1.0)]),&bm(&[("A",0.1)]),&bm(&[("A",0.08)])).0.is_nan());}
     #[test] fn es_overflow_fails_closed(){
         assert!(historical_es(&[-1e308,-1e308,-1e308],0.5).is_none());}
+    #[test] fn extreme_finite_inputs_never_panic(){
+        assert_eq!(historical_var(&[-1e308,1e308],0.95),Some(1e308));
+        assert!(historical_var(&[f64::NAN],0.95).is_none());
+        assert!(historical_es(&[f64::NAN],0.95).is_none());
+        assert!(!quality_score(&[1e308;10],&[true;10],4));
+        assert!(!quality_score(&[-1e308,1e308,-1e308,1e308],&[true;4],4));}
 }

@@ -1,3 +1,7 @@
+//! Production code must fail closed with errors, never panic on
+//! untrusted input: unwrap/expect are denied outside tests.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 mod rejection_log;
 mod peer_auth;
 mod peer_trust;
