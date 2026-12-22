@@ -7,7 +7,7 @@
     "pinned_action_uses": 136,
     "workflow_files": 21,
     "advisory_inputs_match_worktree": true,
-    "advisory_source_commit": "79c1a7142ff005d1d14c924c07ed8f2e7262ac41",
+    "advisory_source_commit": "df2ab1929d755041891d2c2b666451e23eda89bc",
     "sbom_marks_python_unresolved": false,
     "python_lock_schema": "osiris.python-deployment-lock.v1",
     "cargo_versions": {
