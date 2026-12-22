@@ -32,7 +32,19 @@ PYTHONPATH=services/quant-api/src python3 scripts/run_paper_dr_exercise.py \
 python3 scripts/verify_paper_dr_artifacts.py /tmp/osiris-paper-dr
 ```
 
-`--output-dir` is required on both DR exercise scripts and must be a
+Encrypted variant (AES-256-GCM, measured local RTO/RPO, no plaintext
+retained; still single-host sanity only):
+
+```bash
+python3 scripts/encrypted_backup.py keygen /tmp/osiris-backup.key
+PYTHONPATH=services/quant-api/src python3 scripts/run_encrypted_dr_drill.py \
+  --output-dir /tmp/osiris-enc-dr --key-file /tmp/osiris-backup.key \
+  --rto-target-s 60 --rpo-target-events 1
+python3 scripts/verify_encrypted_dr_artifacts.py /tmp/osiris-enc-dr \
+  --key-file /tmp/osiris-backup.key --require-key
+```
+
+`--output-dir` is required on the DR exercise scripts (including the encrypted drill) and must be a
 fresh directory outside the checkout (a reused directory is refused).
 They import `osiris_api`, so run with the quant-api package installed or
 `PYTHONPATH` set as above (CI installs it). The ledger exercise now
