@@ -12,3 +12,28 @@ Tests:
 
 - `python -m unittest discover -s scripts -p 'test_advanced_risk_signal_advisors.py'`
 - from `services/quant-api`: `python -m pytest -q tests/test_signal_conflict_resolver.py`
+
+## #391 policy v2 (`paper-signal-conflict-fail-closed-v2`)
+
+Priorities and risk overrides can only restrict a decision, never create
+one. If every signal carries an integer `priority` (0–1,000,000), the
+highest-priority signals must agree with the elected direction or the book
+is refused (`priority_conflict`); a partial priority book is refused
+(`inconsistent_priority`), and priority never outvotes an opposing book. An
+optional top-level `risk_override` (`veto` or `force_hold`, with id, reason,
+and an issued/expires window covering `as_of_ms`) always refuses the elected
+direction; a malformed, expired, or not-yet-active override also refuses —
+a supplied risk control is never silently ignored, and no override can elect
+buy or sell. Every record carries `record_sha256` binding its contents
+(`verify_decision_record`). `SignalConflictLedger` adds in-process
+idempotency (one `decision_id` binds one input hash; identical replays
+return the stored record, conflicting reuse is refused and chained) and a
+hash-chained audit trail (`verify_audit_chain`); it is bounded and fails
+closed at capacity rather than evicting history. The research-lab and
+prod-service confidence votes now require an explicit confidence (missing
+confidence never defaults to maximum), reject boolean/string numbers and
+unknown fields, and bound the book at 100 signals.
+
+This is still scaffolding, not closure: durable ledger storage, wiring of
+the ledger into a deployed path, and independent risk review of the
+conflict/priority/override policy remain external. Issue #391 stays open.

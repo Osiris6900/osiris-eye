@@ -9,6 +9,19 @@ ambiguous.
 Weights, confidences, and thresholds are `Decimal` values. Float inputs are
 rejected so binary rounding cannot decide a tie or a threshold.
 
+Priorities and risk overrides can only restrict a decision, never create
+one: when every signal carries a ``priority``, the highest-priority signals
+must agree with the elected direction or the book is refused, and an active
+``risk_override`` (``veto`` or ``force_hold``) always refuses the elected
+direction. A malformed, expired, or not-yet-active override is refused too;
+a supplied risk control is never silently ignored, and no override can elect
+``buy`` or ``sell``.
+
+Every record carries ``record_sha256`` binding its full contents.
+``SignalConflictLedger`` adds idempotency (one ``decision_id`` binds one
+input hash; replays return the stored record, conflicting reuse is refused)
+and a hash-chained audit trail verifiable with ``verify_audit_chain``.
+
 Nothing in this module submits an order or reads the live-execution switch.
 `live_execution_authorized` on every record is the literal false. A caller
 cannot opt into live trading by adding a field.
@@ -16,10 +29,12 @@ cannot opt into live trading by adding a field.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
 import re
+import threading
 from collections import Counter
 from decimal import (
     Context,
@@ -38,8 +53,9 @@ from typing import Any
 
 from .decimal_safety import bounded_decimal
 
-SCHEMA = "osiris.paper-signal-conflict.v1"
-POLICY_VERSION = "paper-signal-conflict-fail-closed-v1"
+SCHEMA = "osiris.paper-signal-conflict.v2"
+POLICY_VERSION = "paper-signal-conflict-fail-closed-v2"
+AUDIT_SCHEMA = "osiris.paper-signal-conflict-audit.v1"
 # Hardcoded off. The returned record assigns these literals again so a patched
 # constant cannot authorize a live order.
 LIVE_EXECUTION_AUTHORIZED = False
@@ -51,6 +67,9 @@ POLICY_VIEW = {
     "min_confidence": "0.5",
     "min_consensus_ratio": "0.67",
     "min_elected_effective_weight": "1",
+    "max_priority": 1000000,
+    "priority_policy": "highest_priority_must_agree_or_refuse",
+    "risk_override_policy": "restrict_only_never_elect",
 }
 MAX_SIGNALS = POLICY_VIEW["max_signals"]
 MIN_AGREEING_SIGNALS = POLICY_VIEW["min_agreeing_signals"]
@@ -62,9 +81,11 @@ MAX_DECIMAL_PLACES = 8
 MAX_COEFFICIENT_DIGITS = 18
 MAX_MS = 2**63 - 1
 MAX_PROVENANCE = 200
+MAX_PRIORITY = POLICY_VIEW["max_priority"]
+GENESIS_RECORD_SHA256 = "0" * 64
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
-_REQUEST_FIELDS = {"instrument", "as_of_ms", "signals", "decision_id"}
+_REQUEST_FIELDS = {"instrument", "as_of_ms", "signals", "decision_id", "risk_override"}
 _SIGNAL_FIELDS = {
     "strategy_id",
     "model_id",
@@ -75,7 +96,10 @@ _SIGNAL_FIELDS = {
     "issued_ms",
     "horizon_ms",
     "expires_ms",
+    "priority",
 }
+_RISK_OVERRIDE_FIELDS = {"override_id", "action", "reason", "issued_ms", "expires_ms"}
+_RISK_OVERRIDE_ACTIONS = {"veto", "force_hold"}
 _DIRECTIONS = {"buy", "sell", "hold"}
 _FRESHNESS_CODES = {"stale_signal", "signal_not_yet_valid"}
 _LIVE_FIELDS = {
@@ -236,6 +260,8 @@ def _closed_record(
     elected_ids: list[str],
     elected_weight: Decimal | None,
     total_weight: Decimal | None,
+    highest_priority: int | None = None,
+    risk_override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if reasons or resolution not in _DIRECTIONS:
         outcome = "refused"
@@ -247,7 +273,7 @@ def _closed_record(
         elected_text = _canonical_decimal(elected_weight) if elected_weight is not None else None
     total_text = _canonical_decimal(total_weight) if total_weight is not None else None
     dispositions = sorted(dispositions, key=_sort_key)
-    return {
+    record = {
         "schema": SCHEMA,
         "policy_version": POLICY_VERSION,
         "policy": dict(POLICY_VIEW),
@@ -262,11 +288,49 @@ def _closed_record(
         "elected_effective_weight": elected_text,
         "total_effective_weight": total_text,
         "signal_dispositions": dispositions,
+        "highest_priority": highest_priority,
+        "risk_override": risk_override,
         "live_execution_authorized": False,
         "live_execution_enabled": False,
         "orders_placed": 0,
         "paper_only": True,
     }
+    record["record_sha256"] = _record_sha256(record)
+    return record
+
+
+def _record_sha256(record: dict[str, Any]) -> str:
+    body = {key: value for key, value in record.items() if key != "record_sha256"}
+    raw = json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def verify_decision_record(record: object) -> bool:
+    """True only for an untampered record that still authorizes nothing live."""
+    if not isinstance(record, dict):
+        return False
+    if record.get("schema") != SCHEMA or record.get("policy_version") != POLICY_VERSION:
+        return False
+    if record.get("live_execution_authorized") is not False:
+        return False
+    if record.get("live_execution_enabled") is not False:
+        return False
+    if record.get("paper_only") is not True or record.get("orders_placed") != 0:
+        return False
+    outcome, resolution = record.get("resolution_outcome"), record.get("resolution")
+    if outcome == "refused" and resolution is not None:
+        return False
+    if outcome == "resolved" and resolution not in _DIRECTIONS:
+        return False
+    if outcome not in ("refused", "resolved"):
+        return False
+    digest = record.get("record_sha256")
+    if not isinstance(digest, str) or len(digest) != 64:
+        return False
+    try:
+        return _record_sha256(record) == digest
+    except (TypeError, ValueError):
+        return False
 
 
 def _catastrophic(inputs_sha256: str | None = None) -> dict[str, Any]:
@@ -418,6 +482,14 @@ def _parse_signal(
             reasons.append(_reason("invalid_weight", strategy_id=strategy_ok, index=index))
             weight = None
 
+    priority = None
+    if "priority" in signal:
+        candidate = signal.get("priority")
+        if isinstance(candidate, bool) or not isinstance(candidate, int) or not 0 <= candidate <= MAX_PRIORITY:
+            reasons.append(_reason("invalid_priority", strategy_id=strategy_ok, index=index))
+        else:
+            priority = candidate
+
     issued = horizon = expires = None
     if "issued_ms" not in signal:
         reasons.append(_reason("missing_timestamp", field="issued_ms", strategy_id=strategy_ok, index=index))
@@ -507,6 +579,7 @@ def _parse_signal(
         "issued_ms": issued,
         "horizon_ms": horizon,
         "expires_ms": expires,
+        "priority": priority,
         "index": index,
     }, reasons
 
@@ -533,13 +606,16 @@ def _disposition(signal: dict[str, Any], *, resolution: str | None) -> dict[str,
         state = "elected"
     else:
         state = "not_elected"
-    return {
+    row = {
         "strategy_id": signal["strategy_id"],
         "model_id": signal["model_id"],
         "direction": signal["direction"],
         "effective_weight": _canonical_decimal(signal["effective"]),
         "disposition": state,
     }
+    if signal.get("priority") is not None:
+        row["priority"] = signal["priority"]
+    return row
 
 
 def _consensus(
@@ -622,6 +698,109 @@ def _consensus(
     return reasons, resolution, elected_ids, elected_weight, total
 
 
+def _priority_reasons(
+    parsed: list[dict[str, Any]], resolution: str | None
+) -> tuple[list[dict[str, Any]], int | None]:
+    """Highest-priority signals must agree with the election, or refuse.
+
+    Priorities never elect a direction the consensus refused and never
+    outvote an opposing book; they only add refusals.
+    """
+    present = [signal["priority"] is not None for signal in parsed]
+    if not any(present):
+        return [], None
+    if not all(present):
+        return [_reason("inconsistent_priority")], None
+    highest = max(signal["priority"] for signal in parsed)
+    leaders = [signal for signal in parsed if signal["priority"] == highest]
+    leader_directions = sorted({signal["direction"] for signal in leaders})
+    if len(leader_directions) > 1:
+        return [
+            _reason(
+                "priority_conflict",
+                highest_priority=highest,
+                leader_strategy_ids=sorted(signal["strategy_id"] for signal in leaders),
+                leader_directions=leader_directions,
+            )
+        ], highest
+    if resolution is not None and leader_directions[0] != resolution:
+        return [
+            _reason(
+                "priority_conflict",
+                highest_priority=highest,
+                leader_strategy_ids=sorted(signal["strategy_id"] for signal in leaders),
+                leader_directions=leader_directions,
+                elected_direction=resolution,
+            )
+        ], highest
+    return [], highest
+
+
+def _risk_override(
+    request: dict[str, Any], as_of_ms: int | None
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Validate a supplied risk override. It can only restrict, never elect.
+
+    An active override refuses the elected direction. A malformed, expired,
+    or not-yet-active override also refuses: a supplied risk control is
+    never silently ignored, and ``force_buy``/``force_sell`` do not exist.
+    """
+    if "risk_override" not in request:
+        return [], None
+    override = request.get("risk_override")
+    if not isinstance(override, dict):
+        return [_reason("invalid_risk_override")], None
+    reasons: list[dict[str, Any]] = []
+    for key in sorted(set(override) - _RISK_OVERRIDE_FIELDS):
+        if key in _LIVE_FIELDS:
+            reasons.append(_reason("live_authorization_forbidden", field=key))
+        else:
+            reasons.append(_reason("unexpected_field", field=str(key)[:128]))
+    override_id = override.get("override_id")
+    if not _identifier(override_id):
+        reasons.append(_reason("invalid_risk_override_id"))
+        override_id = None
+    action = override.get("action")
+    if action not in _RISK_OVERRIDE_ACTIONS:
+        reasons.append(_reason("invalid_risk_override_action"))
+        action = None
+    reason_text = override.get("reason")
+    if _provenance_code(reason_text) is not None:
+        reasons.append(_reason("invalid_risk_override_reason"))
+        reason_text = None
+    issued = expires = None
+    for field in ("issued_ms", "expires_ms"):
+        if field not in override:
+            reasons.append(_reason("missing_timestamp", field=field))
+        else:
+            value, field_reason = _timestamp(override.get(field), field, None)
+            if field_reason:
+                reasons.append(field_reason)
+            elif field == "issued_ms":
+                issued = value
+            else:
+                expires = value
+    if issued is not None and expires is not None and expires < issued:
+        reasons.append(_reason("invalid_risk_override_window"))
+    summary = None
+    if override_id is not None and action is not None and reason_text is not None:
+        summary = {"override_id": override_id, "action": action, "reason": reason_text}
+    if reasons:
+        return reasons, summary
+    if as_of_ms is None or issued is None or expires is None or not issued <= as_of_ms <= expires:
+        return [
+            _reason(
+                "risk_override_not_active",
+                override_id=override_id,
+                issued_ms=issued,
+                expires_ms=expires,
+                as_of_ms=as_of_ms,
+            )
+        ], summary
+    code = "risk_override_veto" if action == "veto" else "risk_override_force_hold"
+    return [_reason(code, override_id=override_id)], summary
+
+
 def _resolve(request: object) -> dict[str, Any]:
     inputs_sha256 = _inputs_hash(request)
     if not isinstance(request, dict):
@@ -681,6 +860,10 @@ def _resolve(request: object) -> dict[str, Any]:
             if row is not None:
                 parsed.append(row)
 
+    # Kept apart from structural reasons so a risk override refuses the
+    # election without erasing the consensus evidence from the audit record.
+    override_reasons, override_summary = _risk_override(request, as_of_ms)
+
     signal_count = len(signals) if isinstance(signals, list) else -1
     hard = [reason for reason in reasons if reason.get("code") not in _FRESHNESS_CODES]
     fresh = [reason for reason in reasons if reason.get("code") in _FRESHNESS_CODES]
@@ -689,6 +872,7 @@ def _resolve(request: object) -> dict[str, Any]:
     total_weight: Decimal | None = None
     resolution: str | None = None
     elected_ids: list[str] = []
+    highest_priority: int | None = None
     if not structural and parsed:
         hard.extend(_identity_reasons(parsed))
         if not hard:
@@ -701,10 +885,22 @@ def _resolve(request: object) -> dict[str, Any]:
                 resolution = None
                 elected_ids, elected_weight, total_weight = [], None, None
             hard.extend(consensus_reasons)
-    reasons = hard + fresh
+            priority_reasons, highest_priority = _priority_reasons(
+                parsed, None if consensus_reasons else resolution
+            )
+            hard.extend(priority_reasons)
+    reasons = hard + fresh + override_reasons
     if reasons:
         resolution = None
         elected_ids = []
+
+    if (
+        highest_priority is None
+        and parsed
+        and len(parsed) == signal_count
+        and all(signal["priority"] is not None for signal in parsed)
+    ):
+        highest_priority = max(signal["priority"] for signal in parsed)
 
     dispositions = []
     if parsed and len(parsed) == (len(signals) if isinstance(signals, list) else -1):
@@ -722,6 +918,8 @@ def _resolve(request: object) -> dict[str, Any]:
         elected_ids=[] if reasons else elected_ids,
         elected_weight=None if reasons else elected_weight,
         total_weight=total_weight,
+        highest_priority=highest_priority,
+        risk_override=override_summary,
     )
 
 
@@ -744,3 +942,162 @@ def resolve_signal_conflicts(request: object) -> dict[str, Any]:
     decision["orders_placed"] = 0
     decision["paper_only"] = True
     return decision
+
+
+def _audit_sha256(envelope: dict[str, Any]) -> str:
+    body = {
+        key: envelope[key]
+        for key in (
+            "schema",
+            "audit_sequence",
+            "decision_id",
+            "inputs_sha256",
+            "previous_record_sha256",
+            "record_sha256",
+        )
+    }
+    raw = json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def verify_audit_chain(envelopes: object) -> dict[str, Any]:
+    """Verify sequence, hash linkage, and every decision record in a chain."""
+    reasons: list[str] = []
+    if not isinstance(envelopes, list):
+        return {"valid": False, "records_checked": 0, "reasons": ["invalid_audit_chain"]}
+    previous = GENESIS_RECORD_SHA256
+    for position, envelope in enumerate(envelopes, start=1):
+        if not isinstance(envelope, dict) or envelope.get("schema") != AUDIT_SCHEMA:
+            reasons.append("invalid_audit_envelope")
+            continue
+        if envelope.get("audit_sequence") != position:
+            reasons.append("audit_sequence_gap")
+        if envelope.get("previous_record_sha256") != previous:
+            reasons.append("audit_chain_broken")
+        decision = envelope.get("decision")
+        if not verify_decision_record(decision):
+            reasons.append("decision_record_invalid")
+        elif (
+            envelope.get("decision_id") != decision.get("decision_id")
+            or envelope.get("inputs_sha256") != decision.get("inputs_sha256")
+            or envelope.get("record_sha256") != decision.get("record_sha256")
+        ):
+            reasons.append("audit_decision_mismatch")
+        try:
+            if _audit_sha256(envelope) != envelope.get("audit_sha256"):
+                reasons.append("audit_hash_mismatch")
+        except (KeyError, TypeError, ValueError):
+            reasons.append("audit_hash_mismatch")
+        record_digest = envelope.get("record_sha256")
+        previous = record_digest if isinstance(record_digest, str) else previous
+    return {
+        "valid": not reasons,
+        "records_checked": len(envelopes),
+        "reasons": sorted(set(reasons)),
+    }
+
+
+class SignalConflictLedger:
+    """Idempotent, hash-chained audit ledger over the paper resolver.
+
+    One ``decision_id`` binds exactly one input hash: an identical replay
+    returns the stored record, and conflicting reuse is refused (and the
+    refusal itself is chained). The ledger is bounded and fails closed at
+    capacity instead of evicting audit history. It is in-process only;
+    durable storage and independent review remain external.
+    """
+
+    def __init__(self, max_records: int = 1024) -> None:
+        if isinstance(max_records, bool) or not isinstance(max_records, int) or not 1 <= max_records <= 100000:
+            raise ValueError("invalid_ledger_capacity")
+        self._max_records = max_records
+        self._lock = threading.Lock()
+        self._by_decision_id: dict[str, dict[str, Any]] = {}
+        self._envelopes: list[dict[str, Any]] = []
+
+    def _append(self, decision: dict[str, Any]) -> dict[str, Any]:
+        envelope = {
+            "schema": AUDIT_SCHEMA,
+            "audit_sequence": len(self._envelopes) + 1,
+            "decision_id": decision.get("decision_id"),
+            "inputs_sha256": decision.get("inputs_sha256"),
+            "previous_record_sha256": (
+                self._envelopes[-1]["record_sha256"] if self._envelopes else GENESIS_RECORD_SHA256
+            ),
+            "record_sha256": decision.get("record_sha256"),
+            "decision": copy.deepcopy(decision),
+            "replayed": False,
+        }
+        envelope["audit_sha256"] = _audit_sha256(envelope)
+        self._envelopes.append(envelope)
+        return copy.deepcopy(envelope)
+
+    def _refusal(self, request: object, code: str, decision_id: str | None) -> dict[str, Any]:
+        return _closed_record(
+            inputs_sha256=_inputs_hash(request),
+            instrument=None,
+            as_of_ms=None,
+            decision_id=decision_id,
+            reasons=[_reason(code)],
+            dispositions=[],
+            resolution=None,
+            elected_ids=[],
+            elected_weight=None,
+            total_weight=None,
+        )
+
+    def resolve(self, request: object) -> dict[str, Any]:
+        """Resolve idempotently; never authorizes a live order."""
+        decision_id = request.get("decision_id") if isinstance(request, dict) else None
+        if not _identifier(decision_id):
+            decision = self._refusal(request, "missing_or_invalid_decision_id", None)
+            return {
+                "schema": AUDIT_SCHEMA,
+                "audit_sequence": None,
+                "decision_id": None,
+                "inputs_sha256": decision["inputs_sha256"],
+                "previous_record_sha256": None,
+                "record_sha256": decision["record_sha256"],
+                "audit_sha256": None,
+                "decision": decision,
+                "replayed": False,
+            }
+        decision = resolve_signal_conflicts(request)
+        with self._lock:
+            stored = self._by_decision_id.get(decision_id)
+            if stored is not None:
+                if stored["inputs_sha256"] == decision["inputs_sha256"]:
+                    replay = copy.deepcopy(stored)
+                    replay["replayed"] = True
+                    return replay
+                if len(self._envelopes) >= self._max_records:
+                    conflict = self._refusal(request, "ledger_capacity_exceeded", decision_id)
+                    return {**self._unappended(conflict)}
+                conflict = self._refusal(request, "decision_id_conflict", decision_id)
+                return self._append(conflict)
+            if len(self._envelopes) >= self._max_records:
+                refused = self._refusal(request, "ledger_capacity_exceeded", decision_id)
+                return self._unappended(refused)
+            envelope = self._append(decision)
+            self._by_decision_id[decision_id] = copy.deepcopy(envelope)
+            return envelope
+
+    def _unappended(self, decision: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "schema": AUDIT_SCHEMA,
+            "audit_sequence": None,
+            "decision_id": decision.get("decision_id"),
+            "inputs_sha256": decision["inputs_sha256"],
+            "previous_record_sha256": None,
+            "record_sha256": decision["record_sha256"],
+            "audit_sha256": None,
+            "decision": decision,
+            "replayed": False,
+        }
+
+    def records(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return copy.deepcopy(self._envelopes)
+
+    def verify(self) -> dict[str, Any]:
+        return verify_audit_chain(self.records())
