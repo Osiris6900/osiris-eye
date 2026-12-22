@@ -32,23 +32,33 @@ live order.
    or `OSIRIS_RUST_KILL_SWITCH_REQUIRED=1` with no binary all read as
    engaged. Unconfigured keeps legacy Python-only behaviour and says
    so in `rust_kill_switch_status()`.
-2. **Exact decimal veto** (`_decimal_risk_reason`,
-   `_adverse_daily_pnl` in `paper_execution.py`): exact
-   Fraction/Decimal re-check of notional/position/gross/daily-loss
-   (incl. adverse unrealized) after the float gate approves. Highest
-   remaining value, but exact rational arithmetic in Rust needs a
-   bignum decision (no new dependency taken here); the float kernel
-   plus this veto stay until that is made.
-3. **Mark-freshness window** (`_fresh`, `_symbol_mark_fresh`):
-   age/skew bounds from persisted account config. Pure and small;
-   next bounded candidate after the decimal veto decision.
-4. **Fill-time cash/position sufficiency** (`_execution_reject`,
-   reserved cash/qty checks): exact Decimal comparisons against the
-   ledger; same bignum question as (2).
-5. **Reference-price deviation** (`_reference_price_reason`) and
-   **instrument-master assessment** (`instrument_decision`): policy
-   plus catalog data; the catalog stays Python, the deviation bound
-   could move with (3).
+2. **Exact decimal veto + mark freshness + fill-time cash/position
+   + reference-price deviation** (migrated): `exact_risk.rs` decides
+   all four with exact scaled-integer arithmetic over a small
+   sign-magnitude bignum (no floats, no new dependency), pinned to
+   the Python mirror in `osiris_api.rust_exact_risk` by
+   `tests/exact_risk_conformance.csv`. The digest-pinned
+   `risk-veto-eval` bridge is wired into `_decide_pretrade`, so
+   authorize, submit and fill all pass through it; disagreement, a
+   broken binary, or `OSIRIS_RUST_EXACT_RISK_REQUIRED=1` with no
+   binary vetoes. Unconfigured keeps legacy Python-only behaviour
+   and says so in `rust_exact_risk_status()` -- deployment must pin
+   the binary and set REQUIRED=1 for the Rust authority to be
+   mandatory. The adverse-unrealized daily-loss re-check
+   (`_adverse_daily_pnl`) and instrument-master catalog assessment
+   stay Python: stateful book aggregation and catalog data, not a
+   pure decision.
+3. **Paper-broker credential gateway** (migrated):
+   `broker_gateway.rs` + `paper-broker-gateway` binary hold the
+   Alpaca PAPER credential in an operator-owned 0600 file that only
+   Rust reads; Python receives at most a truncated fingerprint and
+   cannot solely approve -- an operator-issued, single-use,
+   order-fingerprint-bound approval token (MAC keyed by the
+   credential secret, consumed against a durable fsynced ledger) is
+   required per submission, and Rust itself POSTs to the hardcoded
+   paper origin. `OSIRIS_PAPER_BROKER_GATEWAY_REQUIRED=1` refuses
+   the legacy credentials-in-Python broker constructor. No live
+   origin exists to configure.
 
 ## Stays Python, and why
 

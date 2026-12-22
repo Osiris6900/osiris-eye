@@ -10,6 +10,11 @@ from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from urllib.parse import quote, urlencode
 
+from ..paper_broker_gateway import (
+    gateway_broker_request,
+    gateway_submit_paper_order,
+    paper_broker_gateway_status,
+)
 from ..paper_execution import authorize_paper_submission
 from ..risk import RiskLimits
 from .database import Database, digest, identifier
@@ -122,9 +127,27 @@ def money(value: object, *, positive: bool = True) -> Decimal:
 class AlpacaPaperBroker:
     ORIGIN = "https://paper-api.alpaca.markets"
 
-    def __init__(self, db: Database, credentials: dict, *, enabled: bool = False, transport=None):
+    def __init__(self, db: Database, credentials: dict | None = None, *,
+                 enabled: bool = False, transport=None, gateway: bool = False):
+        """Legacy mode holds the paper credential in Python. Gateway
+        mode (``gateway=True``) never does: the digest-pinned Rust
+        gateway reads the credential file itself and Python must
+        present an operator-issued single-use approval token per
+        submission. ``OSIRIS_PAPER_BROKER_GATEWAY_REQUIRED=1`` refuses
+        the legacy constructor outright."""
         self.db, self.enabled, self.transport = db, enabled is True, transport or HttpJson()
-        if (is_placeholder_secret(credentials.get("key"))
+        self.gateway = gateway is True
+        if self.gateway:
+            if credentials is not None:
+                raise ValueError("paper_credentials_must_not_enter_python")
+            if not paper_broker_gateway_status()["configured"]:
+                raise ValueError("paper_broker_gateway_unavailable")
+            self.headers = {}
+            return
+        if paper_broker_gateway_status()["required"]:
+            raise ValueError("paper_broker_gateway_required")
+        if (not isinstance(credentials, dict)
+                or is_placeholder_secret(credentials.get("key"))
                 or is_placeholder_secret(credentials.get("secret"))):
             raise ValueError("paper_credentials_required")
         self.headers = {
@@ -135,6 +158,10 @@ class AlpacaPaperBroker:
     def _request(self, method: str, path: str, body=None):
         if not self.enabled:
             raise ValueError("paper_broker_not_enabled")
+        if self.gateway:
+            # Lookup/cancel only; submission goes through the token
+            # path in submit(). Rust refuses every other path.
+            return gateway_broker_request(method, path)
         return self.transport.request(method, self.ORIGIN + path, headers=self.headers, body=body)
 
     def submit(
@@ -147,6 +174,7 @@ class AlpacaPaperBroker:
         daily_pnl: float,
         kill_switch: bool = True,
         fresh: bool = False,
+        approval_token: dict | None = None,
     ):
         if not isinstance(order, dict) or set(order) != {
             "client_order_id", "symbol", "side", "quantity", "limit_price",
@@ -172,6 +200,13 @@ class AlpacaPaperBroker:
         if not self.enabled:
             raise ValueError("paper_broker_not_enabled")
         fingerprint = digest(order)
+        if self.gateway and (
+                not isinstance(approval_token, dict)
+                or approval_token.get("order_fingerprint") != fingerprint):
+            # Python cannot solely approve: no operator token bound to
+            # this exact order, no submission. Checked before the
+            # submitting record so a missing token cannot wedge it.
+            raise ValueError("approval_token_required")
         with self.db.transaction() as conn:
             row = conn.execute(
                 "SELECT body FROM cp_documents WHERE collection='broker-orders' AND id=?",
@@ -203,7 +238,13 @@ class AlpacaPaperBroker:
             "time_in_force": "day",
         }
         try:
-            response = self._request("POST", "/v2/orders", body)
+            if self.gateway:
+                authorized, gateway_reason, response = gateway_submit_paper_order(
+                    approval_token, fingerprint, body)
+                if not authorized or response is None:
+                    raise ValueError(gateway_reason)
+            else:
+                response = self._request("POST", "/v2/orders", body)
             validate_broker_snapshot(order, response)
         except Exception:  # noqa: BLE001 - any send failure leaves an uncertain broker outcome
             raise ValueError("order_outcome_unknown_reconcile_first") from None
