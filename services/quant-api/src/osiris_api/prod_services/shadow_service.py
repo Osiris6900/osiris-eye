@@ -11,9 +11,11 @@ def _levels(book, key):
     raw = book.get(key, [])
     if not isinstance(raw, (list, tuple)):
         raise ValueError(f"{key} must be a sequence of prices")
+    if len(raw) > 10000:
+        raise ValueError("book side exceeds 10000 levels")
     levels = []
     for value in raw:
-        if isinstance(value, bool):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError("book levels must be numeric")
         price = float(value)
         if not math.isfinite(price) or price <= 0:
@@ -26,10 +28,11 @@ def shadow_with_book(side: str, qty: float, book: dict,
                      slippage_bps: float = 2.0) -> dict:
     if side not in ("buy", "sell"):
         raise ValueError("side must be buy/sell")
-    if isinstance(qty, bool) or not math.isfinite(float(qty)) or float(qty) <= 0:
+    if isinstance(qty, bool) or not isinstance(qty, (int, float)) \
+            or not math.isfinite(qty) or qty <= 0:
         raise ValueError("qty must be finite and positive")
     if isinstance(slippage_bps, bool) or not isinstance(slippage_bps, (int, float)) \
-            or not math.isfinite(slippage_bps) or slippage_bps < 0:
+            or not math.isfinite(slippage_bps) or not 0 <= slippage_bps <= 10000:
         raise ValueError("slippage_bps must be finite and non-negative")
     if not isinstance(book, dict):
         raise ValueError("book must be a dict with asks/bids")
@@ -45,6 +48,8 @@ def shadow_with_book(side: str, qty: float, book: dict,
     if not math.isfinite(fill) or fill <= 0:
         raise ValueError("slippage produces a non-positive fill price")
     mid = (best_ask + best_bid) / 2
+    if not math.isfinite(fill * float(qty)) or not math.isfinite(mid):
+        raise ValueError("fill notional overflow")
     return {"fill_price": fill, "reference_price": reference,
             "best_bid": best_bid, "best_ask": best_ask,
             "spread_bps": (best_ask - best_bid) / mid * 1e4,

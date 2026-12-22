@@ -61,6 +61,18 @@ def _normalized_ticks(ticks: object) -> list[dict]:
 
 def _validated_run(value: object, run_id: str) -> dict:
     body = _sealed(value, "shadow_run_sha256", "shadow_run_digest_mismatch")
+    run_keys = {
+        "run_id", "input_sha256", "policy", "configuration", "event_times_ms",
+        "initial_equity", "final_equity", "cash", "quantity", "fees", "pnl",
+        "equity", "fills", "risk_halted", "signal_alignment", "broker_orders",
+        "live_execution",
+    }
+    # live_trading_authorized is required False when present (newer records);
+    # any other extra key (e.g. an injected authorization flag) fails closed.
+    if set(body) not in (run_keys, run_keys | {"live_trading_authorized"}) or (
+        "live_trading_authorized" in body and body["live_trading_authorized"] is not False
+    ):
+        raise ValueError("invalid_shadow_run")
     try:
         configuration = body["configuration"]
         if set(configuration) != {
@@ -94,12 +106,51 @@ def _validated_run(value: object, run_id: str) -> dict:
             or money(body["cash"], positive=False) < 0
             or money(body["quantity"], positive=False) < 0
             or money(body["fees"], positive=False) < 0
+            or any(money(item, positive=False) < 0 for item in equity)
+            or money(equity[0], positive=False) != initial
             or not isinstance(body["fills"], list)
             or type(body["risk_halted"]) is not bool
             or body["signal_alignment"] != "previous_tick_target"
             or type(body["broker_orders"]) is not int
             or body["broker_orders"] != 0
             or body["live_execution"] is not False
+        ):
+            raise ValueError("invalid_shadow_run")
+        # Bind fills to cash/quantity/fees: a resealed record whose fills do
+        # not reconcile with the ledger fields is rejected, not trusted.
+        tolerance = max(Decimal(1), initial) * Decimal("1e-12")
+        position = Decimal(0)
+        spent = Decimal(0)
+        total_fees = Decimal(0)
+        previous_fill_time = -1
+        for fill in body["fills"]:
+            if not isinstance(fill, dict) or set(fill) != {
+                "event_ms", "quantity", "price", "fee",
+            }:
+                raise ValueError("invalid_shadow_run")
+            stamp = fill["event_ms"]
+            fill_qty = money(fill["quantity"], positive=False)
+            fill_price = money(fill["price"])
+            fill_fee = money(fill["fee"], positive=False)
+            if (
+                type(stamp) is not int
+                or stamp <= previous_fill_time
+                or stamp not in event_times
+                or fill_qty == 0
+                or fill_fee < 0
+                or abs(fill_fee - abs(fill_qty * fill_price) * fee_rate) > tolerance
+            ):
+                raise ValueError("invalid_shadow_run")
+            position += fill_qty
+            if position < 0:
+                raise ValueError("invalid_shadow_run")
+            spent += fill_qty * fill_price + fill_fee
+            total_fees += fill_fee
+            previous_fill_time = stamp
+        if (
+            abs(position - money(body["quantity"], positive=False)) > tolerance
+            or abs(total_fees - money(body["fees"], positive=False)) > tolerance
+            or abs(initial - spent - money(body["cash"], positive=False)) > tolerance
         ):
             raise ValueError("invalid_shadow_run")
     except (KeyError, TypeError, ValueError, ArithmeticError):
@@ -125,12 +176,13 @@ def _comparison_request(payload: object) -> dict:
     if not isinstance(observations, list) or not 2 <= len(observations) <= MAX_COMPARISON_ROWS:
         raise ValueError("invalid_paper_observations")
     normalized = []
+    previous_event_ms = -1
     for observation in observations:
         if (
             not isinstance(observation, dict)
             or set(observation) != {"event_ms", "available_ms", "equity", "source_sha256"}
             or type(observation["event_ms"]) is not int
-            or observation["event_ms"] < 0
+            or observation["event_ms"] <= previous_event_ms
             or type(observation["available_ms"]) is not int
             or observation["available_ms"] < observation["event_ms"]
             or observation["available_ms"] > request["comparison_as_of_ms"]
@@ -141,6 +193,7 @@ def _comparison_request(payload: object) -> dict:
             equity = money(observation["equity"], positive=False)
         except ValueError:
             raise ValueError("invalid_paper_observations") from None
+        previous_event_ms = observation["event_ms"]
         normalized.append(
             {
                 "event_ms": observation["event_ms"],
@@ -160,6 +213,19 @@ def _comparison_fingerprint(comparison_id: str, actor: str, request: dict) -> st
 
 def _validated_comparison(value: object, comparison_id: str) -> dict:
     body = _sealed(value, "comparison_sha256", "shadow_comparison_digest_mismatch")
+    comparison_keys = {
+        "comparison_id", "actor", "input_sha256", "policy", "request", "run_id",
+        "shadow_run_sha256", "rows", "initial_equity", "final_shadow_equity",
+        "final_paper_equity", "shadow_pnl", "paper_pnl", "final_difference",
+        "max_absolute_difference", "paper_evidence",
+        "independent_paper_verification", "execution_authorized", "live_execution",
+    }
+    if set(body) not in (
+        comparison_keys, comparison_keys | {"live_trading_authorized"}
+    ) or (
+        "live_trading_authorized" in body and body["live_trading_authorized"] is not False
+    ):
+        raise ValueError("invalid_shadow_comparison")
     try:
         request = _comparison_request(body["request"])
         rows = body["rows"]
@@ -254,15 +320,23 @@ class ShadowService:
             return old
         initial, quantity, fees = cash, Decimal(0), Decimal(0)
         pending_target, fills, equity, halted = 0, [], [], False
+        # daily_loss_limit is per UTC day: baseline is prior day's closing
+        # equity (initial cash on day one); the halt latches for that day
+        # only, while risk_halted records that a halt ever occurred.
+        day, day_baseline, halted_today, previous_equity = None, initial, False, initial
         for tick in normalized_ticks:
             stamp, target = tick["event_ms"], tick["target"]
             price = money(tick["price"])
             current_equity = cash + quantity * price
-            if current_equity - initial <= -stop:
-                halted = True
+            tick_day = stamp // 86_400_000
+            if day is not None and tick_day != day:
+                day_baseline, halted_today = previous_equity, False
+            day = tick_day
+            if current_equity - day_baseline <= -stop:
+                halted = halted_today = True
             # Execution uses the PREVIOUS observation's target, avoiding same-tick lookahead.
             desired = (
-                min(cap, current_equity) / price if pending_target and not halted else Decimal(0)
+                min(cap, current_equity) / price if pending_target and not halted_today else Decimal(0)
             )
             delta = desired - quantity
             if delta > 0:
@@ -281,6 +355,7 @@ class ShadowService:
                     }
                 )
             equity.append(str(cash + quantity * price))
+            previous_equity = cash + quantity * price
             pending_target = target
         result = {
             "run_id": run_id,
@@ -305,6 +380,7 @@ class ShadowService:
             "signal_alignment": "previous_tick_target",
             "broker_orders": 0,
             "live_execution": False,
+            "live_trading_authorized": False,
         }
         result["shadow_run_sha256"] = digest(result)
         with self.db.transaction() as conn:
@@ -340,12 +416,32 @@ class ShadowService:
             "equity_differences": [str(d) for d in differences],
             "max_absolute_difference": str(max(abs(d) for d in differences)),
             "execution_authorized": False,
+            "live_execution": False,
+            "live_trading_authorized": False,
         }
+
+    def _verify_comparison_against_run(self, comparison: dict, run: dict | None = None) -> dict:
+        # Rows must reproduce the sealed run's equity exactly; a resealed
+        # comparison with fabricated shadow equity fails closed on read.
+        run = run if run is not None else self.get_run(comparison["run_id"])
+        if (
+            run is None
+            or run["shadow_run_sha256"] != comparison["shadow_run_sha256"]
+            or [row["shadow_equity"] for row in comparison["rows"]]
+            != [_decimal_text(money(value, positive=False)) for value in run["equity"]]
+            or money(comparison["initial_equity"]) != money(run["initial_equity"])
+        ):
+            raise ValueError("shadow_comparison_run_mismatch")
+        return comparison
 
     def get_comparison(self, comparison_id: str) -> dict | None:
         comparison_id = identifier(comparison_id)
         item = self.db.get(COMPARISONS, comparison_id)
-        return None if item is None else _validated_comparison(item["value"], comparison_id)
+        if item is None:
+            return None
+        return self._verify_comparison_against_run(
+            _validated_comparison(item["value"], comparison_id)
+        )
 
     def create_comparison(self, comparison_id: str, actor: str, payload: object) -> dict:
         comparison_id, actor = identifier(comparison_id), identifier(actor)
@@ -404,6 +500,7 @@ class ShadowService:
             "independent_paper_verification": False,
             "execution_authorized": False,
             "live_execution": False,
+            "live_trading_authorized": False,
         }
         comparison["comparison_sha256"] = digest(comparison)
         with self.db.transaction() as conn:
@@ -412,7 +509,11 @@ class ShadowService:
                 (COMPARISONS, comparison_id),
             ).fetchone()
             if row is not None:
-                stored = _validated_comparison(json.loads(row["body"]), comparison_id)
+                # Reuse the pre-transaction run: a fresh read would contend
+                # with this transaction's write lock. Runs are immutable.
+                stored = self._verify_comparison_against_run(
+                    _validated_comparison(json.loads(row["body"]), comparison_id), run
+                )
                 if stored["input_sha256"] != input_sha256:
                     raise ValueError("shadow_comparison_id_conflict")
                 return {"comparison": stored, "replayed": True, "live_execution": False}
