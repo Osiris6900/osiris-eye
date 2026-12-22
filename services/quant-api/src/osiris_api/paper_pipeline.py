@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import paper_execution as execution
 from .market_gateway import MarketDataGateway, MarketDataUnavailable, parse_market_time
 from .paper_pipeline_status import record_pipeline_run
+from .paper_execution_realism import assumption_floor_check
 from .paper_workflow import evaluate_paper_workflow
 from .public_market_data import CoinbasePublicMarketDataAdapter, KrakenPublicMarketDataAdapter
 from .risk import RiskLimits
@@ -264,6 +265,14 @@ def run_paper_pipeline(
             "fill_assumption": (
                 "adverse_fixed_bps_from_closed_candle"
                 if slippage else "closed_candle_close_no_slippage"
+            ),
+            # #370 disclosure: zero/low caller fee or slippage is flagged
+            # against the uncalibrated conservative crypto floor, never
+            # presented as calibrated venue economics.
+            "realism": assumption_floor_check(
+                asset_class="crypto", fee=str(cost),
+                notional=str(qty * Decimal(execution_price)),
+                slippage_bps=str(slippage),
             ),
         },
         "strategy": {"id": strategy_id, "type": "momentum", "lookback": lookback,
