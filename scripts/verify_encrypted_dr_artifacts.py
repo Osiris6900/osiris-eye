@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -79,13 +80,20 @@ def verify(directory: Path, key: bytes | None = None) -> list[str]:
             errors.append("backup_not_encrypted_format")
         if hashlib.sha256(blob).hexdigest() != report.get("backup_sha256"):
             errors.append("digest_mismatch_backup")
+    for field in ("rto_target_s_declared", "rpo_target_events_declared"):
+        value = report.get(field)
+        if value is not None and (
+                not isinstance(value, (int, float))
+                or isinstance(value, bool)
+                or not math.isfinite(value) or value < 0):
+            errors.append("invalid_" + field)
     if report.get("backup_plaintext_sha256") != report.get(
             "restored_plaintext_sha256"):
         errors.append("backup_restore_plaintext_digest_mismatch")
     # RTO/RPO arithmetic must be internally consistent, never negative.
     fills = (report.get("fills_at_backup"), report.get("fills_before_failure"),
              report.get("fills_restored"))
-    if not all(isinstance(f, int) and f >= 0 for f in fills):
+    if not all(type(f) is int and f >= 0 for f in fills):
         errors.append("invalid_fill_counts")
     elif report.get("rpo_measured_events_local_only") != fills[1] - fills[2]:
         errors.append("rpo_event_arithmetic_mismatch")
@@ -94,7 +102,7 @@ def verify(directory: Path, key: bytes | None = None) -> list[str]:
     for field in ("rto_measured_s_local_only", "rpo_measured_time_s_local_only"):
         value = report.get(field)
         if not isinstance(value, (int, float)) or isinstance(value, bool) \
-                or value < 0:
+                or not math.isfinite(value) or value < 0:
             errors.append("invalid_" + field)
     expected_lines = "".join(
         f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n"

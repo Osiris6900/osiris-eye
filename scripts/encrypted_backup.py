@@ -31,11 +31,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import struct
 import sys
 import tempfile
+from urllib.request import pathname2url
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -47,6 +49,12 @@ KEY_ENV = "OSIRIS_BACKUP_KEY"
 NONCE_LEN = 12
 MAX_HEADER_LEN = 65536
 SQLITE_MAGIC = b"SQLite format 3\x00"
+_HEADER_KEYS = {
+    "schema", "cipher", "key_id", "created_at_utc", "source_name",
+    "plaintext_sha256", "plaintext_size", "live_trading_authorized",
+}
+_HEX16 = re.compile(r"[0-9a-f]{16}\Z")
+_HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 
 
 class BackupError(RuntimeError):
@@ -78,12 +86,29 @@ def load_key(key_file: Path | None = None) -> bytes:
     """Load the 32-byte key from a file (must not be group/world readable)
     or from the environment. Never from argv."""
     if key_file is not None:
-        if key_file.is_symlink() or not key_file.is_file():
-            raise BackupError("backup_key_file_missing_or_symlink")
-        mode = stat.S_IMODE(key_file.stat().st_mode)
-        if mode & 0o077:
-            raise BackupError("backup_key_file_permissions_too_open")
-        return _decode_key_material(key_file.read_text(encoding="utf-8"))
+        # Open once with O_NOFOLLOW and check the opened inode: a path
+        # swapped for a symlink / world-readable file between a stat()
+        # check and read_text() must not be honoured.
+        try:
+            fd = os.open(key_file, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except OSError as exc:
+            raise BackupError("backup_key_file_missing_or_symlink") from exc
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise BackupError("backup_key_file_missing_or_symlink")
+            if stat.S_IMODE(info.st_mode) & 0o077:
+                raise BackupError("backup_key_file_permissions_too_open")
+            raw_bytes = os.read(fd, 4097)
+            if len(raw_bytes) > 4096:
+                raise BackupError("backup_key_file_too_large")
+        finally:
+            os.close(fd)
+        try:
+            return _decode_key_material(raw_bytes.decode("utf-8"))
+        except UnicodeDecodeError as exc:
+            raise BackupError(
+                "backup_key_must_be_32_bytes_hex_or_base64") from exc
     raw = os.environ.get(KEY_ENV, "")
     if not raw:
         raise BackupError("backup_key_missing")
@@ -102,7 +127,19 @@ def _atomic_write(dest: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, dest)
+        # link() fails if dest appeared since the exists() check above;
+        # os.replace() would silently overwrite that racing file.
+        try:
+            os.link(tmp, dest)
+        except FileExistsError as exc:
+            raise BackupError(
+                "destination_exists_refusing_overwrite") from exc
+        tmp.unlink()
+        dir_fd = os.open(dest.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -153,9 +190,34 @@ def _parse(blob: bytes) -> tuple[dict, bytes, bytes]:
         raise BackupError("unsupported_backup_schema_or_cipher")
     if header.get("live_trading_authorized") is not False:
         raise BackupError("live_trading_flag_not_false")
+    # Exact, typed header: a hand-crafted (but key-holder-signed) header
+    # missing fields used to crash restore/verify with KeyError instead
+    # of failing closed, and extra fields were silently ignored.
+    if set(header) != _HEADER_KEYS:
+        raise BackupError("invalid_backup_header_fields")
+    if not isinstance(header["key_id"], str) \
+            or not _HEX16.fullmatch(header["key_id"]) \
+            or not isinstance(header["plaintext_sha256"], str) \
+            or not _HEX64.fullmatch(header["plaintext_sha256"]) \
+            or type(header["plaintext_size"]) is not int \
+            or header["plaintext_size"] < 1 \
+            or not isinstance(header["source_name"], str) \
+            or not header["source_name"] \
+            or Path(header["source_name"]).name != header["source_name"]:
+        raise BackupError("invalid_backup_header_fields")
+    try:
+        created = datetime.fromisoformat(header["created_at_utc"])
+    except (TypeError, ValueError) as exc:
+        raise BackupError("invalid_backup_header_fields") from exc
+    if created.tzinfo is None:
+        raise BackupError("invalid_backup_header_fields")
     payload = rest[4 + header_len:]
     if len(payload) < NONCE_LEN + 16:  # nonce + GCM tag minimum
         raise BackupError("truncated_backup")
+    # GCM ciphertext is plaintext + 16-byte tag, exactly: appended or
+    # truncated bytes are rejected before any decryption attempt.
+    if len(payload) != NONCE_LEN + header["plaintext_size"] + 16:
+        raise BackupError("backup_payload_size_mismatch")
     return header, MAGIC + rest[:4 + header_len], payload
 
 
@@ -184,7 +246,8 @@ def verify_sqlite_bytes(plaintext: bytes) -> None:
         probe = Path(tmp) / "probe.sqlite3"
         probe.write_bytes(plaintext)
         try:
-            with sqlite3.connect(str(probe)) as conn:
+            with sqlite3.connect(
+                    "file:" + pathname2url(str(probe)) + "?mode=ro", uri=True) as conn:
                 row = conn.execute("PRAGMA integrity_check").fetchone()
                 if not row or row[0] != "ok":
                     raise BackupError("sqlite_integrity_failed")
@@ -195,12 +258,44 @@ def verify_sqlite_bytes(plaintext: bytes) -> None:
             raise BackupError("sqlite_integrity_failed") from exc
 
 
+def _sqlite_snapshot(source: Path) -> bytes:
+    """Consistent snapshot via the SQLite online-backup API.
+
+    Reading the main database file's raw bytes misses every committed
+    transaction still only in the ``-wal`` sidecar (and can tear a
+    concurrent write), so a raw-byte backup of a live WAL ledger
+    silently loses acknowledged paper fills. The backup API copies a
+    transactionally consistent image including WAL contents.
+    """
+    with tempfile.TemporaryDirectory(prefix="osiris-backup-snap-") as tmp:
+        snap = Path(tmp) / "snapshot.sqlite3"
+        try:
+            src = sqlite3.connect("file:" + pathname2url(str(source)) + "?mode=rw", uri=True)
+            try:
+                dst = sqlite3.connect(str(snap))
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close()
+            finally:
+                src.close()
+        except sqlite3.DatabaseError as exc:
+            raise BackupError("sqlite_snapshot_failed") from exc
+        return snap.read_bytes()
+
+
 def backup_file(source: Path, dest: Path, key: bytes) -> dict:
     if source.is_symlink() or not source.is_file():
         raise BackupError("source_missing_or_symlink")
-    plaintext = source.read_bytes()
-    if source.suffix in (".sqlite3", ".db") or plaintext.startswith(SQLITE_MAGIC):
+    with source.open("rb") as handle:
+        magic = handle.read(len(SQLITE_MAGIC))
+    if magic.startswith(SQLITE_MAGIC):
+        plaintext = _sqlite_snapshot(source.resolve())
         verify_sqlite_bytes(plaintext)
+    elif source.suffix in (".sqlite3", ".db"):
+        raise BackupError("source_claimed_sqlite_but_not_sqlite")
+    else:
+        plaintext = source.read_bytes()
     blob = encrypt_backup(plaintext, key, source.name)
     _atomic_write(dest, blob)
     return {

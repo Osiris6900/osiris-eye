@@ -152,8 +152,11 @@ def test_rollback_reports_success_only_after_both_targets_recover(tmp_path, roll
                           "environment": "production", "expires_at": 1_700_003_600,
                           "sequence": 1}, key)
     result = rollout.deploy(bundle)
-    expected = "rolled_back" if rollback_behavior == "healthy" else "rollback_failed_operator_required"
-    assert result["status"] == expected
+    # Canary health failed before production was ever applied, so
+    # production is verified untouched, not re-applied: its fixture
+    # rollback behaviour is never invoked and cannot fail the rollback.
+    assert result["status"] == "rolled_back"
+    assert production.calls == []
     assert db.get("rollouts", "test")["value"] == result
     assert canary.calls[-1] == (old, 2)
     assert result["live_execution"] is False

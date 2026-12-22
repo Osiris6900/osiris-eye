@@ -26,6 +26,7 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -60,6 +61,12 @@ def run(output: Path, key: bytes, rto_target_s: float | None = None,
         rpo_target_events: int | None = None) -> dict:
     from osiris_api.control_plane.clock import use_labelled_process_clock
 
+    for target in (rto_target_s, rpo_target_events):
+        if target is not None and (
+                not isinstance(target, (int, float))
+                or isinstance(target, bool)
+                or not math.isfinite(target) or target < 0):
+            raise RuntimeError("invalid_declared_dr_target")
     use_labelled_process_clock()
     if os.getenv("OSIRIS_ENABLE_LIVE_EXECUTION"):
         raise RuntimeError("live_execution_environment_refused")

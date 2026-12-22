@@ -137,3 +137,46 @@ def test_command_centre_api_rbac_and_trace_header(tmp_path, monkeypatch):
     assert body["trace_id"] == TRACE
     assert body["role"] == "operator"
     assert body["live_trading_authorized"] is False
+
+
+def _peer_report():
+    return {"schema": "osiris.peer-metrics.v1", "scope": "local-node-process",
+            "latency_kind": "verified_receipt_admission_ack", "peers": []}
+
+
+def test_stale_peer_telemetry_is_degraded_not_recorded(tmp_path):
+    db = Database(str(tmp_path / "c.db"))
+    now = 1_700_000_000.0
+    db.put("peer-telemetry", "latest",
+           {"captured_ms": int(now * 1000) - 3_600_000,
+            "report": _peer_report()})
+    out = command_centre_snapshot(db, role="operator", clock=lambda: now)
+    assert out["node_health"]["peer_telemetry"]["state"] == "stale"
+    assert out["overall_status"] == "degraded"
+    db.put("peer-telemetry", "latest",
+           {"captured_ms": int(now * 1000), "report": _peer_report()},
+           expected_version=1)
+    out = command_centre_snapshot(db, role="operator", clock=lambda: now)
+    assert out["node_health"]["peer_telemetry"]["state"] == "recorded"
+    assert out["overall_status"] == "no_known_incidents"
+
+
+def test_nan_clock_and_malformed_span_fail_closed(tmp_path):
+    db = Database(str(tmp_path / "c.db"))
+    with pytest.raises(ValueError, match="invalid_command_centre_clock"):
+        command_centre_snapshot(db, role="operator",
+                                clock=lambda: float("nan"))
+    db.put("telemetry-outbox", "d" * 32,
+           {"kind": "trace",
+            "payload": {"traceId": "d" * 32, "name": "platform"},
+            "delivered": False})
+    with pytest.raises(ValueError, match="command_centre_telemetry_corrupt"):
+        command_centre_snapshot(db, role="operator")
+
+
+def test_full_telemetry_page_fails_closed_not_undercounted(tmp_path):
+    db = Database(str(tmp_path / "c.db"))
+    for i in range(1000):
+        db.put("metrics", f"m{i}", {"count": 1, "duration_ms": 1})
+    with pytest.raises(ValueError, match="command_centre_telemetry_truncated"):
+        command_centre_snapshot(db, role="operator")
