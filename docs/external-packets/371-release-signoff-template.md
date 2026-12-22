@@ -44,6 +44,11 @@
       until every gate is genuinely Implemented with evidence)
 - [ ] Gate inventory (`docs/release-gate-status.json` + Markdown report)
       updated only in a separate evidence PR citing these blocks
+      (checker-enforced since #371 hardening: T06/T09/T18/T20 cannot be
+      marked Implemented without an `independent_signoff` record binding
+      reviewer, organization, candidate_commit from evidence_commits,
+      artifact_sha256 of downloaded bytes, `approved_paper_only` decision
+      and a past ISO date; placeholder/self signoffs are rejected)
 - [ ] Signed originals retained in operator-controlled storage; repo holds
       references + hashes only, no private identity documents
 
