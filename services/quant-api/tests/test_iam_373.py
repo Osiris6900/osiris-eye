@@ -21,7 +21,10 @@ client = TestClient(app, raise_server_exceptions=False)
 def test_non_development_env_without_token_fails_closed(monkeypatch, env):
     monkeypatch.setenv("OSIRIS_ENV", env)
     monkeypatch.delenv("OSIRIS_API_TOKEN", raising=False)
-    assert client.get("/platform/modules").status_code == 503
+    # Shared-token probe on a shared-contract POST (/platform/modules
+    # is role-RBAC now and exempt from this middleware).
+    assert client.post("/research/portfolio/weights",
+                       json={"volatilities": [0.1, 0.2]}).status_code == 503
     assert client.get("/health").status_code == 200
 
 
@@ -37,8 +40,9 @@ def test_weak_api_token_is_misconfiguration_not_a_credential(monkeypatch, weak):
     assert is_weak_token(weak)
     monkeypatch.setenv("OSIRIS_ENV", "production")
     monkeypatch.setenv("OSIRIS_API_TOKEN", weak)
-    resp = client.get("/platform/modules",
-                      headers={"Authorization": f"Bearer {weak}"})
+    resp = client.post("/research/portfolio/weights",
+                       json={"volatilities": [0.1, 0.2]},
+                       headers={"Authorization": f"Bearer {weak}"})
     assert resp.status_code == 503
 
 

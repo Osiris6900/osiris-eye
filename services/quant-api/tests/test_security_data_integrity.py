@@ -1,3 +1,4 @@
+import json
 import sqlite3
 
 import pytest
@@ -13,25 +14,44 @@ def test_production_api_fails_closed_without_token(monkeypatch):
     monkeypatch.setenv("OSIRIS_ENV", "production")
     monkeypatch.delenv("OSIRIS_API_TOKEN", raising=False)
     assert client.get("/health").status_code == 200
-    response = client.get("/platform/modules")
+    # Shared-token probe: /platform/modules is role-RBAC now, so the
+    # production-no-token middleware check uses a shared-contract POST.
+    response = client.post("/research/portfolio/weights",
+                           json={"volatilities": [0.1, 0.2]})
     assert response.status_code == 503
 
 
-def test_api_requires_constant_time_bearer_token_when_configured(monkeypatch):
+def test_api_requires_constant_time_bearer_token_when_configured(monkeypatch, tmp_path):
     monkeypatch.setenv("OSIRIS_ENV", "production")
     monkeypatch.setenv("OSIRIS_API_TOKEN", "test-secret-token")
-    assert client.get("/platform/modules").status_code == 401
-    assert client.get("/platform/modules", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert client.post("/research/portfolio/weights",
+                       json={"volatilities": [0.1, 0.2]}).status_code == 401
+    assert client.post("/research/portfolio/weights",
+                       json={"volatilities": [0.1, 0.2]},
+                       headers={"Authorization": "Bearer wrong-token"}).status_code == 401
+    assert client.post(
+        "/research/portfolio/weights", json={"volatilities": [0.1, 0.2]},
+        headers={"Authorization": "Bearer test-secret-token"}
+    ).status_code == 200
+    # /platform/modules itself is role-RBAC: the shared token is not a
+    # role (401), an analyst role credential reads it (200).
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
     assert client.get(
         "/platform/modules", headers={"Authorization": "Bearer test-secret-token"}
+    ).status_code == 401
+    assert client.get(
+        "/platform/modules",
+        headers={"Authorization": "Bearer fixture-analyst-token-rbac41"},
     ).status_code == 200
 
 
 def test_api_rejects_non_ascii_bearer_header_without_server_error(monkeypatch):
     monkeypatch.setenv("OSIRIS_API_TOKEN", "test-secret-token")
     with TestClient(app, raise_server_exceptions=False) as api:
-        response = api.get(
-            "/platform/modules", headers={b"authorization": b"Bearer \xff"}
+        response = api.post(
+            "/research/portfolio/weights", json={"volatilities": [0.1, 0.2]}, headers={b"authorization": b"Bearer \xff"}
         )
     assert response.status_code == 401
 
@@ -39,7 +59,8 @@ def test_api_rejects_non_ascii_bearer_header_without_server_error(monkeypatch):
 def test_api_rejects_wrong_header_with_unicode_configured_token(monkeypatch):
     monkeypatch.setenv("OSIRIS_API_TOKEN", "secret-\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9")
     with TestClient(app, raise_server_exceptions=False) as api:
-        response = api.get("/platform/modules", headers={"Authorization": "Bearer wrong"})
+        response = api.post("/research/portfolio/weights",
+                           json={"volatilities": [0.1, 0.2]}, headers={"Authorization": "Bearer wrong"})
     assert response.status_code == 401
 
 

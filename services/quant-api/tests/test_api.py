@@ -5,6 +5,19 @@ from osiris_api.main import app
 
 client = TestClient(app)
 
+_ANALYST = {"Authorization": "Bearer fixture-analyst-token-rbac41"}
+
+
+def _analyst_headers(monkeypatch, tmp_path):
+    """research-read role auth for the RBAC-gated GET routes."""
+    import json as _json
+
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", _json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    return _ANALYST
+
+
 
 def test_health_is_research_only():
     response = client.get("/health")
@@ -90,8 +103,9 @@ def test_backtest_rejects_misaligned_series():
     assert response.status_code == 422
 
 
-def test_all_eight_capability_groups_are_registered():
-    ids = {item["id"] for item in client.get("/platform/modules").json()["modules"]}
+def test_all_eight_capability_groups_are_registered(monkeypatch, tmp_path):
+    ids = {item["id"] for item in client.get(
+        "/platform/modules", headers=_analyst_headers(monkeypatch, tmp_path)).json()["modules"]}
     assert {"market_data_intelligence", "institutional_backtesting", "multi_agent_research",
             "portfolio_risk_intelligence", "options_intelligence", "global_macro_cross_market",
             "alternative_data_lab", "osiris_command_center"} <= ids
@@ -106,8 +120,9 @@ def test_agent_proposal_is_read_only_and_approval_gated():
     assert response.json()["risk_gate_bypass"] is False
 
 
-def test_command_center_never_claims_live_connectivity():
-    response = client.get("/platform/command-center")
+def test_command_center_never_claims_live_connectivity(monkeypatch, tmp_path):
+    response = client.get("/platform/command-center",
+                          headers=_analyst_headers(monkeypatch, tmp_path))
     assert response.status_code == 200
     assert response.json()["broker_connected"] is False
     assert response.json()["order_routing_enabled"] is False
@@ -120,8 +135,8 @@ def test_options_surface_duplicate_is_reported():
     assert response.json()["issues"][0]["code"] == "duplicate_expiry_strike"
 
 
-def test_advanced_systems_9_to_20_api_contracts():
-    assert len(client.get("/platform/modules").json()["modules"]) == 107
+def test_advanced_systems_9_to_20_api_contracts(monkeypatch, tmp_path):
+    assert len(client.get("/platform/modules", headers=_analyst_headers(monkeypatch, tmp_path)).json()["modules"]) == 107
     book=client.post("/research/microstructure/order-book",json={"bids":[{"price":99,"quantity":10}],"asks":[{"price":101,"quantity":8}]})
     assert book.status_code == 200 and book.json()["spread_bps"] > 0
     sim=client.post("/research/execution/simulate",json={"quantity":10,"arrival_price":100,"fills":[{"quantity":4,"price":101}]})

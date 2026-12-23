@@ -6,7 +6,7 @@ converged empty-state reconciliations. Missing/invalid input is a 422.
 """
 from datetime import date
 
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from typing import Any
 from . import (experiment_service, command_service, reconcile_service,
@@ -15,6 +15,33 @@ from . import (experiment_service, command_service, reconcile_service,
                stress_service, calendar_service)
 
 router = APIRouter(prefix="/prod-services", tags=["prod-services"])
+
+def _require_research_read(request: Request) -> dict:
+    """Control-plane RBAC principal for ``research-read`` (fail closed).
+
+    Mirrors ``paper_pipeline_status._require_research_read``: imported
+    lazily so this router does not couple to the control plane at
+    import time. ``principal`` raises 503 when the control plane /
+    admin identity is not configured, 401 for a missing or invalid
+    credential (including the shared API token, which is not a role),
+    and 403 for a role without the scope (a viewer has only ``read``,
+    never ``research-read``). Rejections carry ``Cache-Control:
+    no-store`` so a denial is never cached by an intermediary.
+    ``main.py`` exempts these exact GET paths from the shared-token
+    middleware so this per-role check is the single gate; POST routes
+    under the same prefixes keep the shared-token contract.
+    Paper-only: no route here submits orders or enables live trading.
+    """
+    from ..control_plane.api import database, principal
+
+    try:
+        return principal(request, database(), "research-read")
+    except HTTPException as exc:
+        headers = dict(exc.headers or {})
+        headers.setdefault("Cache-Control", "no-store")
+        raise HTTPException(exc.status_code, exc.detail,
+                            headers=headers) from None
+
 
 
 def _require(p: dict, *fields: str) -> None:
@@ -40,7 +67,7 @@ def r_exp(p: dict[str, Any] = Body(...)):
 
 
 @router.get("/command/health")
-def r_cmd():
+def r_cmd(actor=Depends(_require_research_read)):
     # There is no live service registry behind this router, so a GET cannot
     # honestly report health. It used to aggregate two hardcoded
     # {"status": "ok"} entries and always answer "healthy". Fail closed:
@@ -127,7 +154,8 @@ def r_stress(p: dict[str, Any] = Body(...)):
 
 @router.get("/calendar/next-open")
 def r_cal(exchange: str = Query(default="XNYS", min_length=1, max_length=16),
-          on: str | None = Query(default=None, max_length=10)):
+          on: str | None = Query(default=None, max_length=10),
+          actor=Depends(_require_research_read)):
     # Seeded holiday calendar, venue-local today, fail closed outside
     # coverage. This used to assume an empty holiday set (every weekday
     # open, including Christmas) in the server's local timezone.

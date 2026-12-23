@@ -10,8 +10,21 @@ from osiris_api.market_mechanics_routes import CATALOG
 
 client = TestClient(app)
 
+_ANALYST = {"Authorization": "Bearer fixture-analyst-token-rbac41"}
 
-def test_catalog_and_registry_are_consistent_and_discoverable():
+
+def _analyst_headers(monkeypatch, tmp_path):
+    """research-read role auth for the RBAC-gated GET routes."""
+    import json as _json
+
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", _json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    return _ANALYST
+
+
+
+def test_catalog_and_registry_are_consistent_and_discoverable(monkeypatch, tmp_path):
     response = client.get("/research/market-mechanics/catalog")
     assert response.status_code == 200
     catalog = response.json()
@@ -22,7 +35,8 @@ def test_catalog_and_registry_are_consistent_and_discoverable():
     endpoints = [module["endpoint"] for module in catalog["modules"]]
     assert len(set(ids)) == len(set(endpoints)) == 10
 
-    registry = client.get("/platform/modules").json()
+    registry = client.get("/platform/modules",
+                          headers=_analyst_headers(monkeypatch, tmp_path)).json()
     assert registry["count"] == len(registry["modules"]) == 107
     assert len({module["id"] for module in registry["modules"]}) == 107
     by_id = {module["id"]: module for module in registry["modules"]}
