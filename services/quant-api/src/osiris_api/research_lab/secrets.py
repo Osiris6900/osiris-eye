@@ -28,6 +28,11 @@ def audit(env, required) -> Dict:
         return {"present": [], "missing": [], "invalid": [], "weak": [],
                 "fail_closed": True, "values_redacted": True,
                 "reason": "invalid_input", "live_execution": False}
+    if len(required) > 10_000:
+        return {"present": [], "missing": [], "invalid": [], "weak": [],
+                "fail_closed": True, "values_redacted": True,
+                "reason": "too_many_required_secrets",
+                "live_execution": False}
     if not required:
         # No required list means nothing was audited; never report clear.
         return {"present": [], "missing": [], "invalid": [], "weak": [],

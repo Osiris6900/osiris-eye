@@ -14,7 +14,10 @@ MAX_SIGNALS = 100
 def _unit_interval(value: object, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be in [0, 1]")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # huge int is invalid input, never a crash
+        raise ValueError(f"{name} must be in [0, 1]") from None
     if not math.isfinite(number) or not 0 <= number <= 1:
         raise ValueError(f"{name} must be in [0, 1]")
     return number

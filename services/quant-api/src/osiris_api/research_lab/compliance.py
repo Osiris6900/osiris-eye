@@ -25,21 +25,49 @@ _SIDES = frozenset({"buy", "sell", "BUY", "SELL"})
 # A group needs at least this many cancels before its cancel ratio is
 # treated as a pattern rather than noise.
 _MIN_GROUP_CANCELS = 3
+# Caller evidence is bounded like every other research-lab primitive
+# (quality/drift/liquidity cap at 100k observations): an unbounded event
+# list is a CPU/memory DoS, and deeply nested evidence crashed the
+# recursive digest with RecursionError (a 500, not a review flag).
+MAX_EVENTS = 100_000
+_MAX_EVIDENCE_DEPTH = 32
+_MAX_EVIDENCE_NODES = 200_000
 
 
-def _canonical(value):
+def _evidence_too_deep(value) -> bool:
+    """Iterative depth/node bound check (recursion would crash first)."""
+    pending, visited = [(value, 0)], 0
+    while pending:
+        node, depth = pending.pop()
+        visited += 1
+        if depth > _MAX_EVIDENCE_DEPTH or visited > _MAX_EVIDENCE_NODES:
+            return True
+        if isinstance(node, dict):
+            pending.extend((v, depth + 1) for v in node.values())
+            pending.extend((k, depth + 1) for k in node)
+        elif isinstance(node, (list, tuple, set, frozenset)):
+            pending.extend((v, depth + 1) for v in node)
+    return False
+
+
+def _canonical(value, _depth=0):
     """Deterministic JSON-able form of arbitrary caller evidence.
 
     Mixed-type dict keys crashed ``json.dumps(sort_keys=True)`` and
     ``default=repr`` made set/object digests order-dependent; a report
-    must bind to its inputs, never crash or drift on them."""
+    must bind to its inputs, never crash or drift on them. Depth is
+    bounded (callers pre-check with ``_evidence_too_deep``); beyond the
+    bound a fixed marker is hashed and the review is flagged, never
+    silently treated as the exact evidence."""
+    if _depth > _MAX_EVIDENCE_DEPTH:
+        return "<evidence-too-deep>"
     if isinstance(value, dict):
-        return {repr(k): _canonical(v) for k, v in
+        return {repr(k): _canonical(v, _depth + 1) for k, v in
                 sorted(value.items(), key=lambda kv: repr(kv[0]))}
     if isinstance(value, (list, tuple)):
-        return [_canonical(v) for v in value]
+        return [_canonical(v, _depth + 1) for v in value]
     if isinstance(value, (set, frozenset)):
-        return sorted((_canonical(v) for v in value), key=repr)
+        return sorted((_canonical(v, _depth + 1) for v in value), key=repr)
     if isinstance(value, float) and not math.isfinite(value):
         return repr(value)
     if value is None or isinstance(value, (str, int, float, bool)):
@@ -48,6 +76,16 @@ def _canonical(value):
 
 
 def _evidence_digest(events, params) -> str:
+    if isinstance(events, (list, tuple)) and (
+            len(events) > MAX_EVENTS or _evidence_too_deep(events)):
+        # Do not canonicalize unbounded evidence just to digest a report
+        # that is already flagged invalid; bind the digest to the
+        # oversized shape instead (never a clear determination).
+        summary = {"events_oversized": True, "events_count": len(events),
+                   "params": params}
+        canonical = json.dumps(_canonical(summary), sort_keys=True,
+                               separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     canonical = json.dumps(_canonical({"events": events, "params": params}),
                            sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -86,6 +124,10 @@ def review(events, cancel_ratio_threshold: float = 0.8,
 
     if not isinstance(events, (list, tuple)) or not events:
         return result(["insufficient_evidence"], 0)
+    if len(events) > MAX_EVENTS or _evidence_too_deep(events):
+        # Oversized/deeply-nested evidence cannot be reviewed or bound
+        # to a digest; flag it for review, never report it clear.
+        return result(["invalid_input"], len(events))
     for param in (cancel_ratio_threshold, burst_window_s):
         if not _valid_number(param):
             return result(["invalid_input"], len(events))

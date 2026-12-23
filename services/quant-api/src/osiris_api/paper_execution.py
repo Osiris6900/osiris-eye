@@ -32,7 +32,12 @@ from .market_feed_gate import (
     MarkCursor,
     admit_market_observation,
 )
-from .paper_authority import authority_view, ensure_authority_table, hold_paper_authority
+from .paper_authority import (
+    assert_paper_authority,
+    authority_view,
+    ensure_authority_table,
+    hold_paper_authority,
+)
 from .paper_ledger_paths import LEGACY_TABLES, assert_ledgers_distinct, table_names
 from .paper_event_bus import (
     PaperEventBus,
@@ -1989,6 +1994,10 @@ def authorize_paper_submission(
         try:
             conn = _connect()
             conn.execute("BEGIN IMMEDIATE")
+            # Fencing: approval appends audit and may reserve capacity, so a
+            # stale/foreign writer must fail closed (closed pre-trade below)
+            # instead of approving under a superseded lease.
+            hold_paper_authority(conn)
             _assert_ready(conn)
             from .paper_broker_reservations import read as read_reservation
             from .paper_broker_reservations import reserve
@@ -2819,10 +2828,17 @@ def expire_paper_orders(*, now: object = None, simulate_crash: bool = False) -> 
                    WHERE state IN ('accepted', 'partially_filled')
                    ORDER BY client_order_id"""
             ).fetchall()
-            for order in rows:
-                if _resting_day_expired(order, as_of):
-                    _expire_open_order(conn, order, as_of=as_of)
-                    expired.append(order["client_order_id"])
+            due = [order for order in rows if _resting_day_expired(order, as_of)]
+            if due:
+                # Mutating: hold (or take over an expired lease) first.
+                hold_paper_authority(conn)
+            else:
+                # No-op call writes nothing, not even a lease renewal, but
+                # a live foreign writer is still fenced out.
+                assert_paper_authority(conn)
+            for order in due:
+                _expire_open_order(conn, order, as_of=as_of)
+                expired.append(order["client_order_id"])
             _assert_ready(conn)
             if simulate_crash:
                 raise RuntimeError("simulated_crash_before_commit")
@@ -3811,7 +3827,10 @@ def _persist_broker_run(conn: sqlite3.Connection, payload: dict[str, Any]) -> tu
            WHERE event='broker_reconciliation' ORDER BY seq DESC LIMIT 1"""
     ).fetchone()
     if last is not None and last["payload"] == encoded:
+        # Replay of the identical run: fence-check only, write nothing.
+        assert_paper_authority(conn)
         return False, int(last["seq"])
+    hold_paper_authority(conn)
     seq, _digest = _append_audit(conn, "broker_reconciliation", None, payload)
     return True, seq
 
@@ -3848,6 +3867,9 @@ def reconcile_broker_book(*, now: object = None) -> dict[str, Any]:
         conn = _connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            # Persisting a reconciliation run is a ledger mutation, fenced
+            # in _persist_broker_run; the early unreconciled returns below
+            # write nothing and need no lease.
             account = conn.execute("SELECT 1 FROM paper_exec_meta WHERE id=1").fetchone()
             if account is None:
                 conn.rollback()

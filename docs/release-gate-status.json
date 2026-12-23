@@ -271,6 +271,7 @@
         "a49b5ca6318088d6f7b885c5bf568999e0e3788f"
       ],
       "open_prs": [],
+      "expected_artifact": "docs/evidence/e2ee-binary-hashes.schema.json",
       "blocker": "3-host E2EE run 42724204891 passed with retained artifact three-e2ee-evidence-42724204891-1 (14-day retention); 2-host run 42720301712 passed. Binary SHA-256 contents must be reviewed inside retained artifact before external certification. #310 merged as scaffolding at a49b5ca6318088d6f7b885c5bf568999e0e3788f. Head c91b2c1 CI 42680025127 and audit 42680025148 passed. Runs 42424830531, 42424833409, and 42430583187 predate current main. Later main commits do have successful recipient-only runs, including three-host 42724204891 at 8a531b37 and two-host 42717480948 at edae0ba3. Current tip 9f9e27a has no recipient-only run. Status unchanged.",
       "contributions": [
         {
@@ -394,6 +395,7 @@
         "dd818e43b9051ace09234f6a697c6887d14d0837"
       ],
       "open_prs": [],
+      "expected_artifact": "docs/evidence/independent-host-soak.schema.json",
       "blocker": "Operator-dispatched GitHub Actions run 42740964830 (main d9bb0a959faf5d9c7c97bd6502a143f9df9123d0) succeeded on three runner jobs. Retained artifact capacity-report-42740964830-1 (ZIP SHA-256 229553051305aabbc28c44af50bb58c4f6dfe9ec746ff3f2f85178333661d239) contains 10/50/100 peer sweeps: 200/200 delivered, zero lost in each, binary SHA-256 and self-reported distinct boot fingerprints. Scope is one private tailnet, recipient-bootstrap star, 35-49 seconds per sweep; workload paused during bootstrap outage. Raw host fingerprint independence is not independently attested, and sustained multi-host NAT, relay, open-mesh and production outage recovery are unproven. Partial evidence only; acceptance remains false. #280 merged at d42e422edaa928e907f519de055a766e8e7e14ce as local reconnect-tick backoff only. CI 42677901050 and Dependency Security Audit 42677901276 passed on that commit. #176 and #255 stay open because this is not multi-host evidence. Status stays Partial. The actual 900-second/10,000-message run 43570579823 delivered 10,000/10,000 but failed the predeclared per-host aggregate-RSS limit. The new opt-in traffic-on harness and explicit bounded Tokio worker configuration retain actual loss/resource results and do not accept T04. #553 (2026-12-19, dd818e43b9051ace09234f6a697c6887d14d0837) adds real single-node live-mesh evidence (4 connected peers, E2EE enabled, docs/workstreams/evidence/p2p-live-node-20261219-1610.md); it is supporting evidence only and does not supply the sustained multi-host NAT/relay/outage acceptance or a second operator host E2EE receipt exchange. Status stays Partial.",
       "contributions": [
         {
@@ -541,6 +543,7 @@
         "dd818e43b9051ace09234f6a697c6887d14d0837"
       ],
       "open_prs": [],
+      "expected_artifact": "docs/evidence/independent-review.schema.json",
       "blocker": "Independent crypto/operational-security intake and validation are implemented. No independently signed reviewer report, verified reviewer identity, remediation/retest and approval decision has been supplied; source tests cannot commission or approve that review. #310 is merged scaffolding for fail-closed crypto tests and recipient-hash retention. It is not an independent review. Head CI 42680025127 and audit 42680025148 passed. Status stays Remaining. Approval intake now requires consistent independence/conflict attestations and a signed-report reference; unconditional approval refuses open critical/high findings. These declarations remain unverified and T06 is not accepted. #553 (2026-12-19) adds internal automated audit evidence (docs/workstreams/evidence/security-internal-20261219-1610.md: cargo/pip audits clean, one npm high finding recorded) as an auditor intake bundle only; it is not an independent review. Status stays Remaining. Crypto prep refresh 2026-12-22 (#323): internal review found 0 new Critical/High (internal only, not independent); #736 merged at b1dfcf4a12fbcf0960bb793394e8a5fc9cb783ba (Rust attestation separator/control rejection + tamper tests) and #731 merged at 7dbadf1 (crypto audit prep). Commissioning prep bound to exact main ff6ac5c27bf5690a080001d37738c00cf20eeabd is in docs/release/323-crypto-review-prep-2026-12-22.md (unsigned, no reviewer named). T06 stays Remaining until a named independent reviewer signs findings/retest.",
       "contributions": [
         {
@@ -760,6 +763,7 @@
       ],
       "evidence_commits": [],
       "open_prs": [],
+      "expected_artifact": "docs/evidence/feed-licence-signoff.schema.json",
       "blocker": "Vendor entitlement intake, expiry/revocation checks and feed-policy enforcement are implemented. Original source-owner licences, permitted-use/redistribution terms and independent rights approval have not been supplied."
     },
     {
@@ -1078,6 +1082,7 @@
           ]
         }
       ],
+      "expected_artifact": "docs/evidence/oms-reconciliation.schema.json",
       "blocker": "#305 merged as scaffolding at deed94692cd92096d84d8657e3d12034691d8466 (opened at fe90bae1778b7e30a17a5e991c9a585a71718b60, head cb83b019ab5a897938623d052458c6b6d6f706a5). It follows #277 and does not close T14. Quant API CI 42683473725 and dependency audit 42683473791 passed on that merge commit; main CI 42683473981 on that merge was cancelled and could not be re-run. CI 42748111800 on 3a126f9a04e384229ade0313675c20ab90b44b49 is the substitute run for cancelled main CI 42683473981. paper_execution.py is unchanged since #305's merge on that commit. No broker-sandbox match. The daily-loss gate includes adverse unrealized loss and fails closed when another holding has no fresh mark. Unrealized gains do not offset realized losses. Live execution stays disabled. #439 merged as scaffolding at 71b3d4de0a85edd28bd1a6ec0f5457af58c14558 (head 906d53942a8ce682ecb6e7d0267b41016709a289). Head CI 43493100907 passed python, rust, and web. Audit 43493101800 passed rust-audit. Quant API CI 43493102241 and 179 evidence contract 43493100925 passed. Merge CI 43494481576 passed python, rust, and web. That closes the earlier gap where unrealized loss was not an input to the daily-loss gate. T14 stays Partial because there is no broker-sandbox match. #442 merged as scaffolding at 78818b92618e9e230f4a9fa4c7e42fe3be9fd553 (head f7ca859c576e2d5403e6c1c5f569aea6e01a5733). Head CI 43501436283 passed python, rust, and web. Audit 43501436218 passed rust-audit. Quant API CI 43501436401 passed. Buys project exposure at a fresh higher mark. T14 stays Partial because there is no broker-sandbox match. Merge CI 43502812090 passed python, rust, and web on 78818b92618e9e230f4a9fa4c7e42fe3be9fd553."
     },
     {
@@ -1677,6 +1682,7 @@
       ],
       "evidence_commits": [],
       "open_prs": [],
+      "expected_artifact": "docs/evidence/independent-review.schema.json",
       "blocker": "The paper-only signoff worksheet and external security/vendor intake paths are implemented. Actual independent security/model-risk/licensing decisions and authorized operator release approval remain pending. Paper-only scope is unchanged and live execution remains unauthorized. Refresh 2026-12-22: signoff worksheet baseline refreshed to main ea2fd7e1ad480c9d80a1fb42d1f8b448255dac62 (docs/release/paper-only-signoff.md); every decision remains PENDING, the landed release workflow was not dispatched, and T20 stays Remaining."
     }
   ]

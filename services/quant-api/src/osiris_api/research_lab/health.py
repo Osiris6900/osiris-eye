@@ -11,6 +11,16 @@ import math
 from typing import Dict
 
 _STATUSES = ("ok", "degraded", "down", "unknown")
+MAX_CHECKS = 10_000
+
+
+def _finite(value) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # huge int is invalid input, never a crash
+        return False
 
 
 def evaluate_health(checks) -> Dict:
@@ -25,7 +35,10 @@ def evaluate_health(checks) -> Dict:
                 "checks": detail, "live_execution": False,
                 "live_trading_authorized": False}
 
-    if not isinstance(checks, (list, tuple)) or not checks:
+    if not isinstance(checks, (list, tuple)) or not checks \
+            or len(checks) > MAX_CHECKS:
+        # Unbounded caller lists are a CPU/memory DoS; too many checks is
+        # unknown, never healthy.
         return result("unknown", [])
     detail, worst = [], 0  # 0 ok, 1 degraded, 2 unknown, 3 unhealthy
     seen = set()
@@ -45,9 +58,8 @@ def evaluate_health(checks) -> Dict:
             continue
         seen.add(name)
         age, max_age = check.get("age_seconds"), check.get("max_age_seconds")
-        fresh = all(isinstance(v, (int, float))
-                    and not isinstance(v, bool) and math.isfinite(v)
-                    for v in (age, max_age)) and 0 <= age <= max_age
+        fresh = all(_finite(v) for v in (age, max_age)) \
+            and 0 <= age <= max_age
         if status not in _STATUSES:
             effective, reason, rank = "unknown", "unrecognised_status", 2
         elif not fresh:
@@ -77,8 +89,7 @@ def slo_burn_rate(good, total, target, *, alert_threshold=2.0) -> Dict:
     for name, value in (("good", good), ("total", total),
                         ("target", target),
                         ("alert_threshold", alert_threshold)):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                or not math.isfinite(value):
+        if not _finite(value):
             raise ValueError(f"{name} must be a finite number")
     if total < 0 or good < 0 or good > total:
         raise ValueError("require 0 <= good <= total")

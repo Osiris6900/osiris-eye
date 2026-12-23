@@ -15,6 +15,10 @@
 //!     env OSIRIS_TOTP_SECRET_FILE=<0600 base32 seed file>
 //! osiris.key-custody.v1\ted25519-sign\t<role>\t<actor>\t<subject>\t<artifact_sha256>\t<issued_us>\t<expires_us>\t<nonce>
 //!     env OSIRIS_ACTOR_KEY_FILE=<0600 32-byte seed or 64-hex file>
+//! osiris.key-custody.v1\taudit-checkpoint-sign\t<signer_id>\t<anchor_id>\t<sequence>\t<event_count>\t<head_hash>\t<prev_checkpoint_hash>\t<anchored_us>
+//!     env OSIRIS_AUDIT_CHECKPOINT_KEY_FILE=<0600 32-byte seed or 64-hex file>
+//!     (Ed25519 audit checkpoint v2; emits public key, signature and
+//!     checkpoint hash only — Python never holds the private seed)
 //! osiris.key-custody.v1\ted25519-verify\t<now_us>\t<verifier_actor>\t<expected_role>\t<expected_subject>
 //! actor\t<actor>\t<public_key_hex>\t<revoked 0|1>\t<role,role,...>
 //! attestation\t<role>\t<actor>\t<subject>\t<artifact_sha256>\t<issued_us>\t<expires_us>\t<nonce>\t<signature_hex>
@@ -32,6 +36,9 @@ use std::io::Read;
 use std::process::ExitCode;
 
 use osiris_risk_kernel::attestation::{Role, SingleUseRegistry};
+use osiris_risk_kernel::audit_checkpoint::{
+    checkpoint_hash_ed25519, sign_checkpoint_ed25519, Ed25519AuditCheckpoint,
+};
 use osiris_risk_kernel::key_custody::{
     parse_seed, read_secret_file, sign_ed25519_attestation, verify_ed25519_attestation,
     verify_totp, ActorRegistry, Ed25519Attestation,
@@ -146,6 +153,53 @@ fn run(input: &str) -> (bool, Vec<String>, String, u8) {
                     0,
                 ),
                 None => (false, vec!["custody_malformed".into()], String::new(), 3),
+            }
+        }
+        "audit-checkpoint-sign" => {
+            if lines.len() != 1 || head.len() != 9 {
+                return (false, vec!["custody_input_malformed".into()], String::new(), 3);
+            }
+            let (sequence, event_count, anchored_us) = match (
+                parse_i64(head[4]),
+                parse_i64(head[5]),
+                parse_i64(head[8]),
+            ) {
+                (Ok(a), Ok(b), Ok(c)) => (a, b, c),
+                _ => return (false, vec!["custody_input_malformed".into()], String::new(), 3),
+            };
+            let path = match std::env::var("OSIRIS_AUDIT_CHECKPOINT_KEY_FILE") {
+                Ok(p) if !p.is_empty() => p,
+                _ => return (false, vec!["custody_not_configured".into()], String::new(), 3),
+            };
+            let secret = match read_secret_file(std::path::Path::new(&path)) {
+                Ok(secret) => secret,
+                Err(e) => return (false, vec![e.code().into()], String::new(), 3),
+            };
+            let seed = match parse_seed(&secret) {
+                Some(seed) => seed,
+                None => return (false, vec!["custody_malformed".into()], String::new(), 3),
+            };
+            let cp = Ed25519AuditCheckpoint {
+                anchor_id: head[3],
+                signer_id: head[2],
+                sequence,
+                event_count,
+                head_hash: head[6],
+                prev_checkpoint_hash: head[7],
+                anchored_us,
+                signature_hex: "",
+            };
+            match sign_checkpoint_ed25519(&seed, &cp) {
+                Ok((public_key, signature)) => (
+                    true,
+                    Vec::new(),
+                    format!(
+                        ",\"public_key_hex\":\"{public_key}\",\"signature_hex\":\"{signature}\",\"checkpoint_hash\":\"{}\"",
+                        checkpoint_hash_ed25519(&cp)
+                    ),
+                    0,
+                ),
+                Err(f) => (false, vec![f.code().into()], String::new(), 3),
             }
         }
         "ed25519-verify" => {

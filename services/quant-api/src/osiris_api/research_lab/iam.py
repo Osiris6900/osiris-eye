@@ -33,6 +33,9 @@ def can(grants, required: str) -> Dict:
             grants, (list, tuple, set, frozenset)):
         return {"granted": False, "role": required, "fail_closed": True,
                 "reason": "invalid_grants", "live_execution": False}
+    if len(grants) > 10_000:
+        return {"granted": False, "role": required, "fail_closed": True,
+                "reason": "too_many_grants", "live_execution": False}
     allowed = any(isinstance(g, str) and g == required for g in grants)
     return {"granted": allowed, "role": required,
             "fail_closed": not allowed,

@@ -176,6 +176,42 @@ def hold_paper_authority(conn: sqlite3.Connection) -> int:
     return epoch
 
 
+def assert_paper_authority(conn: sqlite3.Connection) -> bool:
+    """Check-only fence for replay/no-op paths; never writes or renews.
+
+    Returns True when this writer holds the live lease. A live foreign
+    lease (different owner, or same owner with a different incarnation)
+    raises ``split_brain_rejected`` exactly like :func:`hold_paper_authority`.
+    No lease row, or an expired one, returns False: nothing is mutated by
+    the check, and a caller that is about to write must hold (take over)
+    instead. This keeps idempotent replays byte-identical -- renewing the
+    lease would change the authority row a replay promises not to touch.
+    """
+    present = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_exec_authority'"
+    ).fetchone()
+    if present is None:
+        return False
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(paper_exec_authority)")}
+    selected = "owner, epoch, expires_at, observed_at"
+    if "incarnation" in columns:
+        selected += ", incarnation"
+    row = conn.execute(
+        f"SELECT {selected} FROM paper_exec_authority WHERE id=1"
+    ).fetchone()
+    if row is None:
+        return False
+    now = _now()
+    if now < float(row[3]):
+        raise ValueError("authority_clock_rollback")
+    if float(row[2]) <= now:
+        return False
+    incarnation = str(row[4] or "") if "incarnation" in columns else ""
+    if row[0] != _owner() or incarnation != _incarnation():
+        raise ValueError("split_brain_rejected")
+    return True
+
+
 def authority_view(conn: sqlite3.Connection) -> dict[str, Any]:
     """Durable lease only. Reading does not renew it or require the writer."""
     present = conn.execute(

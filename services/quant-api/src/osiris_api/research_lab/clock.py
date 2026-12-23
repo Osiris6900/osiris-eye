@@ -53,7 +53,8 @@ def sequence_check(events) -> Dict:
                 "orders_fail_closed": True,
                 "live_trading_authorized": False}
 
-    if not isinstance(events, (list, tuple)) or not events:
+    if not isinstance(events, (list, tuple)) or not events \
+            or len(events) > 100_000:
         return fail("empty_or_invalid")
     times, seqs = [], []
     for event in events:

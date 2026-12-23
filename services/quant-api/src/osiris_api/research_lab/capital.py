@@ -27,6 +27,8 @@ def risk_budget(strategies: List[Dict], total_budget: float,
         raise ValueError("max_weight must be in (0, 1]")
     if not isinstance(strategies, (list, tuple)) or not strategies:
         raise ValueError("strategies required")
+    if len(strategies) > 10_000:
+        raise ValueError("strategies exceeds 10000 entries")
     weights: Dict[str, float] = {}
     capped = False
     for strategy in strategies:
@@ -80,6 +82,7 @@ def aggregate_exposure(positions: Dict[str, float],
                        aggregate_limit: float) -> Dict:
     """Gross (sum of absolute) paper exposure against an aggregate cap."""
     if not isinstance(positions, dict) or not positions \
+            or len(positions) > 10_000 \
             or not _finite(aggregate_limit) \
             or aggregate_limit < 0 \
             or any(not isinstance(k, str) or not k.strip()

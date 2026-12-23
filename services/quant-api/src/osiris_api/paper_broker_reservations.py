@@ -351,9 +351,20 @@ def synchronize_broker_reservation(binding: str, order: dict, response: dict) ->
         try:
             conn.execute("BEGIN IMMEDIATE")
             ledger._assert_ready(conn, allow_broker_break=True)
-            if read(conn, client_id) is None:
-                reserve(conn, client_id, binding, order)
-            record = update(conn, client_id, binding, order, response)
+            existing = read(conn, client_id)
+            candidate = _record({
+                "client_order_id": client_id, "binding": binding,
+                "order": order, "response": response,
+            })
+            if existing is not None and existing == candidate:
+                # Identical replay: fence-check only, write nothing.
+                ledger.assert_paper_authority(conn)
+                record = existing
+            else:
+                ledger.hold_paper_authority(conn)
+                if existing is None:
+                    reserve(conn, client_id, binding, order)
+                record = update(conn, client_id, binding, order, response)
             ledger._assert_ready(conn, allow_broker_break=True)
             ledger._commit(conn)
             return record
