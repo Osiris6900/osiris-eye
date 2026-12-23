@@ -112,6 +112,7 @@ class Descendants:
         self.baseline = {p.identity for p in baseline.values() if p.parent == os.getpid()}
         self.adopted: set[Identity] = set()
         self.reaped: set[Identity] = set()
+        self.cmdlines: dict[Identity, bytes] = {}
 
     def observe(self) -> dict[int, Process]:
         current = snapshot()
@@ -121,14 +122,43 @@ class Descendants:
             if (value.parent == os.getpid() and value.identity != self.root
                     and value.identity not in self.baseline):
                 self.owned.add(value.identity)
-                self.adopted.add(value.identity)
+                # The collector's revision() shells out to git; some git
+                # wrappers fork the real git and exit first, orphaning that
+                # bounded git child to this subreaper, sometimes before its
+                # first sample. That is not an agent/node leak: every real
+                # agent/node lives for seconds under the 20ms sampling loop,
+                # so its cmdline is recorded while alive, and a known
+                # non-git adoption still fails below. An unknown identity
+                # adopted alive also still fails; only an unknown identity
+                # adopted already-dead (a short-lived helper such as git)
+                # is reaped without failing.
+                cmdline = self.cmdlines.get(value.identity)
+                if cmdline is not None:
+                    if not self._is_git(cmdline):
+                        self.adopted.add(value.identity)
+                elif value.state != "Z":
+                    self.adopted.add(value.identity)
         changed = True
         while changed:
             parents = {p.identity.pid for p in current.values() if p.identity in self.owned}
             found = {p.identity for p in current.values() if p.parent in parents}
             changed = not found.issubset(self.owned)
             self.owned.update(found)
+        for value in current.values():
+            if (value.identity in self.owned and value.state != "Z"
+                    and value.identity not in self.cmdlines):
+                try:
+                    self.cmdlines[value.identity] = Path(
+                        f"/proc/{value.identity.pid}/cmdline").read_bytes()
+                except OSError:
+                    pass
         return current
+
+    @staticmethod
+    def _is_git(cmdline: bytes) -> bool:
+        argv = [part for part in cmdline.split(b"\0") if part]
+        return any(Path(part.decode(errors="replace")).name in {"git", "git.real"}
+                   for part in argv[:3])
 
     def remaining(self, current: dict[int, Process]) -> list[Process]:
         return [p for p in current.values() if p.identity in self.owned
@@ -136,8 +166,9 @@ class Descendants:
 
     def reap(self, current: dict[int, Process]) -> None:
         for value in current.values():
-            if (value.identity in self.adopted and value.parent == os.getpid()
-                    and value.state == "Z"):
+            if (value.identity in self.owned and value.identity != self.root
+                    and value.identity not in self.baseline
+                    and value.parent == os.getpid() and value.state == "Z"):
                 # Verify identity again before touching this PID. Never reap
                 # the Popen-owned controller or an unrelated baseline child.
                 fresh = process(value.identity.pid)

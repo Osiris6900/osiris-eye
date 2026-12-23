@@ -129,12 +129,9 @@ PENDING_WORKFLOW_WIRING = {
         ".github/workflows push permission"
     ),
     "scripts/test_p2p_soak_cleanup.py": (
-        "real-process soak cleanup exercise ported 2026-12-23; its agent "
-        "finish/reap contract passes locally but the full drained soak "
-        "currently fails locally with pre_outage_drain_timeout, reproduced "
-        "on unmodified main, so it is not yet a required check; workflow "
-        "wiring pending that baseline fix and .github/workflows push "
-        "permission"
+        "real-process soak cleanup exercise exercised by the verify_all.py "
+        "engineering profile (p2p-soak-cleanup check, after p2p-build); "
+        "direct workflow step pending .github/workflows push permission"
     ),
     "scripts/test_gate_ghost_keyless_evidence.py": (
         "offline suite verified passing 2026-12-23 and exercised by the "

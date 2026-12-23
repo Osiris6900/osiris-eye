@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
-from run_p2p_soak import Agent, Controller, measurement_class, percentile, workload_records, runtime_config, measure
+from run_p2p_soak import Agent, Controller, encrypted_subscription_ready, measurement_class, percentile, workload_records, runtime_config, measure
 
 
 class MeasurementTests(unittest.TestCase):
@@ -341,6 +341,17 @@ class MeasurementTests(unittest.TestCase):
         self.assertTrue(records[0]['during_outage'])
         self.assertTrue(records[0]['while_sink_stopped'])
         self.assertIsNone(records[0]['delivered_elapsed_ms'])
+
+    def test_warmup_barrier_requires_bidirectional_encrypted_subscriptions(self):
+        peers = {('host-a', 0): 'pub-a', ('host-b', 0): 'sink', ('host-b', 1): 'pub-b'}
+        senders = [('host-a', 0), ('host-b', 1)]
+        # Key bindings alone (no subscription events) must not release warmup:
+        # publishing then fails with no subscribed peers and is never retried.
+        self.assertFalse(encrypted_subscription_ready(set(), peers, senders, 'sink'))
+        publisher_side = {('host-a', 0, 'sink'), ('host-b', 1, 'sink')}
+        self.assertFalse(encrypted_subscription_ready(publisher_side, peers, senders, 'sink'))
+        both = publisher_side | {('host-b', 0, 'pub-a'), ('host-b', 0, 'pub-b')}
+        self.assertTrue(encrypted_subscription_ready(both, peers, senders, 'sink'))
 
     def test_stale_subscriptions_cannot_release_restart_barrier(self):
         c = Controller()

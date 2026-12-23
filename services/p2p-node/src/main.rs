@@ -269,9 +269,18 @@ fn gossip_forwarding_disposition(
     now_secs: u64,
     revocation_authority: Option<&str>,
 ) -> gossipsub::MessageAcceptance {
-    use gossipsub::MessageAcceptance::{Accept, Reject};
+    use gossipsub::MessageAcceptance::{Accept, Ignore, Reject};
     if !source_admitted {
-        return Reject;
+        // Local admission policy is not message invalidity. Reject would
+        // apply the P4 invalid-delivery penalty to the propagation source:
+        // in a publisher/recipient star the honest sink forwards other
+        // publishers' valid key bindings, each publisher rejects them as
+        // unadmitted, and the sink's score at every publisher falls below
+        // the publish threshold, so gossipsub then refuses to publish to
+        // it at all (NoPeersSubscribedToTopic) and warmup/workload
+        // observations are lost. Ignore still withholds forwarding, and
+        // local handling below still applies full admission policy.
+        return Ignore;
     }
     let source = authenticated_source.to_string();
     match topic {
@@ -1274,8 +1283,8 @@ mod tests {
     }
 
     #[test]
-    fn forwarding_disposition_rejects_garbage_and_unadmitted_sources() {
-        use libp2p::gossipsub::MessageAcceptance::{Accept, Reject};
+    fn forwarding_disposition_rejects_garbage_and_ignores_unadmitted_sources() {
+        use libp2p::gossipsub::MessageAcceptance::{Accept, Ignore, Reject};
         let source = PeerId::random();
         let now = 1_800_000_000u64;
         let observation = serde_json::to_vec(&valid()).unwrap();
@@ -1283,7 +1292,10 @@ mod tests {
             super::gossip_forwarding_disposition(topic, data, &source, admitted, e2ee, None, now, None)
         };
         assert_eq!(disposition(super::TOPIC_NAME, &observation, true, false), Accept);
-        assert_eq!(disposition(super::TOPIC_NAME, &observation, false, false), Reject);
+        // Unadmitted source: not forwarded, but no P4 penalty against the
+        // honest propagation peer that relayed it (see disposition docs).
+        assert_eq!(disposition(super::TOPIC_NAME, &observation, false, false), Ignore);
+        assert_eq!(disposition(super::KEY_BINDING_TOPIC_NAME, b"{}", false, false), Ignore);
         assert_eq!(disposition(super::TOPIC_NAME, &observation, true, true), Reject);
         assert_eq!(disposition(super::TOPIC_NAME, b"garbage", true, false), Reject);
         assert_eq!(disposition("osiris/unknown/1", &observation, true, false), Reject);

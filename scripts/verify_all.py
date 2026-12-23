@@ -47,6 +47,7 @@ ENGINEERING_CHECKS = [
     ("rust-native", ["cargo", "test", "--locked", "--manifest-path", "crates/native-feed/Cargo.toml"], None),
     ("native-build", ["cargo", "build", "--locked", "--manifest-path", "crates/native-feed/Cargo.toml"], None),
     ("p2p-build", ["cargo", "build", "--locked", "--manifest-path", "services/p2p-node/Cargo.toml", "--bins"], None),
+    ("p2p-soak-cleanup", ["python", "scripts/test_p2p_soak_cleanup.py"], None),
     ("python-tests", ["python", "-m", "pytest", "-q", "services/quant-api/tests", "tests/test_ultra_fast_feed.py", "--junitxml", "@artifacts@/python-tests.xml"], None),
     ("native-process", ["python", "scripts/test_native_feed_process.py"], None),
     ("peer-receipts", ["python", "scripts/test_p2p_delivery_receipts.py"], None),
@@ -95,11 +96,6 @@ PENDING_SUITE_EXCLUSIONS = {
         "needs release core+relay binaries; already gates CI transitively "
         "via test_p2p_core_relay_e2ee.py in the ci.yml rust job, and the "
         "engineering profile builds debug binaries only"
-    ),
-    "scripts/test_p2p_soak_cleanup.py": (
-        "full drained soak currently fails on unmodified main with "
-        "pre_outage_drain_timeout; wiring it as a required check before "
-        "that baseline fix would make the profile red for a known reason"
     ),
 }
 WORKSTREAM_CHECKS = {
