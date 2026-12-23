@@ -859,18 +859,32 @@ def api_phase16_audit_verify():
     return durable_audit_store.verify()
 
 
-from .phase17_audit_checkpoint import create_audit_checkpoint, verify_audit_checkpoint
+from .phase17_audit_checkpoint import (
+    create_signed_audit_checkpoint_v2, verify_audit_checkpoint,
+)
 
 
 @app.post("/platform/audit/checkpoint-create")
 def api_phase17_checkpoint_create(p: dict[str, Any] = Body(...)):
-    return guarded(create_audit_checkpoint, durable_audit_store, p.get("anchor_id", ""),
-                   p.get("anchored_at"))
+    # Ed25519 v2 producer only: unconfigured signer/Rust key custody
+    # fails closed (422), never an unsigned checkpoint. Paper-only.
+    kwargs = {}
+    if p.get("prev_checkpoint_hash") is not None:
+        kwargs["prev_checkpoint_hash"] = p["prev_checkpoint_hash"]
+    return guarded(create_signed_audit_checkpoint_v2, durable_audit_store,
+                   p.get("anchor_id", ""), **kwargs)
 
 
 @app.post("/platform/audit/checkpoint-verify")
 def api_phase17_checkpoint_verify(p: dict[str, Any] = Body(...)):
-    return guarded(verify_audit_checkpoint, durable_audit_store, p.get("checkpoint", {}))
+    kwargs = {}
+    if p.get("expected_prev_checkpoint_hash") is not None:
+        kwargs["expected_prev_checkpoint_hash"] = (
+            p["expected_prev_checkpoint_hash"])
+    if p.get("prev_sequence") is not None:
+        kwargs["prev_sequence"] = p["prev_sequence"]
+    return guarded(verify_audit_checkpoint, durable_audit_store,
+                   p.get("checkpoint", {}), **kwargs)
 
 
 from .phase18_audit_bundle import export_audit_bundle, verify_audit_bundle

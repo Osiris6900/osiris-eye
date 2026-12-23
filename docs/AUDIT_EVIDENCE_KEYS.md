@@ -113,6 +113,21 @@ signer id + new pinned public key; old checkpoints keep verifying
 under the old pin. This is internal implementation only — independent
 cryptographic review is still pending and not claimed.
 
+Producer wiring: `POST /platform/audit/checkpoint-create` is the v2
+producer (`phase17_audit_checkpoint.create_signed_audit_checkpoint_v2`)
+— signer identity from `OSIRIS_AUDIT_CHECKPOINT_SIGNER_ID`, seed only
+via `OSIRIS_AUDIT_CHECKPOINT_KEY_FILE` in Rust custody, optional
+`prev_checkpoint_hash` chaining; unconfigured custody/signer fails
+closed with no unsigned or v1 fallback.
+`POST /platform/audit/checkpoint-verify` dispatches v2 records to the
+Rust verifier before trusting any field, then journal-matches;
+authenticity is claimed only when both pass. Step-by-step provisioning
+(including out-of-band public-key pin confirmation — never
+trust-on-first-use from a record's `public_key_hex` alone) is in
+`docs/PHASE17_EXTERNAL_AUDIT_CHECKPOINTS.md`; placeholders for all
+three `OSIRIS_AUDIT_CHECKPOINT_*` variables are in
+`config/rust_verifiers.env.example`.
+
 ## Limits
 
 This is not a hardware security module, a WORM volume, or a human identity
