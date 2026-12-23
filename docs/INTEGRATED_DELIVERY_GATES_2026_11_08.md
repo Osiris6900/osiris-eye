@@ -1,5 +1,22 @@
 # Integrated Delivery Gates — verified inventory 2026-11-08
 
+## 2026-12-23 docs-sync status note (no gate promoted)
+
+Status as of 2026-12-23, `main` @ `51fe43b` (merged through #827):
+counts remain **3 Implemented with evidence / 14 Partial /
+3 Remaining** (T02/T03/T05 implemented; T06 independent crypto review,
+T09 feed entitlements, T20 independent paper-only signoff remaining on
+external/human evidence); `live_trading_authorized=false` (PAPER-ONLY).
+The 70-system registry stands at 19 implemented / 51 partial / 0 gap and
+0/33 issues are close-ready. 14 keyless sources are registered, all
+`licensed=false` with peer relay unauthorized. The owner decisions of
+2026-12-23 ([OWNER_DECISIONS_2026_12_23.md](OWNER_DECISIONS_2026_12_23.md)
+— keyless ghost data own-node only with no vendor licence purchase, no
+independent reviewer commissioned for the owner's use, haan for paper
+limits/deployment) promote no gate and satisfy no acceptance item. This
+note is a status sync only; it does not rebind `baseline_commit` in
+`docs/release-gate-status.json` or claim any new gate evidence.
+
 ## 2026-12-22 release-pack stale-facts refresh (no gate promoted, workflow not dispatched)
 
 Audited against exact main `ea2fd7e1ad480c9d80a1fb42d1f8b448255dac62`;

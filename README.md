@@ -6,13 +6,47 @@ OSIRIS EYE is a research-first, multi-asset quantitative trading platform scaffo
 
 > **Safety status:** research and paper-trading scaffold only. No live broker connection, exchange credentials, or order-routing is enabled. Research examples are synthetic; the connected paper pipeline can fetch public Coinbase market data and simulate fills. Do not use for live trading without independent validation, security review, broker/exchange integration, and applicable regulatory review.
 
+## Current status (2026-12-23, main through #827)
+
+PAPER-ONLY throughout: `live_trading_authorized=false`. Merged through
+PR #827 on `main` (`51fe43b`).
+
+- **70-system registry: 19 implemented / 51 partial / 0 gap**
+  (partials: 22 code-deepenable / 29 external-blocked). See
+  [docs/SYSTEMS_70_MAP.md](docs/SYSTEMS_70_MAP.md).
+- **Delivery gates: 3 Implemented / 14 Partial / 3 Remaining**
+  (T06 independent crypto review, T09 feed entitlements, T20 independent
+  paper-only signoff — all external/human evidence). See
+  [docs/INTEGRATED_DELIVERY_GATES_2026_11_08.md](docs/INTEGRATED_DELIVERY_GATES_2026_11_08.md).
+- **Issues: 0/33 close-ready** — code has largely merged; every open issue
+  still needs external acceptance (independent host, reviewer, vendor
+  licence, owner signoff beyond paper use, or real deployment). See
+  [docs/ISSUE_CLOSE_READINESS.md](docs/ISSUE_CLOSE_READINESS.md).
+- **Keyless (ghost) data: 14 public sources** registered
+  (`coinbase-public`, `binance-public`, `kraken-public`, `stooq-daily`,
+  `bitstamp-public`, `gemini-public`, `bybit-public`, `okx-public`,
+  `frankfurter-ecb`, `kucoin-public`, `gate-public`, `htx-public`,
+  `bitfinex-public`, `mexc-public`), all `licensed=false`,
+  `relay_to_peers_authorized=false` — own-node only, never relayed to
+  peers. See [docs/KEYLESS_PIPELINE.md](docs/KEYLESS_PIPELINE.md).
+- **Owner decisions (2026-12-23):** keyless ghost data across the network
+  for the owner's own use with no vendor licence purchase, no independent
+  reviewer commissioned for that use, and the owner's haan (yes) for paper
+  limits/paper deployment. These decisions close no issue and promote no
+  gate. See [docs/OWNER_DECISIONS_2026_12_23.md](docs/OWNER_DECISIONS_2026_12_23.md).
+
+Use-ready entry points: `bash scripts/quickstart.sh` (dashboard
+http://127.0.0.1:5173/), `sh scripts/start_network.sh --keyless --dashboard`,
+`python3 scripts/paper_demo.py`.
+
 ## Architecture
 
 - `services/quant-api`: FastAPI service, shared SQLite point-in-time observation store, 107-module registry, research endpoints, risk checks, and tests.
 - `crates/risk-kernel`: Rust pre-trade risk primitives.
+- `services/p2p-node`: Rust P2P node — with the risk kernel, Rust is the trust boundary (P2P, cryptography, risk kernel, untrusted-input parsing; Python proposes, Rust verifies).
 - `apps/web`: TypeScript + Vite dashboard foundation.
 - `docs`: architecture, data contracts, shared API integration guide, module catalog, advanced intelligence specification, master engineering blueprint, and phased roadmap.
-- `.github/workflows/ci.yml`: Python, Rust, and TypeScript CI.
+- `.github/workflows/`: Python, Rust, and TypeScript CI plus cross-host, guardrail, and release workflows.
 
 ## Platform module catalog
 

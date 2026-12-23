@@ -48,13 +48,16 @@ command, or builds it with `--build`
    `<state-dir>/evidence-auto/`. It never posts anything;
    `acceptance=false` always — independent-host review remains external.
 4. **Keyless data, own node only** (`--keyless`): Coinbase/Kraken public
-   bars ingest into the local hash-chained archive on an interval and are
-   published to this node's dashboard/status only
-   (`broadcast_scope=own_node_only`). Keyless is not licensed:
-   `licensed=false`, `relay_to_peers_authorized=false`,
+   bars (defaults; 14 keyless sources registered in total — see
+   [KEYLESS_PIPELINE.md](KEYLESS_PIPELINE.md)) ingest into the local
+   hash-chained archive on an interval and are published to this node's
+   dashboard/status only (`broadcast_scope=own_node_only`). Keyless is
+   not licensed: `licensed=false`, `relay_to_peers_authorized=false`,
    `redistribution_authorized=false` on every record and status.
-   Nothing keyless is ever broadcast to peers; peer relay still needs the
-   vendor-licence decision.
+   Nothing keyless is ever broadcast to peers. Per the owner decision of
+   2026-12-23 ([OWNER_DECISIONS_2026_12_23.md](OWNER_DECISIONS_2026_12_23.md))
+   no vendor licence will be purchased for the owner's own use; peer
+   relay would still require a real licence and a new decision.
 5. **Dashboard live status**: `<state-dir>/network-status.json` is
    rewritten atomically every status interval (peer id, *currently*
    connected peers from connect/disconnect log events — cumulative

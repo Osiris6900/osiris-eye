@@ -1,11 +1,17 @@
 # Issue-close readiness automation
 
-Code for the 33 open issues has largely merged (speed rounds #716–#750),
+Code for the 33 open issues has largely merged (speed rounds from #716
+through #827 on `main` @ `51fe43b`, 2026-12-23),
 but **0/33 are close-ready**: every issue still has acceptance items that
 only external evidence can satisfy — a genuine independent second host, an
 independent reviewer, a vendor licence, an owner signoff, or a real
-deployment. This automation makes closing honest and mechanical the day
-that evidence arrives. It never closes an issue and never posts anything.
+deployment. The owner decisions of 2026-12-23
+([OWNER_DECISIONS_2026_12_23.md](OWNER_DECISIONS_2026_12_23.md) — keyless
+ghost data own-node only, no reviewer commissioned for the owner's use,
+haan for paper limits/deployment) change none of that: they close no
+issue and satisfy no acceptance item. This automation makes closing
+honest and mechanical the day that evidence arrives. It never closes an
+issue and never posts anything.
 
 PAPER-ONLY throughout: `live_trading_authorized=false`. Evidence claiming
 live trading is authorized is rejected, never honoured.
