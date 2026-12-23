@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const MAX_OBSERVATION_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ObservationEnvelope {
     pub schema: String,
     pub instrument: String,

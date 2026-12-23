@@ -29,6 +29,7 @@ pub enum Severity {
 
 /// One observed (or simulated) market datum flowing through the pipeline.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MarketEvent {
     pub source: Source,
     /// Venue label, e.g. "binance-global", "binance-us", "synthetic".
@@ -83,10 +84,13 @@ impl MarketEvent {
         if !label_ok(&self.symbol, 32) || !label_ok(&self.venue, 64) {
             return Err("invalid_symbol_or_venue".into());
         }
-        if !self.price.is_finite() || self.price <= 0.0 {
+        // Same 1e15 magnitude bound as paper_signal/feed_admission:
+        // an absurd-but-finite price makes cross-venue gap maths
+        // overflow to infinity downstream instead of failing here.
+        if !self.price.is_finite() || self.price <= 0.0 || self.price > 1e15 {
             return Err("invalid_price".into());
         }
-        if !self.quantity.is_finite() || self.quantity < 0.0 {
+        if !self.quantity.is_finite() || self.quantity < 0.0 || self.quantity > 1e15 {
             return Err("invalid_quantity".into());
         }
         // Synthetic data must come from WorldWeaver and vice versa, so a
@@ -231,6 +235,17 @@ mod tests {
             .is_err());
         assert!(MarketEvent::new(Source::Ghost, "v", "BTCUSDT", f64::NAN, 1.0, 1, false).is_err());
         assert!(MarketEvent::new(Source::Ghost, "v", "BTCUSDT", -1.0, 1.0, 1, false).is_err());
+    }
+
+    #[test]
+    fn rejects_absurd_magnitudes_and_unknown_wire_fields() {
+        assert!(MarketEvent::new(Source::Ghost, "v", "BTCUSDT", 1e16, 1.0, 1, false).is_err());
+        assert!(MarketEvent::new(Source::Ghost, "v", "BTCUSDT", 1.0, 1e16, 1, false).is_err());
+        assert!(MarketEvent::new(Source::Ghost, "v", "BTCUSDT", 1e15, 1e15, 1, false).is_ok());
+        let e = MarketEvent::new(Source::Ghost, "v", "BTCUSDT", 1.0, 1.0, 1, false).unwrap();
+        let mut value = serde_json::to_value(&e).unwrap();
+        value["order"] = serde_json::json!("buy");
+        assert!(serde_json::from_value::<MarketEvent>(value).is_err());
     }
 
     #[test]

@@ -176,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn observation_bytes_reject_shape_errors_and_keep_current_unknown_field_behavior() {
+    fn observation_bytes_reject_shape_errors_and_unknown_fields() {
         let bytes = serde_json::to_vec(&observation()).unwrap();
         decode_observation(&bytes, None).unwrap();
         assert!(
@@ -195,11 +195,16 @@ mod tests {
             decode_observation(&serde_json::to_vec(&missing).unwrap(), None),
             "missing digest",
         );
-        // serde's default ignores unknown fields. Lock that in so a later
-        // default-deny change is an explicit protocol decision.
+        // Unknown fields are rejected, matching every other wire
+        // envelope: an unsigned extra field (e.g. a live-trading claim)
+        // must never ride along ignored by Rust but seen downstream.
+        // Every in-repo producer emits exactly the six schema fields.
         let mut extra = serde_json::to_value(&observation()).unwrap();
-        extra["unspecified"] = serde_json::json!("kept-by-serde-default");
-        decode_observation(&serde_json::to_vec(&extra).unwrap(), None).unwrap();
+        extra["live_trading_authorized"] = serde_json::json!(true);
+        reject(
+            decode_observation(&serde_json::to_vec(&extra).unwrap(), None),
+            "unknown observation field",
+        );
     }
 
     #[test]
