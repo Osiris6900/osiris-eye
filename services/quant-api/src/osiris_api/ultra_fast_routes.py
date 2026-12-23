@@ -6,6 +6,7 @@ import os
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 
 from .adapters.ultra_fast_feed import OSIRISUltraFastAdapter
+from .auth_floor import shared_token_misconfiguration
 from .env_policy import is_weak_token
 
 router = APIRouter()
@@ -38,8 +39,12 @@ async def websocket_ticks(websocket: WebSocket, symbol: str):
     # Same weak/placeholder refusal as the HTTP middleware (#373): a
     # 16+-char placeholder must not become valid just because this is a
     # websocket handshake instead of an HTTP request.
-    if len(token) < 16 or is_weak_token(token) or not hmac.compare_digest(
-            supplied.encode("utf-8"), f"Bearer {token}".encode("utf-8")):
+    # Same shared/admin token-reuse refusal as the HTTP middleware:
+    # role separation must not collapse on the websocket surface.
+    if (len(token) < 16 or is_weak_token(token)
+            or shared_token_misconfiguration(os.environ)
+            or not hmac.compare_digest(
+            supplied.encode("utf-8"), f"Bearer {token}".encode("utf-8"))):
         await websocket.close(code=1008)
         return
     if not symbol or len(symbol) > 40 or not all(
