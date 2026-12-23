@@ -210,6 +210,57 @@ class CoordinationTests(unittest.TestCase):
             r'\s+"\$BIN"',
         )
 
+    def _endpoint_file(self, directory):
+        path = Path(directory) / "p2p-endpoint.json"
+        path.write_text(json.dumps({
+            "tailscale_ip": "100.64.1.9", "port": 4001,
+            "peer_id": "12D3KooWExamplePeerId",
+        }) + "\n")
+        return path
+
+    def test_tailscale_diagnose_retries_until_overlay_path_is_ready(self):
+        # Regression: runs 559/565/566/567 failed the single-shot 10s
+        # diagnose ping while the path was still establishing; the same
+        # workflow passed other runs in 3-5s. Diagnose must retry both
+        # probes together instead of hard-failing the first attempt.
+        outcomes = [1, 1, 0, 1, 0, 0]
+        results = [subprocess.CompletedProcess([], code, "") for code in outcomes]
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(coordination.subprocess, "run", side_effect=results) as run, \
+             patch.object(coordination.time, "sleep") as sleep:
+            coordination.diagnose_tailscale_path(self._endpoint_file(directory), 180)
+            self.assertEqual(run.call_count, 6)
+            self.assertEqual(sleep.call_count, 2)
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(commands[0][:3], ["tailscale", "ping", "--timeout=5s"])
+            self.assertEqual(commands[1], ["nc", "-vz", "-w", "5", "100.64.1.9", "4001"])
+
+    def test_tailscale_diagnose_times_out_without_releasing_host_b(self):
+        result = subprocess.CompletedProcess([], 1, "")
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(coordination.subprocess, "run", return_value=result), \
+             patch.object(coordination.time, "sleep"), \
+             patch.object(coordination.time, "monotonic",
+                          side_effect=[0, 0, 0, 0, 11]):
+            with self.assertRaises(TimeoutError):
+                coordination.diagnose_tailscale_path(
+                    self._endpoint_file(directory), 10)
+
+    def test_tailscale_diagnose_rejects_invalid_endpoint_before_probing(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(coordination.subprocess, "run") as run:
+            path = Path(directory) / "p2p-endpoint.json"
+            path.write_text(json.dumps({
+                "tailscale_ip": "8.8.8.8", "port": 4001,
+                "peer_id": "12D3KooWExamplePeerId",
+            }))
+            with self.assertRaises(ValueError):
+                coordination.diagnose_tailscale_path(path, 180)
+            run.assert_not_called()
+            for value in (0, -1, 601):
+                with self.assertRaises(ValueError):
+                    coordination.diagnose_tailscale_path(path, value)
+
     def test_download_never_accepts_other_attempt_or_noncoordination_file(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "p2p-endpoint.json"
