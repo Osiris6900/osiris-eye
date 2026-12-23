@@ -193,18 +193,13 @@ jobs:
           tailscale status || true
           echo "=== Route to Host A ==="
           ip route get "$TAILSCALE_IP" || true
-          echo "=== Tailscale ping ==="
-          PING_STATUS=0
-          tailscale ping --timeout=10s "$TAILSCALE_IP" || PING_STATUS=$?
-          echo "=== TCP port 4001 ==="
-          TCP_STATUS=0
-          nc -vz -w 8 "$TAILSCALE_IP" 4001 || TCP_STATUS=$?
-          echo "TAILSCALE_PING_EXIT=$PING_STATUS"
-          echo "TCP_4001_EXIT=$TCP_STATUS"
-          if [ "$PING_STATUS" -ne 0 ] || [ "$TCP_STATUS" -ne 0 ]; then
-            echo "Network-layer diagnosis failed; stopping before Libp2p handshake."
-            exit 1
-          fi
+          echo "=== Tailscale ping + TCP 4001 (retry until overlay path is ready) ==="
+          # Single-shot 10s ping hard-failed runs 559/565/566/567 while the
+          # direct/DERP path between two fresh ephemeral runners was still
+          # establishing (green runs pass in 3-5s). Retry both probes
+          # together for up to 180s; the libp2p connect step budgets 120s.
+          python3 scripts/p2p_workflow_coordination.py diagnose-tailscale \
+            --endpoint "$ENDPOINT" --timeout 180
       - name: Record Host B readiness
         run: |
           python3 scripts/p2p_workflow_coordination.py write-result \
