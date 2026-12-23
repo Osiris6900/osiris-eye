@@ -7,7 +7,8 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .auth_floor import shared_token_misconfiguration
+from .auth_floor import previous_token_acceptable, shared_token_misconfiguration
+from .auth_throttle import FailedAuthThrottle
 from .env_policy import is_development_env, is_weak_token
 from .integration_gate import router as verified_paper_gate_router
 from .data_store import ResearchStore
@@ -64,6 +65,28 @@ store = ResearchStore()
 # Outermost guard: refuse oversized request bodies (413) before auth or
 # JSON parsing can be forced to buffer them.  See request_body_limit.
 app.add_middleware(RequestBodyLimitMiddleware)
+
+# Failed shared-token attempts are throttled per transport peer
+# (#373); see auth_throttle for the fail-closed rules.
+_auth_throttle = FailedAuthThrottle()
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Baseline hardening headers on every response (#373).
+
+    The API serves JSON only: deny framing/sniffing/referrer leakage
+    and forbid caching of authenticated responses. Existing handler
+    headers win (setdefault), so no-store semantics already set by
+    RBAC rejections are preserved.
+    """
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    if request.url.path != "/health":
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 
 
 @app.exception_handler(HTTPException)
@@ -259,12 +282,37 @@ async def require_api_token(request: Request, call_next):
         return JSONResponse(status_code=503, content={"detail": "API unavailable: OSIRIS_API_TOKEN is weak or a placeholder"})
     if shared_token_misconfiguration(os.environ):
         return JSONResponse(status_code=503, content={"detail": "API unavailable: OSIRIS_API_TOKEN must not be shared with an admin role token"})
+    import time as _time
+
+    peer = request.client.host if request.client else None
+    now = _time.time()
+    retry_after = _auth_throttle.retry_after(peer, now=now)
+    if retry_after is not None:
+        # Locked out after repeated failures (#373): refuse even a
+        # correct token so the lockout is not a validity oracle.
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "Too many failed authentication attempts"},
+            headers={"Retry-After": str(max(1, int(retry_after + 0.999)))},
+        )
     supplied = request.headers.get("authorization", "")
-    expected = f"Bearer {configured_token}"
     # compare_digest rejects non-ASCII strings. Compare bytes so malformed
     # header text remains an authentication failure instead of raising a 500.
-    if not hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
+    accepted = hmac.compare_digest(
+        supplied.encode("utf-8"),
+        f"Bearer {configured_token}".encode("utf-8"))
+    if not accepted:
+        # Rotation overlap (#374): the outgoing token is honoured only
+        # inside its configured, capped expiry window.
+        previous = previous_token_acceptable(os.environ, now=now)
+        if previous is not None:
+            accepted = hmac.compare_digest(
+                supplied.encode("utf-8"),
+                f"Bearer {previous}".encode("utf-8"))
+    if not accepted:
+        _auth_throttle.record_failure(peer, now=now)
         return JSONResponse(status_code=401, content={"detail": "Invalid or missing bearer token"})
+    _auth_throttle.record_success(peer)
     return await call_next(request)
 
 
