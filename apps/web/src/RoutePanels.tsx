@@ -695,7 +695,9 @@ export function RecordLookupPanel({ authorization }: { authorization: string }) 
 
   return <section className="panel dashboard-panel" aria-label="Record lookup">
     <div className="panel-head"><h2>Record lookup</h2><small>PAPER ONLY</small></div>
-    <form className="market-query" onSubmit={event => { void lookup(event); }}>
+    {/* Not .market-query: the browser E2E (and users' muscle memory)
+        treats the first .market-query select as the market provider. */}
+    <form className="record-lookup-query" onSubmit={event => { void lookup(event); }}>
       <label>Record kind<select value={kind}
         onChange={event => setKind(event.target.value as LookupKind)}>
         {(Object.keys(LOOKUP_LABELS) as LookupKind[]).map(option =>
