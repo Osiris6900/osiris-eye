@@ -483,5 +483,152 @@ class MeasurementTests(unittest.TestCase):
                     agent.communicate(timeout=5)
 
 
+class SustainedSameHostSoakTests(unittest.TestCase):
+    """scripts/soak sustained harness: same-host labelled, fail-closed."""
+
+    def setUp(self):
+        from soak.sustained_same_host import (
+            HashChainJournal, Sample, SoakPlan, evaluate, linear_slope_per_hour,
+            run_soak)
+        self.HashChainJournal = HashChainJournal
+        self.Sample = Sample
+        self.SoakPlan = SoakPlan
+        self.evaluate = evaluate
+        self.slope = linear_slope_per_hour
+        self.run_soak = run_soak
+        self.plan = SoakPlan(duration_seconds=100, interval_seconds=10,
+                             probe_timeout_seconds=5, min_samples=10)
+
+    def _samples(self, n=11, latency=10.0, rss=1000, rss_step=0, ok=True):
+        return [self.Sample(seq=i, elapsed_seconds=i * 10.0, ok=ok,
+                            latency_ms=latency if ok else None,
+                            rss_bytes=rss + i * rss_step, open_fds=10,
+                            disk_bytes=500)
+                for i in range(n)]
+
+    def test_plan_bounds_fail_closed(self):
+        for kwargs in ({"duration_seconds": 0},
+                       {"duration_seconds": 25 * 3600},
+                       {"interval_seconds": 0},
+                       {"probe_timeout_seconds": 99},
+                       {"min_success_ratio": 1.5},
+                       {"duration_seconds": 20, "min_samples": 50}):
+            with self.assertRaises(ValueError):
+                self.SoakPlan(**{**self.plan.__dict__, **kwargs}).validate()
+
+    def test_slope_needs_two_timestamps(self):
+        self.assertIsNone(self.slope([(0.0, 1.0)]))
+        self.assertIsNone(self.slope([(5.0, 1.0), (5.0, 2.0)]))
+        self.assertAlmostEqual(
+            self.slope([(0.0, 0.0), (3600.0, 3600.0)]), 3600.0)
+
+    def test_healthy_run_passes_and_labels_are_same_host(self):
+        verdict = self.evaluate(self._samples(), self.plan)
+        self.assertTrue(verdict.passed, verdict.failures)
+
+    def test_rss_leak_slope_fails_despite_low_peak(self):
+        # +10 MiB every 10 s = ~3.6 GiB/hour slope, far over the 64 MiB/h cap.
+        verdict = self.evaluate(
+            self._samples(rss_step=10 * 1024 * 1024), self.plan)
+        self.assertFalse(verdict.passed)
+        self.assertIn("rss_slope_bytes_per_hour", verdict.failures)
+
+    def test_latency_drift_and_error_budget_fail(self):
+        samples = self._samples()
+        for sample in samples[-3:]:
+            sample.latency_ms = 100.0
+        self.assertIn("latency_drift_ratio",
+                      self.evaluate(samples, self.plan).failures)
+        samples = self._samples()
+        samples[0].ok, samples[0].latency_ms = False, None
+        self.assertIn("success_ratio",
+                      self.evaluate(samples, self.plan).failures)
+
+    def test_unmeasured_resource_is_explicit_skip_not_measured_pass(self):
+        samples = self._samples()
+        for sample in samples:
+            sample.rss_bytes = sample.open_fds = sample.disk_bytes = None
+        verdict = self.evaluate(samples, self.plan)
+        skipped = [c for c in verdict.checks if c.get("skipped")]
+        self.assertEqual(len(skipped), 3)
+        self.assertTrue(all(c["observed"] is None for c in skipped))
+
+    def test_journal_chain_resume_and_tamper_rejection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "journal.jsonl"
+            journal = self.HashChainJournal(path)
+            for sample in self._samples(3):
+                journal.append(sample)
+            with self.assertRaises(ValueError):
+                self.HashChainJournal(path)  # exists, no resume flag
+            resumed = self.HashChainJournal(path, resume=True)
+            self.assertEqual(resumed.seq, 3)
+            self.assertEqual(len(resumed.samples), 3)
+            lines = path.read_text().splitlines()
+            record = json.loads(lines[1])
+            record["ok"] = False  # edit history without fixing the chain
+            lines[1] = json.dumps(record, sort_keys=True)
+            path.write_text("\n".join(lines) + "\n")
+            with self.assertRaises(ValueError):
+                self.HashChainJournal.verify(path)
+
+    def test_journal_label_escalation_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "journal.jsonl"
+            journal = self.HashChainJournal(path)
+            journal.append(self._samples(1)[0])
+            record = json.loads(path.read_text())
+            record["independent_host"] = True
+            record["acceptance_satisfied"] = True
+            path.write_text(json.dumps(record, sort_keys=True) + "\n")
+            with self.assertRaises(ValueError):
+                self.HashChainJournal.verify(path)
+
+    def test_run_loop_aborts_on_consecutive_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = self.HashChainJournal(Path(tmp) / "journal.jsonl")
+            clock = [0.0]
+            summary = self.run_soak(
+                self.SoakPlan(duration_seconds=100, interval_seconds=10,
+                              probe_timeout_seconds=5, min_samples=2,
+                              max_consecutive_failures=3),
+                journal, lambda: (False, None, "probe_exit_1"),
+                clock=lambda: clock[0],
+                sleep=lambda s: clock.__setitem__(0, clock[0] + s))
+            self.assertEqual(summary["status"], "fail")
+            self.assertTrue(summary["aborted_early"])
+            self.assertEqual(summary["samples"], 3)
+            self.assertEqual(summary["measurement_class"],
+                             "single_host_process_regression")
+            self.assertFalse(summary["independent_host"])
+            self.assertFalse(summary["live_trading_authorized"])
+
+    def test_run_loop_healthy_fake_clock_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = self.HashChainJournal(Path(tmp) / "journal.jsonl")
+            clock = [0.0]
+            summary = self.run_soak(
+                self.plan, journal, lambda: (True, 5.0, None),
+                clock=lambda: clock[0],
+                sleep=lambda s: clock.__setitem__(0, clock[0] + s))
+            self.assertEqual(summary["status"], "pass", summary["failures"])
+            self.assertGreaterEqual(summary["samples"], 10)
+            verified = self.HashChainJournal.verify(journal.path)
+            self.assertEqual(len(verified), summary["samples"])
+
+    def test_cli_dry_run_plan_labels(self):
+        script = Path(__file__).parent / "soak" / "sustained_same_host.py"
+        result = subprocess.run(
+            [sys.executable, str(script), "--dry-run-plan",
+             "--journal", "/tmp/unused-soak-journal.jsonl"],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(result.stdout)
+        self.assertEqual(plan["measurement_class"],
+                         "single_host_process_regression")
+        self.assertFalse(plan["acceptance_satisfied"])
+        self.assertFalse(plan["live_trading_authorized"])
+
+
 if __name__ == '__main__':
     unittest.main()
