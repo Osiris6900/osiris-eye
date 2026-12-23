@@ -80,7 +80,8 @@ def test_seed_is_idempotent_and_never_seeds_usdt_or_stooq(store):
     assert len(first["seeded"]) == 4 and first["skipped"] == []
     assert {row["provider"] for row in first["not_seeded"]} == {
         "binance-public", "stooq-daily", "bitstamp-public", "gemini-public",
-        "bybit-public", "okx-public", "frankfurter-ecb",
+        "bybit-public", "okx-public", "frankfurter-ecb", "kucoin-public",
+        "gate-public", "htx-public", "bitfinex-public", "mexc-public",
     }
     assert first["licensed"] is False
     assert first["relay_to_peers_authorized"] is False
@@ -106,10 +107,10 @@ def test_seed_does_not_overwrite_a_conflicting_mapping(store):
 
 def test_audit_reports_unmapped_then_mapped_without_claiming_licence(store):
     before = audit_keyless_mappings(store, as_of=NOW)
-    assert before["mapped_consistent"] == 0 and before["unmapped"] == 11
+    assert before["mapped_consistent"] == 0 and before["unmapped"] == 16
     seed_keyless_mappings(store, effective_at=SEED_AT)
     after = audit_keyless_mappings(store, as_of=NOW)
-    assert after["mapped_consistent"] == 4 and after["unmapped"] == 7
+    assert after["mapped_consistent"] == 4 and after["unmapped"] == 12
     assert after["licensed"] is False
     assert after["redistribution_authorized"] is False
     assert after["relay_to_peers_authorized"] is False

@@ -53,13 +53,18 @@ _AUDIT_SYMBOLS = (
     ("bybit-public", "BTCUSDT"),
     ("okx-public", "BTC-USDT"),
     ("frankfurter-ecb", "EUR-USD"),
+    ("kucoin-public", "BTC-USDT"),
+    ("gate-public", "BTC-USDT"),
+    ("htx-public", "BTCUSDT"),
+    ("bitfinex-public", "BTC-USD"),
+    ("mexc-public", "BTCUSDT"),
 )
 # Binance/Bybit concatenate base+quote; longest quote first so USDT wins
 # over USD and a USDT pair is never read as a USD pair.
 _BINANCE_QUOTES = ("USDT", "USDC", "FDUSD", "BUSD", "USD", "BTC", "ETH", "BNB")
 _PAIR_PROVIDERS = frozenset({
     "coinbase-public", "bitstamp-public", "gemini-public", "okx-public",
-    "frankfurter-ecb",
+    "frankfurter-ecb", "kucoin-public", "gate-public", "bitfinex-public",
 })
 # Daily reference/daily-bar providers are not streams.
 _DAILY_PROVIDERS = frozenset({"stooq-daily", "frankfurter-ecb"})
@@ -96,7 +101,7 @@ def parse_keyless_symbol(provider: str, provider_symbol: str) -> ParsedKeylessSy
         if provider_symbol not in KrakenPublicMarketDataAdapter.PRODUCTS:
             raise ValueError("unsupported_kraken_usd_product")
         base, quote = provider_symbol.split("-", 1)
-    elif provider in ("binance-public", "bybit-public"):
+    elif provider in ("binance-public", "bybit-public", "htx-public", "mexc-public"):
         base = quote = None
         for candidate in _BINANCE_QUOTES:
             if provider_symbol.endswith(candidate) and len(provider_symbol) > len(candidate):
@@ -236,6 +241,16 @@ def seed_keyless_mappings(store: InstrumentMasterStore, *, effective_at: str) ->
              "reason": "usdt_quote_is_not_usd_no_canonical_instrument"},
             {"provider": "frankfurter-ecb", "provider_symbol": "EUR-USD",
              "reason": "daily_reference_rate_not_streaming"},
+            {"provider": "kucoin-public", "provider_symbol": "BTC-USDT",
+             "reason": "usdt_quote_is_not_usd_no_canonical_instrument"},
+            {"provider": "gate-public", "provider_symbol": "BTC-USDT",
+             "reason": "usdt_quote_is_not_usd_no_canonical_instrument"},
+            {"provider": "htx-public", "provider_symbol": "BTCUSDT",
+             "reason": "usdt_quote_is_not_usd_no_canonical_instrument"},
+            {"provider": "bitfinex-public", "provider_symbol": "BTC-USD",
+             "reason": "no_seeded_canonical_mapping_for_provider"},
+            {"provider": "mexc-public", "provider_symbol": "BTCUSDT",
+             "reason": "usdt_quote_is_not_usd_no_canonical_instrument"},
         ],
         "licensed": False,
         "redistribution_authorized": False,

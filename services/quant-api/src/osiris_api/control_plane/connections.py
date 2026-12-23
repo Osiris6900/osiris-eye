@@ -25,6 +25,11 @@ PROVIDERS = (
     {"id": "bybit-public", "label": "Bybit public · USDT crypto", "access": "keyless"},
     {"id": "okx-public", "label": "OKX public · USDT crypto", "access": "keyless"},
     {"id": "frankfurter-ecb", "label": "Frankfurter/ECB · daily FX reference", "access": "keyless"},
+    {"id": "kucoin-public", "label": "KuCoin public · USDT crypto", "access": "keyless"},
+    {"id": "gate-public", "label": "Gate.io public · USDT crypto", "access": "keyless"},
+    {"id": "htx-public", "label": "HTX public · USDT crypto", "access": "keyless"},
+    {"id": "bitfinex-public", "label": "Bitfinex public · USD crypto", "access": "keyless"},
+    {"id": "mexc-public", "label": "MEXC public · USDT crypto", "access": "keyless"},
 )
 BROKERS = (
     {"id": "none", "label": "No broker · internal paper account"},

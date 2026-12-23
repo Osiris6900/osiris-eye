@@ -12,7 +12,11 @@ Live public ingest → local archive → dashboard, paper-only.
   `gemini-public` (BTC-USD crypto), `bybit-public` (`BTCUSDT`) and
   `okx-public` (`BTC-USDT`) — USDT pairs are never conflated with USD —
   and `frankfurter-ecb` (`EUR-USD`, ECB daily reference rate, not a
-  tradable quote). Bybit geo-blocks some regions (HTTP 403); that probe
+  tradable quote). Expansion sources (live-probed 2026-12-23, explicit
+  selection only): `kucoin-public` and `gate-public` (`BTC-USDT`),
+  `htx-public` and `mexc-public` (`BTCUSDT`), and `bitfinex-public`
+  (`BTC-USD`, a genuine USD pair). Bybit geo-blocks some regions
+  (HTTP 403); that probe
   fails closed as `keyless_connection_unavailable`, never fake-connected.
 - **Archive**: bars append to a local hash-chained JSONL archive
   (`OSIRIS_KEYLESS_ARCHIVE_PATH`, else
