@@ -12,7 +12,11 @@ import math
 import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+# Redirect/proxy-refusing opener: bytes must come from the exact
+# reviewed https origin they are labelled as (see safe_http).
+from .safe_http import open_https_get as urlopen
 from typing import Any
 
 _ALLOWED_GRANULARITIES = frozenset({60, 300, 900, 3600, 21600, 86400})

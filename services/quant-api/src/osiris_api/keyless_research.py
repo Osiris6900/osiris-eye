@@ -31,6 +31,7 @@ MAX_RESPONSE_BYTES = 262_144
 MAX_ARCHIVE_BYTES = 4_194_304
 SOURCE_FILES = (
     "authorized_feeds.py", "keyless_research.py", "public_market_data.py",
+    "safe_http.py",
     "walk_forward.py", "control_plane/database.py",
     "control_plane/broker.py",
     "control_plane/models.py",
