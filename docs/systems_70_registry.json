@@ -233,15 +233,19 @@
       "name": "Portfolio Risk (VaR/ES)",
       "status": "partial",
       "code_paths": [
+        "services/quant-api/src/osiris_api/portfolio_var.py",
         "services/quant-api/src/osiris_api/risk.py",
         "services/quant-api/src/osiris_api/risk/engine.py",
-        "crates/risk-kernel/src/lib.rs"
+        "crates/risk-kernel/src/lib.rs",
+        "services/quant-api/src/osiris_api/systems_b_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_risk_conformance.py",
-        "services/quant-api/tests/test_risk_boundary_regressions.py"
+        "services/quant-api/tests/test_risk_boundary_regressions.py",
+        "services/quant-api/tests/test_systems_b_14_21_22_48.py",
+        "services/quant-api/tests/test_systems_b_routes.py"
       ],
-      "notes": "Historical VaR/ES primitives; independent sign-off external.",
+      "notes": "Dedicated VaR/ES engine (portfolio_var.py): historical + EWMA-weighted + parametric-normal VaR/ES, Euler component VaR, split-half Kupiec exception backtest, diversification benefit; RBAC-gated endpoint. Horizon sqrt-of-time is an iid assumption; independent sign-off external, partial.",
       "paper_only": true
     },
     {
@@ -350,14 +354,18 @@
       "name": "Regime & Change-Point Engine",
       "status": "partial",
       "code_paths": [
+        "services/quant-api/src/osiris_api/regime_engine.py",
         "services/quant-api/src/osiris_api/advanced_systems.py",
         "services/quant-api/src/osiris_api/macro_economic_watch.py",
-        "services/quant-api/src/osiris_api/module_registry.py"
+        "services/quant-api/src/osiris_api/module_registry.py",
+        "services/quant-api/src/osiris_api/systems_b_routes.py"
       ],
       "tests": [
-        "services/quant-api/tests/test_advanced_market_services.py"
+        "services/quant-api/tests/test_advanced_market_services.py",
+        "services/quant-api/tests/test_systems_b_14_21_22_48.py",
+        "services/quant-api/tests/test_systems_b_routes.py"
       ],
-      "notes": "Heuristic regime diagnostics; calibrated regime model partial.",
+      "notes": "Dedicated regime engine (regime_engine.py): CUSUM change-point scan with asymptotic significance, block regime labels, empirical Markov transition matrix/durations/stationary distribution; RBAC-gated endpoint. Heuristic labels, calibrated regime model still partial.",
       "paper_only": true
     },
     {
@@ -365,13 +373,17 @@
       "name": "Monte Carlo & Scenario Simulation",
       "status": "partial",
       "code_paths": [
+        "services/quant-api/src/osiris_api/monte_carlo_engine.py",
         "services/quant-api/src/osiris_api/advanced_systems.py",
-        "services/quant-api/src/osiris_api/paper_stress.py"
+        "services/quant-api/src/osiris_api/paper_stress.py",
+        "services/quant-api/src/osiris_api/systems_b_routes.py"
       ],
       "tests": [
-        "services/quant-api/tests/test_advanced_attribution_stress_drift.py"
+        "services/quant-api/tests/test_advanced_attribution_stress_drift.py",
+        "services/quant-api/tests/test_systems_b_14_21_22_48.py",
+        "services/quant-api/tests/test_systems_b_routes.py"
       ],
-      "notes": "Seeded Gaussian scenarios; not a forecast.",
+      "notes": "Dedicated Monte Carlo engine (monte_carlo_engine.py): block-bootstrap / gaussian / student-t generators, antithetic variates (parametric only), seed-reproducible, terminal VaR/ES + max-drawdown distribution + MC standard error; RBAC-gated endpoint. Not a forecast; calibration to live market partial.",
       "paper_only": true
     },
     {
@@ -799,15 +811,19 @@
       "name": "Anomaly Detection",
       "status": "partial",
       "code_paths": [
+        "services/quant-api/src/osiris_api/anomaly_detection.py",
         "services/quant-api/src/osiris_api/ocean_anomaly.py",
         "services/quant-api/src/osiris_api/advanced_intelligence.py",
-        "services/quant-api/src/osiris_api/feed_quality_gate.py"
+        "services/quant-api/src/osiris_api/feed_quality_gate.py",
+        "services/quant-api/src/osiris_api/systems_b_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_ocean_expansion.py",
-        "services/quant-api/tests/test_advanced_intelligence.py"
+        "services/quant-api/tests/test_advanced_intelligence.py",
+        "services/quant-api/tests/test_systems_b_14_21_22_48.py",
+        "services/quant-api/tests/test_systems_b_routes.py"
       ],
-      "notes": "Diagnostics; labelled-event calibration partial.",
+      "notes": "Dedicated anomaly engine (anomaly_detection.py): robust-z + causal EWMA-residual ensemble, shrinkage Mahalanobis multivariate scoring, precision/recall/F1 on supplied labels (in-sample only); RBAC-gated endpoint. Labelled-event calibration still external, partial.",
       "paper_only": true
     },
     {
