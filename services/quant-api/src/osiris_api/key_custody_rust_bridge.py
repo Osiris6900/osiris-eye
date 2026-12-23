@@ -235,3 +235,49 @@ def rust_ed25519_verify(*, registry: list, verifier_actor: str,
     if verdict["_returncode"] == 2 and not verdict["verified"] and verdict["reasons"]:
         return False, "rust_ed25519_rejected", verdict["reasons"]
     return False, "rust_key_custody_disagreement", verdict["reasons"]
+
+
+AUDIT_CHECKPOINT_KEY_FILE_ENV = "OSIRIS_AUDIT_CHECKPOINT_KEY_FILE"
+
+
+def rust_sign_audit_checkpoint(*, signer_id: str, anchor_id: str,
+                               sequence: int, event_count: int,
+                               head_hash: str, prev_checkpoint_hash: str,
+                               anchored_us: int) -> tuple[bool, str, dict]:
+    """Sign an Ed25519 (v2) audit checkpoint in Rust custody.
+
+    The seed file path comes from ``OSIRIS_AUDIT_CHECKPOINT_KEY_FILE``
+    (a 0600 file only the Rust binary reads); Python never reads key
+    bytes and there is no Python/HMAC fallback — unconfigured custody
+    fails closed. Returns ``(ok, reason, {public_key_hex,
+    signature_hex, checkpoint_hash})``.
+    """
+    key_file = os.getenv(AUDIT_CHECKPOINT_KEY_FILE_ENV, "").strip()
+    fields = [_clean_field(v) for v in (signer_id, anchor_id)]
+    if (None in fields or not key_file
+            or not isinstance(head_hash, str)
+            or not _HEX64.match(head_hash)
+            or not isinstance(prev_checkpoint_hash, str)
+            or not _HEX64.match(prev_checkpoint_hash)
+            or type(sequence) is not int or type(event_count) is not int
+            or type(anchored_us) is not int):
+        return False, "custody_input_malformed", {}
+    payload = "\t".join([
+        "osiris.key-custody.v1", "audit-checkpoint-sign", signer_id,
+        anchor_id, str(sequence), str(event_count), head_hash,
+        prev_checkpoint_hash, str(anchored_us),
+    ]).encode("utf-8") + b"\n"
+    verdict = _run(payload, {AUDIT_CHECKPOINT_KEY_FILE_ENV: key_file})
+    if verdict is None or verdict["_returncode"] != 0 or not verdict["verified"]:
+        return False, "rust_key_custody_unavailable", {}
+    public_key = verdict.get("public_key_hex")
+    signature = verdict.get("signature_hex")
+    checkpoint_hash = verdict.get("checkpoint_hash")
+    if (not isinstance(public_key, str) or not _HEX64.match(public_key)
+            or not isinstance(signature, str) or not _HEX128.match(signature)
+            or not isinstance(checkpoint_hash, str)
+            or not _HEX64.match(checkpoint_hash)):
+        return False, "rust_key_custody_disagreement", {}
+    return True, "rust_audit_checkpoint_signed", {
+        "public_key_hex": public_key, "signature_hex": signature,
+        "checkpoint_hash": checkpoint_hash}

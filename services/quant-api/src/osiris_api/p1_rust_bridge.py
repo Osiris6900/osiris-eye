@@ -57,11 +57,19 @@ def _clean(value: Any) -> str | None:
     return value
 
 
-def _run(mode: str, now_us: int, line: str) -> dict:
+VERIFYING_KEY_ENV = "OSIRIS_AUDIT_CHECKPOINT_VERIFYING_KEY_HEX"
+SIGNER_ID_ENV = "OSIRIS_AUDIT_CHECKPOINT_SIGNER_ID"
+_HEX64 = re.compile(r"^[0-9a-f]{64}\Z")
+_HEX128 = re.compile(r"^[0-9a-f]{128}\Z")
+
+
+def _run(mode: str, now_us: int, line: str, *,
+         env_extra: dict | None = None,
+         require_rust: bool = False) -> dict:
     """Invoke the pinned Rust verifier; fail closed on any anomaly."""
     status = p1_rust_status()
     if not status["configured"]:
-        if status["required"]:
+        if status["required"] or require_rust:
             return {"ok": False, "reason": "rust_p1_verifier_unavailable",
                     "mode": "rust_required_unconfigured"}
         return {"ok": True, "reason": "rust_p1_not_configured",
@@ -74,10 +82,13 @@ def _run(mode: str, now_us: int, line: str) -> dict:
                 or hashlib.sha256(binary.read_bytes()).hexdigest() != expected):
             return {"ok": False, "reason": "rust_p1_verifier_unavailable",
                     "mode": "rust_and_python"}
+        child_env = {SECRET_ENV: os.getenv(SECRET_ENV, "")}
+        if env_extra:
+            child_env.update(env_extra)
         result = subprocess.run(
             [str(binary)], input=payload.encode("utf-8"),
             capture_output=True, timeout=_TIMEOUT_SECONDS, check=False,
-            env={SECRET_ENV: os.getenv(SECRET_ENV, "")},
+            env=child_env,
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         return {"ok": False, "reason": "rust_p1_verifier_unavailable",
@@ -122,6 +133,40 @@ def rust_verify_checkpoint(cp: dict, expected_prev_hash: str,
         expected_prev_hash, str(int(prev_sequence)),
     ])
     return _run("audit-checkpoint", now_us, line)
+
+
+def rust_verify_checkpoint_ed25519(cp: dict, expected_prev_hash: str,
+                                   prev_sequence: int, now_us: int) -> dict:
+    """Ed25519 (v2) checkpoint verdict; Rust is the only verifier.
+
+    There is deliberately no Python-only fallback for v2: Python holds
+    no private key and does not re-implement Ed25519 verification, so
+    an unconfigured Rust verifier fails closed. The pinned public key
+    and expected signer id travel via the child environment from
+    operator configuration, never from the checkpoint record.
+    """
+    fields = [_clean(cp.get(k)) for k in
+              ("anchor_id", "signer_id", "head_hash",
+               "prev_checkpoint_hash", "signature")]
+    if None in fields or _clean(expected_prev_hash) is None \
+            or not _HEX128.match(fields[4]):
+        return {"ok": False, "reason": "audit_checkpoint_malformed",
+                "mode": "rust_and_python"}
+    verifying_key = os.getenv(VERIFYING_KEY_ENV, "").strip().lower()
+    expected_signer = os.getenv(SIGNER_ID_ENV, "").strip()
+    if not _HEX64.match(verifying_key) or _clean(expected_signer) is None:
+        return {"ok": False, "reason": "trust_not_configured",
+                "mode": "rust_and_python"}
+    line = "\t".join([
+        "checkpoint", fields[0], fields[1], str(int(cp["sequence"])),
+        str(int(cp["event_count"])), fields[2], fields[3],
+        str(int(cp["anchored_us"])), fields[4],
+        expected_prev_hash, str(int(prev_sequence)),
+    ])
+    return _run("audit-checkpoint-ed25519", now_us, line,
+                env_extra={VERIFYING_KEY_ENV: verifying_key,
+                           SIGNER_ID_ENV: expected_signer},
+                require_rust=True)
 
 
 def promotion_message(ap: dict) -> str:
