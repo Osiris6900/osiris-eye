@@ -36,6 +36,13 @@ vi.mock('../OpsPanels', () => ({
   ExperimentsPanel: () => <section aria-label="Experiments"/>,
   KeylessFreshnessPanel: () => <section aria-label="Keyless data freshness"/>,
 }));
+// RBAC route panels have their own fetch + tests; stub mounting only.
+vi.mock('../RbacRoutePanels', () => ({
+  RbacGroupPanel: ({ group }: { group: string }) =>
+    <section aria-label={`RBAC ${group}`}/>,
+  RbacDeniedPanel: ({ group }: { group: string }) =>
+    <section aria-label={`RBAC denied ${group}`}/>,
+}));
 // Route panels have their own fetch + tests; stub them here likewise.
 vi.mock('../RoutePanels', () => ({
   ApiHealthPanel: () => <section aria-label="API health"/>,

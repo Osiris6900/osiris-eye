@@ -7,6 +7,7 @@ import { SystemsStatusPanel } from './SystemsStatusPanel';
 import { PaperPipelinePanel } from './PaperPipelinePanel';
 import { ControlPlaneStatusPanel, ExperimentsPanel, IncidentsPanel, JobsPanel, KeylessFreshnessPanel } from './OpsPanels';
 import { ApiHealthPanel, AttributionPanel, CommandCentrePanel, DedicatedSystemsPanel, DurableStoragePanel, ExecutionTcaPanel, MetricsPanel, RecordLookupPanel } from './RoutePanels';
+import { RbacDeniedPanel, RbacGroupPanel } from './RbacRoutePanels';
 import './dashboardWorkspace.css';
 
 function Panel({ title, children }: { title: string; children: React.ReactNode }) {
@@ -347,6 +348,28 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
         {['Dashboard', 'Paper Trading'].includes(page) && data.research_access === 'allowed' && <AttributionPanel authorization={authorization}/>}
         {['Dashboard', 'Paper Trading'].includes(page) && data.research_access === 'allowed' && <ExecutionTcaPanel authorization={authorization}/>}
         {page === 'Dashboard' && data.research_access === 'allowed' && <RecordLookupPanel authorization={authorization}/>}
+        {/* 41 formerly shared-token routes, now role-RBAC: research
+            groups mount only when research_access is allowed (explicit
+            denied panel otherwise); p2p/audit only for an
+            operator/security_admin session. */}
+        {['Dashboard', 'Global Markets'].includes(page) && (data.research_access === 'allowed'
+          ? <RbacGroupPanel group="market" authorization={authorization}/>
+          : <RbacDeniedPanel group="market" requirement="Market data routes require research-read access."/>)}
+        {['Dashboard', 'Paper Trading'].includes(page) && (data.research_access === 'allowed'
+          ? <RbacGroupPanel group="paper" authorization={authorization}/>
+          : <RbacDeniedPanel group="paper" requirement="Paper execution routes require research-read access."/>)}
+        {page === 'Dashboard' && (data.research_access === 'allowed'
+          ? <RbacGroupPanel group="platform" authorization={authorization}/>
+          : <RbacDeniedPanel group="platform" requirement="Platform and data routes require research-read access."/>)}
+        {page === 'Dashboard' && (data.research_access === 'allowed'
+          ? <RbacGroupPanel group="research-prod" authorization={authorization}/>
+          : <RbacDeniedPanel group="research-prod" requirement="Research and prod routes require research-read access."/>)}
+        {['Dashboard', 'Global Markets'].includes(page) && (data.research_access === 'allowed'
+          ? <RbacGroupPanel group="feed" authorization={authorization}/>
+          : <RbacDeniedPanel group="feed" requirement="Feed diagnostics require research-read access."/>)}
+        {['Dashboard', 'Risk Management'].includes(page) && (['operator', 'security_admin'].includes(data.role)
+          ? <RbacGroupPanel group="p2p-audit" authorization={authorization}/>
+          : <RbacDeniedPanel group="p2p-audit" requirement="P2P status/nodes require operations scope and durable audit verification requires security scope (operator or security_admin session)."/>)}
         {['Dashboard', 'AI Signals', 'Paper Trading'].includes(page) && <Signals data={data}/>}
       </div>
       {page === 'Paper Trading' && data.research_access === 'allowed' &&
