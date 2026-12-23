@@ -6,7 +6,7 @@
 
 use osiris_p2p_node::e2ee::KeyBindingRecord;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use std::{error::Error, path::{Path, PathBuf}};
+use std::{error::Error, path::PathBuf};
 
 const MAX_PEER_KEY_BINDINGS: i64 = 4096;
 const MAX_BINDING_RECORD_BYTES: usize = 8192;
@@ -14,7 +14,6 @@ const SCHEMA_VERSION: i64 = 1;
 
 pub struct PeerKeyStore {
     connection: Connection,
-    path: PathBuf,
 }
 
 impl PeerKeyStore {
@@ -45,14 +44,12 @@ impl PeerKeyStore {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
-        let store = Self { connection, path };
+        let store = Self { connection };
         // An authenticated record's JSON and its indexed rollback floor must
         // agree on restart. A corrupt row must never silently weaken the floor.
         store.validate_stored_records()?;
         Ok(store)
     }
-
-    pub fn path(&self) -> &Path { &self.path }
 
     pub fn len(&self) -> Result<usize, Box<dyn Error>> {
         let count: i64 = self.connection.query_row(

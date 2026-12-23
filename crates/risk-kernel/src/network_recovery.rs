@@ -58,7 +58,10 @@ impl NetworkRecoveryManager {
         self.record_at(r, now_secs())
     }
 
-    fn record_at(&mut self, r: NetworkHealthRecord, now: Option<u64>) -> bool {
+    /// [`Self::record`] at a caller-supplied time (epoch seconds), so
+    /// the `risk-primitives-verify` binary is deterministic. `None`
+    /// (broken clock) stores nothing.
+    pub fn record_at(&mut self, r: NetworkHealthRecord, now: Option<u64>) -> bool {
         if self.max == 0
             || r.peer_id.is_empty()
             || r.peer_id.len() > MAX_PEER_ID_LEN
@@ -82,7 +85,9 @@ impl NetworkRecoveryManager {
         self.detect_outage_at(peer, now_secs())
     }
 
-    fn detect_outage_at(&self, peer: &str, now: Option<u64>) -> bool {
+    /// [`Self::detect_outage`] at a caller-supplied time (epoch
+    /// seconds); see [`Self::record_at`].
+    pub fn detect_outage_at(&self, peer: &str, now: Option<u64>) -> bool {
         // No evidence, a broken clock, or an unconfigured threshold all
         // read as outage (fail-closed), never as healthy.
         let Some(now) = now else { return true };

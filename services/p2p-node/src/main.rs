@@ -751,7 +751,7 @@ mod tests {
     }
     #[test]
     fn encrypted_replay_is_rejected_after_decryption_and_across_restart() {
-        use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, screen_encrypted_envelope, verify_key_binding, TransportKeyPair};
+        use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, verify_key_binding, TransportKeyPair};
         use libp2p::{identity, PeerId};
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -813,7 +813,7 @@ mod tests {
 
     #[test]
     fn invalid_encrypted_envelope_is_not_committed_to_replay_cache() {
-        use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, screen_encrypted_envelope, verify_key_binding, TransportKeyPair};
+        use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, encrypt_for_recipient, verify_key_binding, TransportKeyPair};
         use libp2p::{identity, PeerId};
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1520,7 +1520,7 @@ mod tests {
     #[test]
     fn kad_record_store_refuses_attacker_controlled_records() {
         use libp2p::kad::{store::RecordStore, ProviderRecord, Record, RecordKey as Key};
-        use super::{BufReader, Instant, MemoryStore, MemoryStoreConfig, mpsc};
+        use super::{MemoryStore, MemoryStoreConfig};
         let peer = PeerId::random();
         let mut store = MemoryStore::with_config(peer, MemoryStoreConfig {
             max_records: 0,

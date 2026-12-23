@@ -12,12 +12,17 @@ fn run(args: &[&str], stdin: &[u8]) -> (i32, String) {
         .stdout(Stdio::piped())
         .spawn()
         .expect("spawn kill-switch-eval");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(stdin)
-        .expect("write stdin");
+    // Malformed argv exits 2 before reading stdin, so the write can
+    // race the child's exit and fail with BrokenPipe. That is the
+    // expected fail-closed path, not a test failure; any other write
+    // error still panics. (Reproduced flake on main: this test failed
+    // with BrokenPipe, then passed unchanged on retry.)
+    match child.stdin.as_mut().expect("stdin").write_all(stdin) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+        Err(error) => panic!("write stdin: {error}"),
+    }
+    drop(child.stdin.take());
     let output = child.wait_with_output().expect("wait");
     (
         output.status.code().unwrap_or(-1),
