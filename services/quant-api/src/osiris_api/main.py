@@ -1,6 +1,7 @@
 from typing import Any
 import hmac
 import os
+import re
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -114,10 +115,56 @@ async def platform_observability(request: Request, call_next):
     return response
 
 
+# Exact GET paths whose handlers enforce their own fail-closed per-role
+# RBAC (paper reads require research-read, viewer denied, like the
+# #809 paper pipeline status; P2P registry reads require the
+# operations scope, i.e. an MFA session for operator/security_admin).
+# Exempt only these GETs from the shared-token middleware below so
+# their 401/403/503 semantics are not masked and a role/session
+# credential is never mistaken for the shared API token. The
+# exemption is method-aware: POSTs sharing a path
+# (broker-reconcile, reconciliation-report) and every other paper/P2P
+# POST keep the shared-token contract.
+_RBAC_GET_PATHS = frozenset({
+    "/paper/execution/snapshot",
+    "/paper/execution/capital",
+    "/paper/execution/collateral",
+    "/paper/execution/counterparties",
+    "/paper/execution/asset-exposure",
+    "/paper/execution/strategy-pnl",
+    "/paper/execution/attribution",
+    "/paper/execution/reconcile",
+    "/paper/execution/reconciliation-report",
+    "/paper/execution/broker-reconcile",
+    "/paper/execution/market-data-quality",
+    "/paper/execution/surveillance",
+    "/paper/execution/event-bus",
+    "/paper/execution/routes",
+    "/paper/ledger/snapshot",
+    "/p2p/status",
+    "/p2p/nodes",
+})
+# /paper/execution/events/{stream} and .../replay are GET-only
+# patterns (the only POST under events/ is .../ack, which this
+# pattern does not match and which stays shared-token gated).
+_RBAC_GET_EVENT_PATH = re.compile(
+    r"/paper/execution/events/[^/]+(?:/replay)?")
+
+
+def _rbac_get_exempt(request: Request) -> bool:
+    if request.method != "GET":
+        return False
+    path = request.url.path
+    return path in _RBAC_GET_PATHS or (
+        _RBAC_GET_EVENT_PATH.fullmatch(path) is not None)
+
+
 @app.middleware("http")
 async def require_api_token(request: Request, call_next):
     """Protect API routes when configured; production fails closed without a token."""
     if request.url.path == "/health":
+        return await call_next(request)
+    if _rbac_get_exempt(request):
         return await call_next(request)
     if request.url.path == "/paper/pipeline/status" or request.url.path.startswith(
             ("/admin/", "/control-plane/", "/research-lab/gated/",

@@ -13,6 +13,9 @@ from fastapi.testclient import TestClient
 
 from osiris_api.exchange_calendar import ExchangeCalendarStore
 from osiris_api.main import app
+
+# Paper execution GETs require research-read RBAC; viewer is denied.
+ANALYST = {"Authorization": "Bearer " + "fixture-analyst-token-rbac41"}
 from osiris_api.paper_execution import (
     apply_paper_fill,
     cancel_paper_order,
@@ -38,6 +41,14 @@ UTC_EXPIRY = "2026-11-09T00:00:00+00:00"
 def db(tmp_path, monkeypatch):
     path = tmp_path / "paper-day.sqlite3"
     monkeypatch.setenv("OSIRIS_PAPER_EXECUTION_DB", str(path))
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control-rbac.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    # The configured control store must exist before paper risk is
+    # admitted (broker-reservation inventory gate fails closed on a
+    # missing file); creating it seeds the empty inventory.
+    from osiris_api.control_plane.database import Database
+    Database(str(tmp_path / "control-rbac.sqlite3"))
     monkeypatch.setenv("OSIRIS_CALENDAR_DB_PATH", str(tmp_path / "calendar.sqlite3"))
     monkeypatch.delenv("OSIRIS_ENABLE_LIVE_EXECUTION", raising=False)
     return path
@@ -322,7 +333,7 @@ def test_http_expire_stays_paper_only(db):
     cancelled = client.post("/paper/execution/orders/http-1/cancel", json={})
     assert cancelled.status_code == 422
     assert cancelled.json()["detail"] == "order_expired"
-    report = client.get("/paper/execution/reconciliation-report")
+    report = client.get("/paper/execution/reconciliation-report", headers=ANALYST)
     assert report.status_code == 200
     assert report.json()["passed"] is True
     assert report.json()["open_orders"] == []

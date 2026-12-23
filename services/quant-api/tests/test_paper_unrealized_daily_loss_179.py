@@ -4,10 +4,14 @@ Live broker routing stays disabled. Unrealized gains do not offset a realized
 loss, and a holding without a fresh mark fails closed instead of counting as
 zero loss.
 """
+import json
 import pytest
 from fastapi.testclient import TestClient
 
 from osiris_api.main import app
+
+# Paper execution GETs require research-read RBAC; viewer is denied.
+ANALYST = {"Authorization": "Bearer " + "fixture-analyst-token-rbac41"}
 from osiris_api.paper_execution import (
     apply_paper_fill,
     daily_loss_gate,
@@ -31,6 +35,14 @@ LATER = "2026-11-11T16:03:00+00:00"
 def db(tmp_path, monkeypatch):
     path = tmp_path / "unrealized-loss.sqlite3"
     monkeypatch.setenv("OSIRIS_PAPER_EXECUTION_DB", str(path))
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control-rbac.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    # The configured control store must exist before paper risk is
+    # admitted (broker-reservation inventory gate fails closed on a
+    # missing file); creating it seeds the empty inventory.
+    from osiris_api.control_plane.database import Database
+    Database(str(tmp_path / "control-rbac.sqlite3"))
     monkeypatch.delenv("OSIRIS_ENABLE_LIVE_EXECUTION", raising=False)
     return path
 
@@ -271,7 +283,7 @@ def test_http_mark_down_rejection_stays_paper_only(db):
     assert body["fill"] is None
     assert body["live_execution"] is False
     assert body["broker_order_submitted"] is False
-    report = client.get("/paper/execution/reconciliation-report")
+    report = client.get("/paper/execution/reconciliation-report", headers=ANALYST)
     assert report.status_code == 200
     assert report.json()["passed"] is True
     assert report.json()["daily_loss_basis"] == "realized_plus_adverse_unrealized"
