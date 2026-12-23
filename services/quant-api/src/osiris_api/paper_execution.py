@@ -1851,6 +1851,17 @@ def _decide_pretrade(
     fill-time cash/position sufficiency; disagreement or a broken
     binary vetoes. An error from the float gate rejects. This does
     not submit an order.
+
+    Host clock health is re-read here, at the one decision point every
+    order-moving path (submit, working fill, broker authorize) passes
+    through, instead of trusting each caller to bind it: submit bound
+    the real reading, but fill bound ``clock_healthy=True`` outright
+    and broker authorize bound nothing (the context default is
+    healthy), so a degraded host clock blocked new internal orders
+    yet still approved broker submissions and executed resting fills
+    whose freshness windows are measured on that same clock. The
+    bound context gate still applies inside ``check_execution``; this
+    check only ever makes the decision stricter.
     """
     inputs = _pretrade_inputs(
         account, side=side, symbol=symbol, qty=qty, price=price,
@@ -1859,6 +1870,13 @@ def _decide_pretrade(
         market_data_fresh=market_data_fresh,
         risk_service_available=risk_service_available,
     )
+    try:
+        clock_healthy = _clock_allows_orders()
+    except Exception:  # noqa: BLE001 - an unreadable clock must fail closed
+        clock_healthy = False
+    inputs["clock_healthy"] = clock_healthy is True
+    if clock_healthy is not True:
+        return False, "clock_degraded", False, inputs
     from .paper_broker_reservations import accounting_pending, configured_inventory_reason
     if accounting_pending(conn):
         return False, "broker_fills_require_accounting", False, inputs
@@ -2588,7 +2606,8 @@ def _apply_paper_fill(
                     )
                     verdict = _timestamp_verdict(provenance, account, observed_at, now)
                     clock_tokens = _bind_provenance(
-                        provenance, clock_healthy=True, verdict=verdict,
+                        provenance, clock_healthy=_clock_allows_orders(),
+                        verdict=verdict,
                     )
                 else:
                     verdict = None
