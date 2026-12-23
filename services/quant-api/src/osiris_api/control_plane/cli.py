@@ -114,7 +114,19 @@ def main(argv=None):
                 return
             time.sleep(1)
     elif args.command == "clock":
-        print(json.dumps(probe(os.environ["OSIRIS_NTP_HOST"])))
+        hosts = [
+            host.strip()
+            for host in os.getenv("OSIRIS_NTP_HOSTS", "").split(",")
+            if host.strip()
+        ]
+        if hosts:
+            # Multi-source consensus: one server cannot decide the offset,
+            # and disagreement fails closed with measurement=None.
+            from .clock_consensus import probe_consensus
+
+            print(json.dumps(probe_consensus(hosts)))
+        else:
+            print(json.dumps(probe(os.environ["OSIRIS_NTP_HOST"])))
     elif args.command == "collect-peers":
         print(
             json.dumps(
