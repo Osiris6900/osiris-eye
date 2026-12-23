@@ -117,6 +117,39 @@ def _initialize_account_locked(cash, lease) -> dict:
     return {"cash": str(cash), "mode": "synthetic-paper-only"}
 
 
+def _clock_allows_orders() -> bool:
+    """Same degraded-clock halt as canonical paper execution.
+
+    An unreadable clock-health reading fails closed, exactly as on the
+    submit/fill/authorize/depth paths, instead of letting synthetic
+    fills keep writing history stamped by an untrusted clock.
+    """
+    try:
+        from .control_plane.clock import current_clock_health
+
+        health = current_clock_health()
+    except Exception:  # noqa: BLE001 - an unreadable clock must fail closed
+        return False
+    return (
+        isinstance(health, dict)
+        and health.get("status") == "healthy"
+        and health.get("orders_fail_closed") is False
+    )
+
+
+def _fill_stamp() -> str:
+    """Fill time from the unified server clock, not SQLite's clock.
+
+    Stored in the legacy ``YYYY-MM-DD HH:MM:SS`` UTC format so replay
+    verification and the #364 import keep reading existing history
+    unchanged. ``server_receive_time`` rejects a naive/invalid clock,
+    so a broken clock raises here, before any write.
+    """
+    from .control_plane.clock import server_receive_time
+
+    return server_receive_time().strftime("%Y-%m-%d %H:%M:%S")
+
+
 def synthetic_fill(key: str, symbol: str, side: str, quantity: Any, price: Any,
                    fee: Any = "0") -> dict:
     # Same explicit operator kill switch as paper execution: this ledger
@@ -124,6 +157,8 @@ def synthetic_fill(key: str, symbol: str, side: str, quantity: Any, price: Any,
     # OSIRIS_PAPER_KILL_SWITCH still allowed synthetic fills here.
     if paper_kill_switch_explicitly_engaged():
         raise ValueError("kill_switch_active")
+    if not _clock_allows_orders():
+        raise ValueError("clock_degraded")
     if not isinstance(key, str) or not 1 <= len(key.strip()) <= 128:
         raise ValueError("invalid_idempotency_key")
     if not isinstance(symbol, str) or not 1 <= len(symbol.strip()) <= 64:
@@ -137,17 +172,18 @@ def synthetic_fill(key: str, symbol: str, side: str, quantity: Any, price: Any,
     if not symbol.isascii() or any(ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-" for ch in symbol):
         raise ValueError("invalid_symbol")
     _assert_not_frozen()
+    stamp = _fill_stamp()
     # Single-writer authority: exactly one process holds the lease; a
     # concurrent writer is refused and a stale (expired/taken-over)
     # writer is fenced inside the write transaction below.
     lease = acquire_writer_lease(_database())
     try:
-        return _synthetic_fill_locked(key, symbol, side, qty, px, cost, lease)
+        return _synthetic_fill_locked(key, symbol, side, qty, px, cost, lease, stamp)
     finally:
         release_writer_lease(_database(), lease)
 
 
-def _synthetic_fill_locked(key, symbol, side, qty, px, cost, lease) -> dict:
+def _synthetic_fill_locked(key, symbol, side, qty, px, cost, lease, stamp) -> dict:
     with _lock, _connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         assert_fencing_token(conn, lease)
@@ -158,6 +194,19 @@ def _synthetic_fill_locked(key, symbol, side, qty, px, cost, lease) -> dict:
             ):
                 raise ValueError("idempotency_key_conflict")
             return {"key": key, "status": "idempotent_replay", "realized_pnl": prior["realized_pnl"]}
+        # Fill history must never run backwards: a server clock that has
+        # regressed behind the last recorded fill fails closed instead
+        # of silently rewriting the order of the retained history.
+        last = conn.execute(
+            "SELECT created_at FROM paper_fills ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+        if last is not None:
+            if not isinstance(last["created_at"], str) or _FILL_TIME.fullmatch(
+                last["created_at"]
+            ) is None:
+                raise _corrupt("fill_created_at")
+            if stamp < last["created_at"]:
+                raise ValueError("clock_regression")
         account = conn.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
         if not account:
             raise ValueError("account_not_initialized")
@@ -192,8 +241,9 @@ def _synthetic_fill_locked(key, symbol, side, qty, px, cost, lease) -> dict:
             conn.execute("DELETE FROM paper_positions WHERE symbol=?", (symbol,))
         conn.execute("UPDATE paper_account SET cash=?,realized_pnl=? WHERE id=1",
                      (str(cash), str(realized)))
-        conn.execute("""INSERT INTO paper_fills(key,symbol,side,quantity,price,fee,realized_pnl)
-            VALUES(?,?,?,?,?,?,?)""", (key, symbol, side, str(qty), str(px), str(cost), str(delta)))
+        conn.execute("""INSERT INTO paper_fills(key,symbol,side,quantity,price,fee,realized_pnl,created_at)
+            VALUES(?,?,?,?,?,?,?,?)""",
+                     (key, symbol, side, str(qty), str(px), str(cost), str(delta), stamp))
     return {"key": key, "status": "synthetic_fill", "realized_pnl": str(delta)}
 
 
@@ -479,6 +529,12 @@ def api_initialize(p: dict = Body(...)):
 def api_synthetic_fill(p: dict = Body(...)):
     if os.getenv("OSIRIS_ENABLE_SYNTHETIC_FILLS") != "1":
         raise HTTPException(status_code=403, detail="synthetic_fills_disabled")
+    # Same caller-clock rejection as canonical paper execution: the fill
+    # stamp comes from the unified server clock, never from the caller.
+    from .control_plane.clock import CALLER_CLOCK_FIELDS
+
+    if isinstance(p, dict) and any(name in p for name in CALLER_CLOCK_FIELDS):
+        raise HTTPException(status_code=422, detail="caller_clock_rejected")
     return _guard(synthetic_fill, p.get("key"), p.get("symbol"), p.get("side", ""),
                   p.get("quantity"), p.get("price"), p.get("fee", "0"))
 
