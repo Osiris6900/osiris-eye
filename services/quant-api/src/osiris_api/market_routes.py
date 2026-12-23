@@ -13,14 +13,17 @@ from .provider_bootstrap import provider_readiness
 from .provider_router import MultiProviderMarketDataRouter
 from .universal_aggregator import UniversalMarketDataAggregator
 from .public_market_data import (
-    BinancePublicMarketDataAdapter, BitfinexPublicMarketDataAdapter,
+    BinancePublicMarketDataAdapter, BingxPublicMarketDataAdapter,
+    BitfinexPublicMarketDataAdapter, BitgetPublicMarketDataAdapter,
+    CryptoComPublicMarketDataAdapter,
     BitstampPublicMarketDataAdapter,
     BybitPublicMarketDataAdapter, CoinbasePublicMarketDataAdapter,
     FrankfurterEcbDailyMarketDataAdapter, GatePublicMarketDataAdapter,
     GeminiPublicMarketDataAdapter, HtxPublicMarketDataAdapter,
     KrakenPublicMarketDataAdapter, KucoinPublicMarketDataAdapter,
     MexcPublicMarketDataAdapter, OkxPublicMarketDataAdapter,
-    StooqDailyMarketDataAdapter,
+    PoloniexPublicMarketDataAdapter, StooqDailyMarketDataAdapter,
+    UpbitPublicMarketDataAdapter,
 )
 
 router = APIRouter(tags=["market-data"])
@@ -111,6 +114,16 @@ for _provider, _adapter, _assets, _reference, _env in (
      "public-data:bitfinex-spot", "OSIRIS_PUBLIC_BITFINEX_ENABLED"),
     ("mexc-public", MexcPublicMarketDataAdapter, ["crypto"],
      "public-data:mexc-spot", "OSIRIS_PUBLIC_MEXC_ENABLED"),
+    ("bitget-public", BitgetPublicMarketDataAdapter, ["crypto"],
+     "public-data:bitget-spot", "OSIRIS_PUBLIC_BITGET_ENABLED"),
+    ("cryptocom-public", CryptoComPublicMarketDataAdapter, ["crypto"],
+     "public-data:cryptocom-spot", "OSIRIS_PUBLIC_CRYPTOCOM_ENABLED"),
+    ("poloniex-public", PoloniexPublicMarketDataAdapter, ["crypto"],
+     "public-data:poloniex-spot", "OSIRIS_PUBLIC_POLONIEX_ENABLED"),
+    ("bingx-public", BingxPublicMarketDataAdapter, ["crypto"],
+     "public-data:bingx-spot", "OSIRIS_PUBLIC_BINGX_ENABLED"),
+    ("upbit-public", UpbitPublicMarketDataAdapter, ["crypto"],
+     "public-data:upbit-spot", "OSIRIS_PUBLIC_UPBIT_ENABLED"),
 ):
     if os.getenv(_env, "true").strip().lower() in {"1", "true", "yes"}:
         market_data_gateway.register_adapter(
@@ -225,6 +238,11 @@ def market_data_global_coverage(actor=Depends(_require_research_read)):
             {"provider": "htx-public", "asset_classes": ["crypto"], "granularity": "1m klines, recent window only", "coverage": "HTX spot pairs as BASEQUOTE (USDT stays USDT); explicit provider selection"},
             {"provider": "bitfinex-public", "asset_classes": ["crypto"], "granularity": "1m candles", "coverage": "Bitfinex spot pairs as BASE-QUOTE; explicit provider selection"},
             {"provider": "mexc-public", "asset_classes": ["crypto"], "granularity": "1m klines", "coverage": "MEXC spot pairs as BASEQUOTE (USDT stays USDT); explicit provider selection"},
+            {"provider": "bitget-public", "asset_classes": ["crypto"], "granularity": "1m candles", "coverage": "Bitget spot pairs as BASEQUOTE (USDT stays USDT); explicit provider selection"},
+            {"provider": "cryptocom-public", "asset_classes": ["crypto"], "granularity": "1m candlesticks", "coverage": "Crypto.com spot pairs as BASE-QUOTE (USDT stays USDT); explicit provider selection"},
+            {"provider": "poloniex-public", "asset_classes": ["crypto"], "granularity": "1m candles", "coverage": "Poloniex spot pairs as BASE-QUOTE (USDT stays USDT); explicit provider selection"},
+            {"provider": "bingx-public", "asset_classes": ["crypto"], "granularity": "1m klines", "coverage": "BingX spot pairs as BASE-QUOTE (USDT stays USDT); explicit provider selection"},
+            {"provider": "upbit-public", "asset_classes": ["crypto"], "granularity": "1m candles, 200-candle window", "coverage": "Upbit spot pairs as BASE-QUOTE (KRW stays KRW, never USD); explicit provider selection"},
             {"provider": "interactive_brokers", "asset_classes": ["equity", "fx", "future", "option", "index"], "granularity": "broker entitlement dependent", "coverage": "only when paper adapter is explicitly configured"},
         ],
         "registered_provider_status": providers,

@@ -58,6 +58,11 @@ _AUDIT_SYMBOLS = (
     ("htx-public", "BTCUSDT"),
     ("bitfinex-public", "BTC-USD"),
     ("mexc-public", "BTCUSDT"),
+    ("bitget-public", "BTCUSDT"),
+    ("cryptocom-public", "BTC-USDT"),
+    ("poloniex-public", "BTC-USDT"),
+    ("bingx-public", "BTC-USDT"),
+    ("upbit-public", "BTC-KRW"),
 )
 # Binance/Bybit concatenate base+quote; longest quote first so USDT wins
 # over USD and a USDT pair is never read as a USD pair.
@@ -65,6 +70,7 @@ _BINANCE_QUOTES = ("USDT", "USDC", "FDUSD", "BUSD", "USD", "BTC", "ETH", "BNB")
 _PAIR_PROVIDERS = frozenset({
     "coinbase-public", "bitstamp-public", "gemini-public", "okx-public",
     "frankfurter-ecb", "kucoin-public", "gate-public", "bitfinex-public",
+    "cryptocom-public", "poloniex-public", "bingx-public", "upbit-public",
 })
 # Daily reference/daily-bar providers are not streams.
 _DAILY_PROVIDERS = frozenset({"stooq-daily", "frankfurter-ecb"})
@@ -101,7 +107,8 @@ def parse_keyless_symbol(provider: str, provider_symbol: str) -> ParsedKeylessSy
         if provider_symbol not in KrakenPublicMarketDataAdapter.PRODUCTS:
             raise ValueError("unsupported_kraken_usd_product")
         base, quote = provider_symbol.split("-", 1)
-    elif provider in ("binance-public", "bybit-public", "htx-public", "mexc-public"):
+    elif provider in ("binance-public", "bybit-public", "htx-public", "mexc-public",
+                      "bitget-public"):
         base = quote = None
         for candidate in _BINANCE_QUOTES:
             if provider_symbol.endswith(candidate) and len(provider_symbol) > len(candidate):
@@ -251,6 +258,16 @@ def seed_keyless_mappings(store: InstrumentMasterStore, *, effective_at: str) ->
              "reason": "no_seeded_canonical_mapping_for_provider"},
             {"provider": "mexc-public", "provider_symbol": "BTCUSDT",
              "reason": "usdt_quote_is_not_usd_no_canonical_instrument"},
+            {"provider": "bitget-public", "provider_symbol": "BTCUSDT",
+             "reason": "usdt_quote_is_not_usd_no_canonical_instrument"},
+            {"provider": "cryptocom-public", "provider_symbol": "BTC-USDT",
+             "reason": "usdt_quote_is_not_usd_no_canonical_instrument"},
+            {"provider": "poloniex-public", "provider_symbol": "BTC-USDT",
+             "reason": "usdt_quote_is_not_usd_no_canonical_instrument"},
+            {"provider": "bingx-public", "provider_symbol": "BTC-USDT",
+             "reason": "usdt_quote_is_not_usd_no_canonical_instrument"},
+            {"provider": "upbit-public", "provider_symbol": "BTC-KRW",
+             "reason": "krw_quote_is_not_usd_no_canonical_instrument"},
         ],
         "licensed": False,
         "redistribution_authorized": False,
