@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { parseConnectionPreferences, type ConnectionPreferences } from './connectionPreferences';
+import { pollWhenVisible } from './visibility';
 
 export type Row = Record<string, unknown>;
 export type Provider = { provider: string; mode: string; available: boolean; supported_asset_classes: string[] };
@@ -226,8 +227,7 @@ export function useDashboard(authorization: string) {
     { identity: '', data: null, error: '', loading: false, received: 0 });
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    const clock = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(clock);
+    return pollWhenVisible(() => setNow(Date.now()), 1000);
   }, []);
   useEffect(() => {
     if (!authorization.trim()) return;
@@ -247,7 +247,14 @@ export function useDashboard(authorization: string) {
           error: controller.signal.aborted ? 'Backend request timed out.' : error instanceof Error ? error.message : 'Backend unavailable.' });
       } finally {
         clearTimeout(timeout);
-        if (active) refresh = setTimeout(() => { void load(); }, 30_000);
+        if (active) refresh = setTimeout(function poll() {
+          if (!active) return;
+          // Hidden tab: defer the fetch and re-check, so a background
+          // dashboard makes no requests; the 45s expiry above still
+          // withholds the snapshot honestly until it refreshes.
+          if (document.visibilityState === 'hidden') refresh = setTimeout(poll, 30_000);
+          else void load();
+        }, 30_000);
       }
     }
     void load();

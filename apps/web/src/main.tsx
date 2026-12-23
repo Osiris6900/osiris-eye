@@ -1,13 +1,21 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
-import { LiveTradingSetup } from './LiveTradingSetup';
-import { TradingConnections } from './TradingConnections';
-import { ResearchWorkspace } from './ResearchWorkspace';
-import { SecuritySetup } from './SecuritySetup';
 import { DashboardWorkspace } from './DashboardWorkspace';
-import MarketMechanics from './MarketMechanics';
 import { ErrorBoundary } from './ErrorBoundary';
+
+// Only the default Dashboard workspace ships in the initial bundle.
+// The setup/research/mechanics workspaces (and their CSS) load on
+// first navigation, so the landing page parses and runs less code.
+const LiveTradingSetup = lazy(() => import('./LiveTradingSetup')
+  .then(module => ({ default: module.LiveTradingSetup })));
+const TradingConnections = lazy(() => import('./TradingConnections')
+  .then(module => ({ default: module.TradingConnections })));
+const ResearchWorkspace = lazy(() => import('./ResearchWorkspace')
+  .then(module => ({ default: module.ResearchWorkspace })));
+const SecuritySetup = lazy(() => import('./SecuritySetup')
+  .then(module => ({ default: module.SecuritySetup })));
+const MarketMechanics = lazy(() => import('./MarketMechanics'));
 
 const nav = ['Dashboard', 'Live Markets', 'Options Chain', 'AI Signals', 'Strategy Lab', 'Backtesting', 'Paper Trading', 'Live Trading', 'Risk Management', 'Market Regime', 'Global Markets', 'News & Sentiment', 'Reports', 'Settings'];
 const icons = ['▦', '⌁', '▤', '✧', '⌘', '◷', '▣', '⇄', '⚖', '◉', '◎', '▧', '▤', '⚙'];
@@ -15,11 +23,21 @@ const icons = ['▦', '⌁', '▤', '✧', '⌘', '◷', '▣', '⇄', '⚖', '�
 export function App() {
   const [authorization, setAuthorization] = useState('');
   const [active, setActive] = useState('Dashboard');
+  const heading = useRef<HTMLHeadingElement>(null);
+  const firstRender = useRef(true);
+  // SPA navigation: move focus to the new page heading so keyboard and
+  // screen-reader users land on the new content instead of staying on
+  // the nav button with no announcement. Never on first load.
+  useEffect(() => {
+    if (firstRender.current) { firstRender.current = false; return; }
+    heading.current?.focus();
+  }, [active]);
   return <div className="app-shell">
+    <a className="skip-link" href="#main-content">Skip to main content</a>
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark">✧</div><div><b>OSIRIS EYE</b><small>INSTITUTIONAL QUANT</small></div></div>
       <div className="side-label">WORKSPACE</div>
-      <nav aria-label="Workspace">{nav.map((page, i) => <button key={page} onClick={() => setActive(page)} className={active === page ? 'selected' : ''} aria-current={active === page ? 'page' : undefined}>
+      <nav aria-label="Workspace">{nav.map((page, i) => <button type="button" key={page} onClick={() => setActive(page)} className={active === page ? 'selected' : ''} aria-current={active === page ? 'page' : undefined}>
         <span aria-hidden="true">{icons[i]}</span>{page}{page === 'Live Trading' && <em>LOCKED</em>}
       </button>)}</nav>
       <div className="world-art"><div className="globe" aria-hidden="true">◉</div></div>
@@ -29,10 +47,11 @@ export function App() {
         <p><i className="amber"/>Live execution · Disabled</p>
       </div>
     </aside>
-    <main className="main">
+    <main className="main" id="main-content" tabIndex={-1}>
       <header className="topbar dashboard-topbar"><strong>OSIRIS EYE / RESEARCH WORKSPACE</strong><a href="/admin.html">Admin Control Centre</a></header>
       <div className="demo-banner"><span>● PAPER RESEARCH ONLY</span><span>Backend snapshots carry source and time · Live execution disabled</span></div>
-      <div className="section-heading"><div><small>MARKETS / RESEARCH / OPERATIONS</small><h1>{active === 'Dashboard' ? 'Trading Intelligence Dashboard' : active}</h1></div><span className="market-open">● RESEARCH MODE</span></div>
+      <div className="section-heading"><div><small>MARKETS / RESEARCH / OPERATIONS</small><h1 ref={heading} tabIndex={-1}>{active === 'Dashboard' ? 'Trading Intelligence Dashboard' : active}</h1></div><span className="market-open">● RESEARCH MODE</span></div>
+      <Suspense fallback={<p role="status" aria-busy="true">Loading workspace…</p>}>
       {active === 'Live Trading' || active === 'Settings' ? <>
         <TradingConnections key={authorization} authorization={authorization}/>
         {active === 'Settings' && <SecuritySetup authorization={authorization} onAuthorization={setAuthorization}/>}
@@ -41,6 +60,7 @@ export function App() {
         <><ResearchWorkspace page={active} authorization={authorization} onAuthorization={setAuthorization}/>
           {active === 'Strategy Lab' && <MarketMechanics/>}</> :
         <DashboardWorkspace page={active} authorization={authorization} onAuthorization={setAuthorization}/>}
+      </Suspense>
       <footer>OSIRIS EYE · INSTITUTIONAL QUANT TERMINAL <span>PAPER ONLY · LIVE EXECUTION DISABLED</span></footer>
     </main>
   </div>;

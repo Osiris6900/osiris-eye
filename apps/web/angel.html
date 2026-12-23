@@ -1,14 +1,14 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#050914">
 <title>OSIRIS EYE — Angel Interface</title>
 </head>
 <body>
 <main class="panel">
 <header>OSIRIS EYE · ANGEL INTERFACE</header>
 <section aria-label="Market data">
-<div class="status"><span class="dot" id="dot"></span><span id="connection">Offline — no verified data feed</span></div>
+<div class="status"><span class="dot" id="dot"></span><span id="connection" role="status" aria-live="polite">Offline — no verified data feed</span></div>
 <div class="card"><h2>BTCUSDT PUBLIC TRADE PRICE</h2><strong id="price">—</strong></div>
 <div class="card gold"><h2>WEAVER LIQUIDITY ANALYSIS</h2><strong id="weaver">Not connected</strong></div>
 <div class="meta">Network nodes: <span id="nodes">Unavailable</span><br>Feed age: <span id="age">—</span><br>Source: <span id="source">Binance public trades (when connected)</span></div>
@@ -19,5 +19,6 @@
 <p><small>NEURAL LACE · VISUAL PULSE</small></p>
 </section>
 </main>
+<noscript><p>OSIRIS EYE Angel Interface requires JavaScript. Read-only public trade display; no orders.</p></noscript>
 <script type="module" src="/src/angel.ts"></script>
 </body></html>

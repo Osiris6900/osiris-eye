@@ -318,8 +318,8 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
         <label htmlFor="dashboard-auth">Dashboard authorization<input id="dashboard-auth" type="password" autoComplete="off" value={input} onChange={event => setInput(event.target.value)} placeholder="Role token or MFA Session" /></label>
         <button disabled={!input.trim()} type="submit">Connect dashboard</button>
       </form>
-      <button disabled={!authorization.trim() || loading} onClick={refresh}>Refresh dashboard</button>
-      <button disabled={!authorization.trim()} onClick={() => onAuthorization('')}>Disconnect dashboard</button>
+      <button type="button" disabled={!authorization.trim() || loading} onClick={refresh}>Refresh dashboard</button>
+      <button type="button" disabled={!authorization.trim()} onClick={() => onAuthorization('')}>Disconnect dashboard</button>
       <p>Authorization stays in memory for this tab. Snapshots refresh every 30 seconds; unavailable data is withheld.</p>
       {!authorization.trim() && <p>Connect with configured authorization to load backend data.</p>}
       {loading && <p role="status">Loading dashboard…</p>}{error && <p role="alert">{error}</p>}

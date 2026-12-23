@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { count, object, readApi, rows, textValue, type Row } from './dashboardData';
+import { pollWhenVisible } from './visibility';
 
 /**
  * Panels consuming previously unwired control-plane GET routes:
@@ -128,8 +129,8 @@ function useOpsPanel<T>(authorization: string, path: string, parse: (value: unkn
       }
     };
     void load();
-    const timer = setInterval(() => void load(), 30_000);
-    return () => { active = false; clearInterval(timer); controller.abort(); };
+    const stopPolling = pollWhenVisible(() => void load(), 30_000);
+    return () => { active = false; stopPolling(); controller.abort(); };
     // parse is a module-level pure function per panel.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authorization, path]);

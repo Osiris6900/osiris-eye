@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { authorizationHeader } from './dashboardData';
+import { pollWhenVisible } from './visibility';
 
 export type PaperPipelineStatus = {
   mode: 'offline-paper';
@@ -139,8 +140,8 @@ export function PaperPipelinePanel({ authorization = '' }: { authorization?: str
       }
     };
     void refresh();
-    const timer = setInterval(() => { void refresh(); }, 5000);
-    return () => { active = false; clearInterval(timer); controller.abort(); };
+    const stopPolling = pollWhenVisible(() => { void refresh(); }, 5000);
+    return () => { active = false; stopPolling(); controller.abort(); };
   }, [authorization]);
   const gates = status ? [
     ['Market Observation', status.feed],
