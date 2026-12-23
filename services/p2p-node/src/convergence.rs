@@ -25,7 +25,13 @@
 //!   (`independent_hosts_verified=false`, paper-only,
 //!   `live_trading_authorized=false`).
 
+use crate::partition::{PartitionMonitor, PartitionState};
 use std::collections::{HashMap, HashSet};
+
+/// Largest anti-entropy digest page accepted in one reconcile call.
+/// Bounds the work a single (possibly hostile) peer can make us do
+/// during partition-heal catch-up; callers page through the rest.
+pub const MAX_SYNC_PAGE: usize = 1024;
 
 const MAX_COUNTER: u32 = 1_000_000;
 
@@ -206,6 +212,96 @@ impl ReceiptSyncGuard {
             }
         }
     }
+
+    /// One sorted page of `(recipient, message_id, envelope_sha256)`
+    /// digests for anti-entropy exchange after a partition heals.
+    /// Equivocated keys are excluded: they are poisoned, never offered
+    /// as catch-up state. Sorting makes paging deterministic.
+    pub fn digest_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Vec<(String, String, String)> {
+        let limit = limit.min(MAX_SYNC_PAGE);
+        let mut entries: Vec<(String, String, String)> = self
+            .digests
+            .iter()
+            .filter(|(key, _)| !self.equivocated.contains(*key))
+            .map(|((recipient, message_id), digest)| {
+                (recipient.clone(), message_id.clone(), digest.clone())
+            })
+            .collect();
+        entries.sort();
+        entries.into_iter().skip(offset).take(limit).collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.digests.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.digests.is_empty()
+    }
+
+    /// Reconcile one remote digest page against local state (partition
+    /// recovery / multi-node sync). Returns the keys the caller should
+    /// request from the peer (present remotely, missing locally) and
+    /// the keys that equivocated across the partition (same key,
+    /// different digest): those are poisoned locally so neither copy
+    /// can ever commit, exactly as in [`Self::record`]. Arrival order
+    /// never picks a winner. The whole page is validated before any
+    /// state changes, so a malformed page fails closed untouched.
+    pub fn reconcile_page(
+        &mut self,
+        remote: &[(String, String, String)],
+    ) -> Result<SyncPlan, &'static str> {
+        if remote.len() > MAX_SYNC_PAGE {
+            return Err("sync_page_too_large");
+        }
+        for (recipient, message_id, digest) in remote {
+            if !valid_id(recipient) || !valid_id(message_id) {
+                return Err("invalid_receipt_key");
+            }
+            if !valid_fingerprint(digest) {
+                return Err("invalid_envelope_digest");
+            }
+        }
+        let mut plan = SyncPlan::default();
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        for (recipient, message_id, digest) in remote {
+            let key = (recipient.clone(), message_id.clone());
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            if self.equivocated.contains(&key) {
+                plan.equivocated.push(key);
+                continue;
+            }
+            match self.digests.get(&key) {
+                Some(existing) if existing == digest => plan.already_have += 1,
+                Some(_) => {
+                    self.equivocated.insert(key.clone());
+                    plan.equivocated.push(key);
+                }
+                None => plan.request_missing.push(key),
+            }
+        }
+        plan.request_missing.sort();
+        plan.equivocated.sort();
+        Ok(plan)
+    }
+}
+
+/// Result of one anti-entropy reconcile page; see
+/// [`ReceiptSyncGuard::reconcile_page`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SyncPlan {
+    /// Keys to request from the peer (bounded by the page size).
+    pub request_missing: Vec<(String, String)>,
+    /// Keys poisoned by cross-partition equivocation; excluded forever.
+    pub equivocated: Vec<(String, String)>,
+    /// Keys already present locally with the identical digest.
+    pub already_have: usize,
 }
 
 /// Strict-majority quorum claim with epoch fencing (#375).
@@ -313,6 +409,7 @@ pub struct ConvergenceGate {
     bindings: IdentityBindings,
     sync: ReceiptSyncGuard,
     fence: QuorumFence,
+    partition: PartitionMonitor,
     leader_id: String,
     epoch: u64,
     voters: Vec<String>,
@@ -332,6 +429,10 @@ impl ConvergenceGate {
             bindings: IdentityBindings::new(4096),
             sync: ReceiptSyncGuard::new(100_000),
             fence: QuorumFence::new(cluster_size, 60_000)?,
+            // Grace well under the 60s lease: brief reconnect churn is
+            // invisible, a real minority partition stops renewing in
+            // time for the lease to fence it.
+            partition: PartitionMonitor::new(cluster_size, 15_000)?,
             leader_id,
             epoch,
             voters,
@@ -342,8 +443,61 @@ impl ConvergenceGate {
 
     /// Renew the writer lease; called on the receipt tick. Failure
     /// leaves the fence to expire, after which commits fail closed.
+    ///
+    /// This form assumes every configured voter is reachable and is
+    /// only correct for single-node/same-host wiring. Multi-node
+    /// callers must use [`Self::renew_with_reachability`] so a
+    /// partitioned minority cannot renew itself forever.
     pub fn renew(&mut self, now_ms: u64) -> Result<u64, &'static str> {
         self.fence.claim(&self.leader_id, self.epoch, &self.voters, now_ms)
+    }
+
+    /// Renew only while a strict majority of the configured voters is
+    /// currently reachable (split-brain prevention). `reachable_voters`
+    /// is the caller's live connectivity view (self plus connected
+    /// peers); non-voters and duplicates never inflate the count. A
+    /// minority inside the grace window still renews (reconnect churn);
+    /// past it, renewal fails with `partition_minority_fenced`, the
+    /// lease expires, and commits fail closed until the partition
+    /// heals. Healing alone does not resurrect a stale epoch against a
+    /// higher-epoch leader elsewhere -- that still needs a new claim.
+    pub fn renew_with_reachability(
+        &mut self,
+        now_ms: u64,
+        reachable_voters: &[String],
+    ) -> Result<u64, &'static str> {
+        let reachable: HashSet<&str> = reachable_voters
+            .iter()
+            .map(String::as_str)
+            .filter(|voter| self.voters.iter().any(|configured| configured == voter))
+            .collect();
+        match self.partition.observe(reachable.len(), now_ms) {
+            PartitionState::MinorityFenced { .. } => Err("partition_minority_fenced"),
+            PartitionState::Majority | PartitionState::MinorityGrace { .. } => {
+                self.fence.claim(&self.leader_id, self.epoch, &self.voters, now_ms)
+            }
+        }
+    }
+
+    /// Anti-entropy digest page of locally committed receipts, for
+    /// partition-heal catch-up exchange with a peer.
+    pub fn receipt_digest_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Vec<(String, String, String)> {
+        self.sync.digest_page(offset, limit)
+    }
+
+    /// Reconcile a peer's digest page; see
+    /// [`ReceiptSyncGuard::reconcile_page`]. Read-only with respect to
+    /// the writer fence: sync planning never admits a receipt, the
+    /// requested copies still pass `admit_verified_receipt`.
+    pub fn reconcile_receipt_page(
+        &mut self,
+        remote: &[(String, String, String)],
+    ) -> Result<SyncPlan, &'static str> {
+        self.sync.reconcile_page(remote)
     }
 
     /// Admit one signature-verified receipt to the commit path.
@@ -479,6 +633,69 @@ mod tests {
         gate.renew(1_061_000).unwrap();
         assert_eq!(
             gate.admit_verified_receipt("peer-a", &fingerprint('a'), "m3", &fingerprint('b'), 1061, 1061),
+            Ok(SyncOutcome::New)
+        );
+    }
+
+    #[test]
+    fn anti_entropy_reconcile_requests_missing_and_poisons_equivocation() {
+        let mut local = ReceiptSyncGuard::new(16);
+        local.record("peer-a", "m1", &fingerprint('a')).unwrap();
+        local.record("peer-a", "m2", &fingerprint('b')).unwrap();
+        // Remote side of a healed partition: m1 identical, m2 forked,
+        // m3 only remote.
+        let remote = vec![
+            ("peer-a".to_owned(), "m1".to_owned(), fingerprint('a')),
+            ("peer-a".to_owned(), "m2".to_owned(), fingerprint('c')),
+            ("peer-a".to_owned(), "m3".to_owned(), fingerprint('d')),
+        ];
+        let plan = local.reconcile_page(&remote).unwrap();
+        assert_eq!(plan.already_have, 1);
+        assert_eq!(plan.request_missing, vec![("peer-a".to_owned(), "m3".to_owned())]);
+        assert_eq!(plan.equivocated, vec![("peer-a".to_owned(), "m2".to_owned())]);
+        // Neither fork of m2 can ever commit now, and it is not offered
+        // in digest pages.
+        assert_eq!(local.record("peer-a", "m2", &fingerprint('b')), Err("receipt_equivocation"));
+        let page = local.digest_page(0, 100);
+        assert_eq!(page, vec![("peer-a".to_owned(), "m1".to_owned(), fingerprint('a'))]);
+        // Malformed or oversized pages fail closed with no state change.
+        let bad = vec![("peer-a".to_owned(), "m9".to_owned(), "not-hex".to_owned())];
+        assert_eq!(local.reconcile_page(&bad), Err("invalid_envelope_digest"));
+        let huge: Vec<_> = (0..=MAX_SYNC_PAGE)
+            .map(|i| ("peer-a".to_owned(), format!("x{i}"), fingerprint('a')))
+            .collect();
+        assert_eq!(local.reconcile_page(&huge), Err("sync_page_too_large"));
+        assert_eq!(local.len(), 2);
+    }
+
+    #[test]
+    fn partitioned_minority_leader_stops_renewing_and_heals() {
+        let voters: Vec<String> = ["n1", "n2", "n3", "n4", "n5"].iter().map(|s| s.to_string()).collect();
+        let mut gate = ConvergenceGate::new("n1".into(), 5, 1, voters.clone(), 0).unwrap();
+        // Majority reachable: renews.
+        gate.renew_with_reachability(10_000, &voters[..3]).unwrap();
+        // Partition: only n1+n2 reachable. Grace renews, then fenced.
+        gate.renew_with_reachability(20_000, &voters[..2]).unwrap();
+        assert_eq!(
+            gate.renew_with_reachability(35_000, &voters[..2]),
+            Err("partition_minority_fenced")
+        );
+        // Non-voters/duplicates cannot fake a majority.
+        let mut inflated = voters[..2].to_vec();
+        inflated.extend(["n1".into(), "stranger".into(), "stranger2".into()]);
+        assert_eq!(
+            gate.renew_with_reachability(36_000, &inflated),
+            Err("partition_minority_fenced")
+        );
+        // Lease (last renewed at 20s, 60s lease) expires: commits fail.
+        assert_eq!(
+            gate.admit_verified_receipt("peer-a", &fingerprint('a'), "m1", &fingerprint('b'), 81, 81),
+            Err("lease_expired")
+        );
+        // Heal: majority reachable again, renewal and commits resume.
+        gate.renew_with_reachability(90_000, &voters[..4]).unwrap();
+        assert_eq!(
+            gate.admit_verified_receipt("peer-a", &fingerprint('a'), "m1", &fingerprint('b'), 90, 90),
             Ok(SyncOutcome::New)
         );
     }
