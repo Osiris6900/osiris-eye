@@ -26,6 +26,8 @@ vi.mock('../LiveCryptoTape', () => ({ default: () => <section aria-label="Live c
 // Systems status has its own fetch + tests; stub it so dashboard
 // fetch-sequence assertions stay about the dashboard snapshot.
 vi.mock('../SystemsStatusPanel', () => ({ SystemsStatusPanel: () => <section aria-label="Systems status"/> }));
+// Paper pipeline has its own fetch + tests; stub it here and assert mounting only.
+vi.mock('../PaperPipelinePanel', () => ({ PaperPipelinePanel: () => <section aria-label="Paper pipeline"/> }));
 const snapshot = () => ({
   schema: 'osiris.dashboard.v1', generated_at: new Date().toISOString(), role: 'analyst',
   live_trading_authorized: false, research_access: 'allowed',
@@ -439,4 +441,14 @@ it('distinguishes unavailable paper positions from an empty paper book', async (
   const emptyAccount = await screen.findByRole('region', { name: 'Canonical paper account' });
   expect(within(emptyAccount).getByText('No paper positions recorded.')).toBeInTheDocument();
   expect(within(emptyAccount).getByText(/Open paper positions:/)).toHaveTextContent('0');
+});
+
+it('mounts the paper pipeline panel only on the Paper Trading page', async () => {
+  fetcher.mockResolvedValue(response(snapshot()));
+  const view = render(<Connected page="Paper Trading"/>);
+  expect(await screen.findByRole('region', { name: 'Paper pipeline' })).toBeInTheDocument();
+  view.unmount();
+  render(<Connected page="Dashboard"/>);
+  await screen.findByRole('region', { name: 'Canonical paper account' });
+  expect(screen.queryByRole('region', { name: 'Paper pipeline' })).not.toBeInTheDocument();
 });

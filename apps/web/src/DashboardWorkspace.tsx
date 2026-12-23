@@ -4,6 +4,7 @@ import LiveCryptoTape from './LiveCryptoTape';
 import { SourceViews } from './SourceViews';
 import { IntelligencePanel } from './IntelligencePanel';
 import { SystemsStatusPanel } from './SystemsStatusPanel';
+import { PaperPipelinePanel } from './PaperPipelinePanel';
 import './dashboardWorkspace.css';
 
 function Panel({ title, children }: { title: string; children: React.ReactNode }) {
@@ -301,6 +302,8 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
         {page === 'Dashboard' && data.research_access === 'allowed' && <SystemsStatusPanel authorization={authorization}/>}
         {['Dashboard', 'AI Signals', 'Paper Trading'].includes(page) && <Signals data={data}/>}
       </div>
+      {page === 'Paper Trading' && data.research_access === 'allowed' &&
+        <PaperPipelinePanel authorization={authorization}/>}
       {market && data.research_access === 'allowed' && <MarketBars authorization={authorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider}/>}
       {['Options Chain', 'Market Regime', 'News & Sentiment'].includes(page) && data.research_access !== 'allowed' ? <p>Access denied for this role.</p> : <>
         {page === 'Options Chain' && <SourceViews kind="options" authorization={authorization}/>}

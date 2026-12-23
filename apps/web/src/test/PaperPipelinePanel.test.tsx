@@ -16,7 +16,7 @@ const status = {
 test('renders authoritative execution accounting from one pipeline status response', async () => {
   const fetcher = vi.fn().mockResolvedValue(response(status));
   vi.stubGlobal('fetch', fetcher);
-  render(<PaperPipelinePanel />);
+  render(<PaperPipelinePanel authorization="fixture-token" />);
   const ledger = await screen.findByRole('group', { name: 'Paper execution ledger' });
   expect(ledger).toHaveTextContent('Paper cash: 899');
   expect(ledger).toHaveTextContent('Paper fills: 1');
@@ -26,13 +26,14 @@ test('renders authoritative execution accounting from one pipeline status respon
   expect(screen.getByText('Ledger reconciliation: PASS')).toBeInTheDocument();
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(fetcher.mock.calls[0][0]).toBe('/api/paper/pipeline/status');
+  expect(fetcher.mock.calls[0][1].headers).toEqual({ Authorization: 'Bearer fixture-token' });
 });
 
 test('hides unverified accounting when reconciliation fails', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({
     ...status, reconciliation: { passed: false, breaks: ['cash_mismatch'] },
   })));
-  render(<PaperPipelinePanel />);
+  render(<PaperPipelinePanel authorization="fixture-token" />);
   expect(await screen.findByRole('alert')).toHaveTextContent('Ledger reconciliation: FAILED');
   expect(screen.queryByRole('group', { name: 'Paper execution ledger' })).not.toBeInTheDocument();
   expect(screen.queryByText(/Paper cash: 899/)).not.toBeInTheDocument();
@@ -42,7 +43,7 @@ test('missing marks are shown as unavailable rather than zero P&L', async () => 
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({
     ...status, pnl: { realized: '0', unrealized: null, equity: null },
   })));
-  render(<PaperPipelinePanel />);
+  render(<PaperPipelinePanel authorization="fixture-token" />);
   const ledger = await screen.findByRole('group', { name: 'Paper execution ledger' });
   expect(ledger).toHaveTextContent('Unrealized P&L: Unavailable without fresh marks');
   expect(ledger).toHaveTextContent('Equity: Unavailable without fresh marks');
@@ -52,7 +53,7 @@ test('failed refresh removes previous balances and unmount aborts pending work',
   vi.useFakeTimers();
   const fetcher = vi.fn().mockResolvedValueOnce(response(status)).mockResolvedValue(response({}, false));
   vi.stubGlobal('fetch', fetcher);
-  const view = render(<PaperPipelinePanel />);
+  const view = render(<PaperPipelinePanel authorization="fixture-token" />);
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   expect(screen.getByRole('group', { name: 'Paper execution ledger' })).toBeInTheDocument();
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
@@ -70,7 +71,7 @@ test('rejects truthy non-boolean reconciliation and live flags instead of showin
     { ...status, cash: '899; DROP' },
   ]) {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(poisoned)));
-    const view = render(<PaperPipelinePanel />);
+    const view = render(<PaperPipelinePanel authorization="fixture-token" />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Backend unavailable');
     expect(screen.queryByText(/Paper cash: 899/)).not.toBeInTheDocument();
     view.unmount();
@@ -80,7 +81,24 @@ test('rejects truthy non-boolean reconciliation and live flags instead of showin
 test('missing fill count is unavailable, never a fabricated zero', async () => {
   const { fill_count: _omitted, ...withoutCount } = status;
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(withoutCount)));
-  render(<PaperPipelinePanel />);
+  render(<PaperPipelinePanel authorization="fixture-token" />);
   const ledger = await screen.findByRole('group', { name: 'Paper execution ledger' });
   expect(ledger).toHaveTextContent('Paper fills: Unavailable');
+});
+
+test('without authorization it never fetches and shows no balances', () => {
+  const fetcher = vi.fn().mockResolvedValue(response(status));
+  vi.stubGlobal('fetch', fetcher);
+  render(<PaperPipelinePanel />);
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(screen.getByText(/Paper pipeline unavailable/)).toBeInTheDocument();
+  expect(screen.queryByText(/Paper cash/)).not.toBeInTheDocument();
+});
+
+test('empty positions are distinct from unavailable accounting', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ ...status, positions: [] })));
+  render(<PaperPipelinePanel authorization="fixture-token" />);
+  const ledger = await screen.findByRole('group', { name: 'Paper execution ledger' });
+  expect(ledger).toHaveTextContent('No open paper positions recorded.');
+  expect(screen.queryByText(/Verified paper accounting unavailable/)).not.toBeInTheDocument();
 });

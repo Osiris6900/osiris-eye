@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { authorizationHeader } from './dashboardData';
 
 export type PaperPipelineStatus = {
   mode: 'offline-paper';
@@ -101,11 +102,22 @@ export function parsePaperPipelineStatus(value: unknown): PaperPipelineStatus {
   return data as PaperPipelineStatus;
 }
 
-/** Read-only backend state, not a live broker or exchange connection. */
-export function PaperPipelinePanel() {
+/**
+ * Read-only backend state, not a live broker or exchange connection.
+ *
+ * Authorization-gated like the dashboard snapshot: without a credential
+ * this panel never fetches, so paper balances are not presented to an
+ * unauthenticated or viewer session. The credential is sent as the same
+ * Authorization header the control-plane reads use and is held only in
+ * the caller's in-memory state. Changing or clearing it drops any
+ * previously shown balances before the next fetch.
+ */
+export function PaperPipelinePanel({ authorization = '' }: { authorization?: string }) {
   const [status, setStatus] = useState<PaperPipelineStatus | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
+    setStatus(null); setError('');
+    if (!authorization.trim()) return;
     let active = true;
     let pending = false;
     const controller = new AbortController();
@@ -115,6 +127,7 @@ export function PaperPipelinePanel() {
       try {
         const response = await fetch('/api/paper/pipeline/status', {
           signal: controller.signal, cache: 'no-store',
+          headers: { Authorization: authorizationHeader(authorization) },
         });
         if (!response.ok) throw new Error('backend unavailable');
         const data = parsePaperPipelineStatus(await response.json());
@@ -128,7 +141,7 @@ export function PaperPipelinePanel() {
     void refresh();
     const timer = setInterval(() => { void refresh(); }, 5000);
     return () => { active = false; clearInterval(timer); controller.abort(); };
-  }, []);
+  }, [authorization]);
   const gates = status ? [
     ['Market Observation', status.feed],
     ['Portfolio Proposal', status.proposal],
@@ -139,7 +152,8 @@ export function PaperPipelinePanel() {
     <div className="panel-head"><h2>Paper Trading Pipeline</h2><span className="mini-tag">BACKEND · PAPER ONLY</span></div>
     <p style={{ color: '#91a4bf', marginTop: 0 }}>{status?.detail || 'Read-only paper pipeline status · simulated fills, no broker orders'}</p>
     {error && <p role="alert">{error}</p>}
-    {!status && !error && <p>Loading backend status…</p>}
+    {!authorization.trim() && <p>Paper pipeline unavailable. Connect with dashboard authorization to load backend status; no balances are shown.</p>}
+    {!!authorization.trim() && !status && !error && <p>Loading backend status…</p>}
     {status && <div role="list" style={{ display: 'grid', gap: 8 }}>
       {gates.map(([label, value]) => <div role="listitem" key={label}
         style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #203451', paddingBottom: 7 }}>
@@ -157,6 +171,7 @@ export function PaperPipelinePanel() {
       <p>Unrealized P&amp;L: {status.pnl?.unrealized ?? 'Unavailable without fresh marks'} · Equity: {status.pnl?.equity ?? 'Unavailable without fresh marks'}</p>
       {status.valuation_as_of && <p>Valuation as of: {status.valuation_as_of}</p>}
       {!!status.valuation_warnings?.length && <p>Valuation: {status.valuation_warnings.join(', ')}</p>}
+      {status.positions.length === 0 && <p>No open paper positions recorded.</p>}
       {status.positions.map(position => <p key={position.symbol}>{position.symbol}: {position.quantity} units · average cost {position.average_cost}</p>)}
     </div> : <p style={{ color: '#91a4bf' }}>Verified paper accounting unavailable · cash, positions and P&amp;L unavailable</p>}
     <p style={{ color: '#91a4bf' }}>Instrument: {status?.instrument || '—'} · Source: {status?.source || 'unavailable'}</p>

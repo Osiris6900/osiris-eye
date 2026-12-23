@@ -166,6 +166,18 @@ const ALERTS = {
   acknowledged: [],
 };
 
+const AUDIT = {
+  schema: 'osiris.admin_audit_log.v1',
+  storage: 'process_memory_bounded_1000',
+  erase_audit: 'denied_for_all_roles',
+  entries: [
+    { schema: 'osiris.admin_audit_entry.v1', recorded_at: '2026-11-08T12:00:00+00:00',
+      role: 'operator', action: 'read_health', decision: 'allow', detail: '' },
+    { schema: 'osiris.admin_audit_entry.v1', recorded_at: '2026-11-08T12:01:00+00:00',
+      role: 'viewer', action: 'activate_kill_switch', decision: 'deny', detail: 'admin_permission_denied' },
+  ],
+};
+
 function allOk(overrides: Record<string, MockReply> = {}) {
   return {
     '/admin/overview': reply(200, OVERVIEW),
@@ -177,6 +189,7 @@ function allOk(overrides: Record<string, MockReply> = {}) {
     '/admin/paper': reply(200, TRADING),
     '/admin/risk/status': reply(200, RISK),
     '/admin/alerts': reply(200, ALERTS),
+    '/admin/audit': reply(200, AUDIT),
     ...overrides,
   };
 }
@@ -204,7 +217,7 @@ test('successful connect loads every section with the bearer token', async () =>
   render(<AdminCentre />);
   connect();
   expect(await screen.findByText('operator')).toBeInTheDocument();
-  expect(calls).toHaveLength(9);
+  expect(calls).toHaveLength(10);
   for (const call of calls) {
     expect(call.url).toContain('/admin/');
     expect((call.init?.headers as Record<string, string>).Authorization)
@@ -1003,4 +1016,37 @@ test('unknown cash balance renders ?? placeholder, never a fabricated zero', asy
   expect(screen.queryByText('not-money')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'monitoring' }));
   expect((await screen.findByText('Cash')).parentElement).toHaveTextContent('??');
+});
+
+test('audit section renders admin decisions and labels process-memory storage honestly', async () => {
+  const calls = stubFetch(allOk());
+  render(<AdminCentre />);
+  connect();
+  expect(await screen.findByText('operator')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'audit' }));
+  expect(await screen.findByText(/operator · read_health · allow/)).toBeInTheDocument();
+  expect(screen.getByText(/viewer · activate_kill_switch · deny · admin_permission_denied/)).toBeInTheDocument();
+  expect(screen.getByText(/not a durable compliance archive/)).toBeInTheDocument();
+  expect(calls.some(call => call.url.includes('/admin/audit'))).toBe(true);
+  expect(calls.every(call => call.init?.method === undefined)).toBe(true);
+});
+
+test('empty audit log is distinct from a malformed unavailable one', async () => {
+  stubFetch(allOk({ '/admin/audit': reply(200, { ...AUDIT, entries: [] }) }));
+  const view = render(<AdminCentre />);
+  connect();
+  expect(await screen.findByText('operator')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'audit' }));
+  expect(await screen.findByText('No audit entries recorded in this process.')).toBeInTheDocument();
+  view.unmount();
+
+  stubFetch(allOk({
+    '/admin/audit': reply(200, { ...AUDIT, entries: [{ ...AUDIT.entries[0], decision: 'maybe' }] }),
+  }));
+  render(<AdminCentre />);
+  connect();
+  expect(await screen.findByText('operator')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'audit' }));
+  expect(await screen.findByText(/Audit log unavailable/)).toBeInTheDocument();
+  expect(screen.queryByText('No audit entries recorded in this process.')).not.toBeInTheDocument();
 });
