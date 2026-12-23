@@ -230,9 +230,9 @@ jobs:
           NODE_KEY="$RUNNER_TEMP/osiris-host-b.key"
           FIFO="$RUNNER_TEMP/osiris-host-b.stdin"
           mkfifo "$FIFO"
+          HOST_B_IP="$(tailscale ip -4 | head -n1)"; test -n "$HOST_B_IP"
           OSIRIS_NODE_KEY="$NODE_KEY" \
           OSIRIS_BOOTSTRAP_PEERS="$BOOTSTRAP" \
-          HOST_B_IP="$(tailscale ip -4 | head -n1)"; test -n "$HOST_B_IP"
           OSIRIS_LISTEN_ADDR="/ip4/$HOST_B_IP/tcp/0" \
           OSIRIS_HEALTH_HTTP_ADDR="127.0.0.1:19091" \
             "$BIN" < "$FIFO" >"$NODE_LOG" 2>&1 &
