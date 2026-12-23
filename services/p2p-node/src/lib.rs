@@ -41,6 +41,7 @@ pub mod observation_policy;
 pub mod paper_signal;
 pub mod peer_metrics;
 pub mod receipt_claim;
+pub mod receipt_sync;
 pub mod revocation;
 pub mod wire_decode;
 
