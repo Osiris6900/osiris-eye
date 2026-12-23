@@ -1,5 +1,37 @@
-"""Fail-closed staging configuration validator; no secrets are printed."""
+"""Fail-closed staging configuration validator; no secrets are printed.
+
+Staging is a deployment, so every digest-pinned Rust verifier bridge in
+``config/rust_verifier_bridges.json`` must be REQUIRED=1 with a pinned
+binary path + SHA-256 present (digest *verification* is the preflight in
+``scripts/pin_rust_verifiers.py check``). Python-only staging is refused.
+"""
+import json
 import os
+import re
+from pathlib import Path
+
+_REGISTRY = Path(__file__).resolve().parents[1] / "config" / "rust_verifier_bridges.json"
+_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _rust_bridge_failures(env):
+    try:
+        bridges = json.loads(_REGISTRY.read_text(encoding="utf-8"))["bridges"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ["rust_verifier_registry_unreadable"]
+    failures = []
+    for bridge in bridges:
+        name = bridge.get("name", "unknown")
+        if env.get(bridge.get("required_env", ""), "").strip() != "1":
+            failures.append(f"rust_verifier_required_not_1:{name}")
+        if not str(env.get(bridge.get("bin_env", ""), "")).strip():
+            failures.append(f"rust_verifier_bin_missing:{name}")
+        if not _SHA_RE.match(str(env.get(bridge.get("sha256_env", ""), "")).strip().lower()):
+            failures.append(f"rust_verifier_sha256_invalid:{name}")
+        for extra in bridge.get("extra_env", []):
+            if not str(env.get(extra, "")).strip():
+                failures.append(f"rust_verifier_extra_env_missing:{name}:{extra}")
+    return failures
 
 
 def check_staging_config(env):
@@ -15,6 +47,7 @@ def check_staging_config(env):
         missing.append("OSIRIS_ENV_must_be_staging")
     if env.get("OSIRIS_LIVE_TRADING_ENABLED", "0").lower() not in ("0", "false"):
         missing.append("live_trading_must_be_disabled")
+    missing.extend(_rust_bridge_failures(env))
     return {"ready": not missing, "failed_checks": missing}
 
 
