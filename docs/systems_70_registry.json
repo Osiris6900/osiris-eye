@@ -1,6 +1,6 @@
 {
   "schema": "osiris-eye.systems-registry/v1",
-  "generated_from_main": "bd88d6a26aec856dc1421e7d2962e147ad76a3ce",
+  "generated_from_main": "8b4ac02046916d93ee941c2d655a49795fa2d125",
   "paper_only": true,
   "live_trading_authorized": false,
   "total_systems": 70,
@@ -13,6 +13,13 @@
     "implemented": "Code + tests present in repo for the paper/research scope; not a live-trading or external-acceptance claim.",
     "partial": "Foundation/diagnostics present, or completion depends on external evidence (licence, second host, independent reviewer, real data).",
     "gap": "No dedicated module found in repo by filename/module search; adjacent inputs listed."
+  },
+  "partial_classification": {
+    "definition": "next_blocker per partial system: 'code' = promotion blocked first by incomplete code/diagnostic scope that can be deepened paper-only now; 'external' = code foundation present and promotion needs licence/second-host/reviewer/real-data/treasury/IdP/KMS or similar external evidence. Classification is not a status promotion.",
+    "counts": {
+      "code": 22,
+      "external": 29
+    }
   },
   "systems": [
     {
@@ -38,14 +45,17 @@
       "code_paths": [
         "services/quant-api/src/osiris_api/signal_conflict_resolver.py",
         "services/quant-api/src/osiris_api/prod_services/signal_service.py",
-        "apps/web/src/paperSignal.ts"
+        "apps/web/src/paperSignal.ts",
+        "services/quant-api/src/osiris_api/research_lab/signal_calibration.py"
       ],
       "tests": [
         "services/quant-api/tests/test_signal_conflict_resolver.py",
-        "apps/web/src/paperSignal.test.ts"
+        "apps/web/src/paperSignal.test.ts",
+        "services/quant-api/tests/test_systems_c_partial_deepen.py"
       ],
-      "notes": "Deterministic/research signals; no validated live edge claimed.",
-      "paper_only": true
+      "notes": "Deterministic/research signals; no validated live edge claimed. Deepened (slice C): signal_calibration.py proper scoring (Brier/log-loss), reliability bins, ECE/MCE, climatology skill; thresholds uncalibrated, validated_edge=false, still partial.",
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 3,
@@ -79,7 +89,8 @@
         "services/quant-api/tests/test_public_market_data.py"
       ],
       "notes": "Keyless public sources; licensed vendor feeds/entitlements external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 5,
@@ -95,7 +106,8 @@
         "services/quant-api/tests/test_data_quality_377.py"
       ],
       "notes": "Fail-closed gates; external feed acceptance pending.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 6,
@@ -141,7 +153,8 @@
         "services/quant-api/tests/test_paper_corporate_actions_416.py"
       ],
       "notes": "Adjustment logic present; licensed corporate-action feed external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 9,
@@ -157,7 +170,8 @@
         "services/quant-api/tests/test_paper_depth_execution.py"
       ],
       "notes": "Displayed-depth diagnostics; no full L2/L3 licensed book.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 10,
@@ -173,7 +187,8 @@
         "services/quant-api/tests/test_depth_paper_acceptance.py"
       ],
       "notes": "Partial fills/fees/shortfall simulation; broker realism external (#370).",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 11,
@@ -242,7 +257,8 @@
         "services/quant-api/tests/test_risk_boundary_regressions.py"
       ],
       "notes": "Historical VaR/ES primitives; independent sign-off external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 15,
@@ -275,7 +291,8 @@
         "services/quant-api/tests/test_liquidity_intelligence_396.py"
       ],
       "notes": "Diagnostics (#396); live depth/venue liquidity external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 17,
@@ -291,7 +308,8 @@
         "services/quant-api/tests/test_epic_backtest_integrity_413.py"
       ],
       "notes": "Point-in-time/cost integrity partial; licensed history external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 18,
@@ -307,7 +325,8 @@
         "services/quant-api/tests/test_model_oos_harness.py"
       ],
       "notes": "OOS harness present; independent approval external (#369).",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 19,
@@ -316,14 +335,17 @@
       "code_paths": [
         "services/quant-api/src/osiris_api/research.py",
         "services/quant-api/src/osiris_api/hypothesis_ledger.py",
-        "services/quant-api/src/osiris_api/research_lab/strategy_registry.py"
+        "services/quant-api/src/osiris_api/research_lab/strategy_registry.py",
+        "services/quant-api/src/osiris_api/research_lab/discovery_multiple_testing.py"
       ],
       "tests": [
         "services/quant-api/tests/test_research_lab.py",
-        "services/quant-api/tests/test_hypothesis_ledger.py"
+        "services/quant-api/tests/test_hypothesis_ledger.py",
+        "services/quant-api/tests/test_systems_c_partial_deepen.py"
       ],
-      "notes": "Discovery diagnostics; multiple-testing/OOS discipline required.",
-      "paper_only": true
+      "notes": "Discovery diagnostics; multiple-testing/OOS discipline required. Deepened (slice C): discovery_multiple_testing.py Bonferroni/Holm/BH-FDR adjusted p-values with hidden-trial penalisation; validated_alpha=false, still partial.",
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 20,
@@ -358,7 +380,8 @@
         "services/quant-api/tests/test_advanced_market_services.py"
       ],
       "notes": "Heuristic regime diagnostics; calibrated regime model partial.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 22,
@@ -372,7 +395,8 @@
         "services/quant-api/tests/test_advanced_attribution_stress_drift.py"
       ],
       "notes": "Seeded Gaussian scenarios; not a forecast.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 23,
@@ -388,7 +412,8 @@
         "services/quant-api/tests/test_world_event_watch.py"
       ],
       "notes": "Source/time audit; licensed news/sentiment feed external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 24,
@@ -398,14 +423,17 @@
         "services/quant-api/src/osiris_api/celestial_watch.py",
         "services/quant-api/src/osiris_api/ocean_watch.py",
         "services/quant-api/src/osiris_api/own_sensor_watch.py",
-        "services/quant-api/src/osiris_api/frontier_watch.py"
+        "services/quant-api/src/osiris_api/frontier_watch.py",
+        "services/quant-api/src/osiris_api/research_lab/alt_data_evaluation.py"
       ],
       "tests": [
         "services/quant-api/tests/test_celestial_watch.py",
-        "services/quant-api/tests/test_ocean_watch.py"
+        "services/quant-api/tests/test_ocean_watch.py",
+        "services/quant-api/tests/test_systems_c_partial_deepen.py"
       ],
-      "notes": "Experimental watch modules; predictive value unproven.",
-      "paper_only": true
+      "notes": "Experimental watch modules; predictive value unproven. Deepened (slice C): alt_data_evaluation.py PIT/lookahead gate, coverage/missingness, Spearman IC + staleness on clean records only; predictive_value_proven=false, still partial.",
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 25,
@@ -421,7 +449,8 @@
         "services/quant-api/tests/test_market_mechanics_flows.py"
       ],
       "notes": "Caller-data diagnostics (GEX/max-pain etc.); no options chain feed.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 26,
@@ -530,7 +559,8 @@
         "services/quant-api/tests/test_shadow_engine.py"
       ],
       "notes": "Shadow comparison (#394); live shadow feed external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 32,
@@ -562,7 +592,8 @@
         "services/quant-api/tests/test_paper_capital_416.py"
       ],
       "notes": "Paper capital caps (#382); real treasury external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 34,
@@ -594,7 +625,8 @@
         "services/quant-api/tests/test_paper_surveillance_416.py"
       ],
       "notes": "Paper surveillance (#383); regulated compliance external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 36,
@@ -608,7 +640,8 @@
         "services/quant-api/tests/test_strategy_lifecycle_381.py"
       ],
       "notes": "Lifecycle states (#381); promotion sign-off external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 37,
@@ -625,7 +658,8 @@
         "scripts/test_check_vendor_entitlement_evidence.py"
       ],
       "notes": "Guard fail-closed; vendor licences themselves external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 38,
@@ -644,7 +678,8 @@
         "services/quant-api/tests/test_dedicated_systems_pipeline.py"
       ],
       "notes": "Dedicated bitemporal PIT store (pit_store.py): append-only revisions, as-of queries gated on available_at AND ingested_at, backfill detection (late_ingestion/behind_watermark/restatement), hash chain; RBAC-gated endpoint. Vendor rights still unverified; partial. Production-wired into unified pipeline dedicated-systems gate (38/58/61 fail-closed pre-trade, 49/56/63 advisory) + dashboard health recording; still partial.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 39,
@@ -660,7 +695,8 @@
         "services/quant-api/tests/test_clock_ordering.py"
       ],
       "notes": "Ordering guards (#378); host NTP evidence external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 40,
@@ -677,7 +713,8 @@
         "services/quant-api/tests/test_p2p_convergence_wiring.py"
       ],
       "notes": "Loopback/local evidence; genuine second-host evidence external (#405/#366).",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 41,
@@ -694,7 +731,8 @@
         "services/quant-api/tests/test_p2p_identity.py"
       ],
       "notes": "Crypto present; independent review external (#323).",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 42,
@@ -710,7 +748,8 @@
         "services/p2p-node/tests/revocation_policy.rs"
       ],
       "notes": "Policy tested locally; multi-host revocation evidence external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 43,
@@ -726,7 +765,8 @@
         "services/quant-api/tests/test_recipient_receipt_ledger.py"
       ],
       "notes": "Receipt chain present; sustained relay evidence external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 44,
@@ -742,7 +782,8 @@
         "services/quant-api/tests/test_network_convergence_397_398_375_378.py"
       ],
       "notes": "Convergence wired (#397); cross-host state proof external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 45,
@@ -758,7 +799,8 @@
         "services/quant-api/tests/test_provider_router.py"
       ],
       "notes": "Routing/fail-closed; licensed provider connectivity external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 46,
@@ -774,7 +816,8 @@
         "crates/native-feed/tests/cli.rs"
       ],
       "notes": "Benchmark/engine present; production latency proof partial.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 47,
@@ -792,7 +835,8 @@
         "services/quant-api/tests/test_keyless_stream_validation.py"
       ],
       "notes": "Keyless streams validated; licensed streams external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 48,
@@ -808,7 +852,8 @@
         "services/quant-api/tests/test_advanced_intelligence.py"
       ],
       "notes": "Diagnostics; labelled-event calibration partial.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 49,
@@ -829,7 +874,8 @@
         "services/quant-api/tests/test_dedicated_systems_pipeline.py"
       ],
       "notes": "Dedicated knowledge-graph store + relationship engine (knowledge_graph.py): typed weighted provenance edges, strongest-path/reachability/correlation candidates, integrity report; RBAC-gated endpoint. Caller-supplied data only; partial. Production-wired into unified pipeline dedicated-systems gate (38/58/61 fail-closed pre-trade, 49/56/63 advisory) + dashboard health recording; still partial.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 50,
@@ -845,7 +891,8 @@
         "services/quant-api/tests/test_admin_centre_180.py"
       ],
       "notes": "Operator centre (#399); external ops acceptance partial.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 51,
@@ -862,7 +909,8 @@
         "services/quant-api/tests/test_delivery_metrics.py"
       ],
       "notes": "Health/metrics present; production SLO evidence partial.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 52,
@@ -876,7 +924,8 @@
         "services/quant-api/tests/test_deployment_control_384.py"
       ],
       "notes": "Deployment controls (#384); production deploy authorization external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 53,
@@ -893,7 +942,8 @@
         "services/quant-api/tests/test_secrets_key_management_416.py"
       ],
       "notes": "Redaction/rotation (#374); external KMS/custody partial.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 54,
@@ -909,7 +959,8 @@
         "services/quant-api/tests/test_r2_bug_hunt_identity_session.py"
       ],
       "notes": "IAM foundations (#373); enterprise IdP external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 55,
@@ -925,7 +976,8 @@
         "services/quant-api/tests/test_team5_expansion_failclosed_414_415.py"
       ],
       "notes": "Tenancy/marketplace fail-closed; billing/treasury external (#414).",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 56,
@@ -944,7 +996,8 @@
         "services/quant-api/tests/test_dedicated_systems_pipeline.py"
       ],
       "notes": "Local training runtime (distributed_ai_runtime.py): sharded worker threads, FedAvg-style averaging, checkpoint hash chain, failure recovery under restart budget; honestly labelled local_single_host_threads, distributed=false, no multi-host evidence; partial. Production-wired into unified pipeline dedicated-systems gate (38/58/61 fail-closed pre-trade, 49/56/63 advisory) + dashboard health recording; still partial.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 57,
@@ -959,7 +1012,8 @@
         "services/quant-api/tests/test_epic_adversarial_415.py"
       ],
       "notes": "Research diagnostics; validated causal claims not made.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 58,
@@ -978,7 +1032,8 @@
         "services/quant-api/tests/test_dedicated_systems_pipeline.py"
       ],
       "notes": "Stronger verification (formal_verification.py): bounded model checking with transition invariants + counterexample paths for risk/kill-switch machine, property checks over real check_order/pretrade_gate/kill-switch composition. Bounded, not unbounded proof/certification; partial. Production-wired into unified pipeline dedicated-systems gate (38/58/61 fail-closed pre-trade, 49/56/63 advisory) + dashboard health recording; still partial.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 59,
@@ -992,7 +1047,8 @@
         "services/quant-api/tests/test_legacy_import_364.py"
       ],
       "notes": "Import code merged; real legacy DB + reviewer sign-off external (#364).",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 60,
@@ -1027,7 +1083,8 @@
         "services/quant-api/tests/test_dedicated_systems_pipeline.py"
       ],
       "notes": "Explicit rollback module (model_rollback.py): shadow compare gate, paper activation, auto-rollback on sustained error/degradation/latency breach, manual rollback, hash-chained audit. Paper-only, production never authorized; partial. Production-wired into unified pipeline dedicated-systems gate (38/58/61 fail-closed pre-trade, 49/56/63 advisory) + dashboard health recording; still partial.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 62,
@@ -1067,7 +1124,8 @@
         "services/quant-api/tests/test_dedicated_systems_pipeline.py"
       ],
       "notes": "Dedicated venue-intelligence module (venue_intelligence.py): latency p50/p95, maker/taker fees, depth-aware slippage, fill-quality scoring, fail-closed eligibility, effective-cost ranking; routed=false always. Partial. Production-wired into unified pipeline dedicated-systems gate (38/58/61 fail-closed pre-trade, 49/56/63 advisory) + dashboard health recording; still partial.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 64,
@@ -1101,7 +1159,8 @@
         "services/quant-api/tests/test_model_promotion_369.py"
       ],
       "notes": "Internal governance present; independent reviewer sign-off external (#369/#323).",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 66,
@@ -1120,7 +1179,8 @@
         "services/quant-api/tests/test_audit_evidence_416.py"
       ],
       "notes": "Tamper-evident chain/bundles; external checkpoint anchoring partial.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 67,
@@ -1129,14 +1189,17 @@
       "code_paths": [
         "services/quant-api/src/osiris_api/admin_alert_store.py",
         "services/quant-api/src/osiris_api/peer_metric_alerts.py",
-        "services/quant-api/src/osiris_api/delivery_metrics.py"
+        "services/quant-api/src/osiris_api/delivery_metrics.py",
+        "services/quant-api/src/osiris_api/research_lab/alert_policy.py"
       ],
       "tests": [
         "services/quant-api/tests/test_peer_metric_alerts.py",
-        "services/quant-api/tests/test_delivery_metrics.py"
+        "services/quant-api/tests/test_delivery_metrics.py",
+        "services/quant-api/tests/test_systems_c_partial_deepen.py"
       ],
-      "notes": "Alert store/rules present; external delivery channel evidence partial.",
-      "paper_only": true
+      "notes": "Alert store/rules present; external delivery channel evidence partial. Deepened (slice C): alert_policy.py dedup/flap suppression, ack-timeout escalation, severity routing decisions; delivery_authorized=false, external channel evidence still pending, still partial.",
+      "paper_only": true,
+      "next_blocker": "code"
     },
     {
       "id": 68,
@@ -1153,7 +1216,8 @@
         "services/quant-api/tests/test_paper_service_dr_acceptance.py"
       ],
       "notes": "Encrypted backup/DR drills (#379); cross-host restore evidence external.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 69,
@@ -1171,7 +1235,8 @@
         "scripts/test_scan_committed_secrets.py"
       ],
       "notes": "Internal verification (#380); independent crypto/security review external (#323).",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     },
     {
       "id": 70,
@@ -1188,7 +1253,8 @@
         "services/quant-api/tests/test_release_recovery_gate.py"
       ],
       "notes": "Gate inventory/checkers present; remaining gates need external evidence (#348), not fabricated.",
-      "paper_only": true
+      "paper_only": true,
+      "next_blocker": "external"
     }
   ]
 }
