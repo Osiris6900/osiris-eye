@@ -72,11 +72,11 @@ export function SecuritySetup({ authorization, onAuthorization }: { authorizatio
     <div className="panel-head"><h2>MFA and session settings</h2><span className="mini-tag">AUTHENTICATOR · TOTP</span></div>
     <label htmlFor="security-token">Configured admin authorization<input id="security-token" type="password" autoComplete="off" value={authorization} onChange={event => { onAuthorization(event.target.value); setSeed(''); }} /></label>
     <p>Use your configured role token to enroll or sign in. Enrollment and session tokens are never saved to browser storage.</p>
-    <button disabled={pending || !authorization.trim()} onClick={() => { void call('enroll'); }}>Enroll authenticator</button>
+    <button type="button" disabled={pending || !authorization.trim()} onClick={() => { void call('enroll'); }}>Enroll authenticator</button>
     {seed && <p>Authenticator setup key: <code aria-label="Authenticator setup key">{seed}</code></p>}
     <label htmlFor="security-code">Authenticator code<input id="security-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={event => setCode(event.target.value)} /></label>
-    <button disabled={pending || !/^\d{6}$/.test(code)} onClick={() => { void call('login'); }}>Start MFA session</button>
-    <button disabled={pending || !authorization.startsWith('Session ')} onClick={() => { void call('logout'); }}>Revoke session</button>
+    <button type="button" disabled={pending || !/^\d{6}$/.test(code)} onClick={() => { void call('login'); }}>Start MFA session</button>
+    <button type="button" disabled={pending || !authorization.startsWith('Session ')} onClick={() => { void call('logout'); }}>Revoke session</button>
     {message && <p role="status">{message}</p>}{error && <p role="alert" className="down">{error}</p>}
   </section>;
 }

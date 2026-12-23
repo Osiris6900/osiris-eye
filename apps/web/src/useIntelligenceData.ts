@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { authorizationHeader } from './dashboardData';
+import { pollWhenVisible } from './visibility';
 
 export interface IntelligenceOverview {
   mode: string;
@@ -57,8 +58,8 @@ export function useIntelligenceData(authorization: string) {
       }
     };
     void load();
-    const timer = setInterval(() => void load(), 15000);
-    return () => { active = false; clearInterval(timer); controller.abort(); };
+    const stopPolling = pollWhenVisible(() => void load(), 15000);
+    return () => { active = false; stopPolling(); controller.abort(); };
   }, [authorization]);
   const current = authorization.trim() && state.identity === authorization;
   return {

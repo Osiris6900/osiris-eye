@@ -179,7 +179,8 @@ it('offers the controls on both Settings and Live Trading while retaining the li
   const { App } = await import('../main');
   render(<App/>);
   await click('Settings');
-  expect(screen.getByRole('region', { name: 'Ghost, keyless and broker connections' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Activate live trading' })).toBeDisabled();
+  // Settings workspace is code-split (React.lazy): await its chunk.
+  expect(await screen.findByRole('region', { name: 'Ghost, keyless and broker connections' })).toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: 'Activate live trading' })).toBeDisabled();
   expect(within(screen.getByRole('region', { name: 'Ghost, keyless and broker connections' })).getByLabelText('Paper broker')).toHaveValue('none');
 });

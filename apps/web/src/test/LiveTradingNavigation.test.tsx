@@ -9,10 +9,11 @@ vi.mock('../IntelligencePanel', () => ({ IntelligencePanel: () => null }));
 
 beforeEach(() => localStorage.clear());
 
-it.each(['Live Trading', 'Settings'])('opens the setup form from %s', page => {
+it.each(['Live Trading', 'Settings'])('opens the setup form from %s', async page => {
   render(<App />);
   fireEvent.click(screen.getByRole('button', { name: new RegExp(page) }));
-  expect(screen.getByRole('region', { name: 'Live trading setup' })).toBeInTheDocument();
+  // Setup workspace is code-split (React.lazy): await its chunk.
+  expect(await screen.findByRole('region', { name: 'Live trading setup' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Activate live trading' })).toBeDisabled();
   expect(screen.queryByText('AI Trading Signals')).not.toBeInTheDocument();
 });

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { authorizationHeader } from './dashboardData';
+import { pollWhenVisible } from './visibility';
 
 export interface SystemStatusRow {
   id: string;
@@ -89,8 +90,8 @@ export function SystemsStatusPanel({ authorization }: { authorization: string })
       }
     };
     void load();
-    const timer = setInterval(() => void load(), 30000);
-    return () => { active = false; clearInterval(timer); controller.abort(); };
+    const stopPolling = pollWhenVisible(() => void load(), 30000);
+    return () => { active = false; stopPolling(); controller.abort(); };
   }, [authorization]);
 
   const current = authorization.trim() && state.identity === authorization;

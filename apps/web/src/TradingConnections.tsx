@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { authorizationHeader, object } from './dashboardData';
 import { connectionDefaults as defaults, keylessProviders as providers, parseConnectionPreferences, type ConnectionPreferences } from './connectionPreferences';
 import './liveTradingSetup.css';
+import { pollWhenVisible } from './visibility';
 
 type State = { version: number; preferences: ConnectionPreferences; broker_readiness: string };
 function parseState(value: unknown): State {
@@ -41,7 +42,7 @@ export function TradingConnections({ authorization }: { authorization: string })
     setPending(false); setError(''); setNotice(''); setPreferences(defaults);
     return () => { generation.current += 1; active.current?.abort(); };
   }, [authorization]);
-  useEffect(() => { const timer = setInterval(() => setClock(Date.now()), 1000); return () => clearInterval(timer); }, []);
+  useEffect(() => pollWhenVisible(() => setClock(Date.now()), 1000), []);
   const current = snapshot?.identity === authorization ? snapshot.state : null;
   const modified = !current || !same(current.preferences, preferences);
   const probeAge = probe ? clock - Date.parse(probe.checkedAt) : Infinity;
@@ -129,9 +130,9 @@ export function TradingConnections({ authorization }: { authorization: string })
     <p className="muted">Keyless feeds need no vendor API key. Ghost avoids a broker connection; public HTTPS requests are still visible to the data provider. Node authentication remains enabled.</p>
     <p className="muted">Saved feed choices set the default on newly opened market charts. Broker access is tested only when requested; selection never starts trading.</p>
     <div className="live-setup-actions">
-      <button disabled={pending || !authorization.trim()} onClick={() => { void request('load'); }}>Load connection status</button>
-      <button disabled={pending || !canWrite || !current || !modified} onClick={() => { void request('save'); }}>Apply connection options</button>
-      <button disabled={pending || !canWrite || !current || modified || current.preferences.mode !== 'broker' || current.broker_readiness !== 'configured_unverified'}
+      <button type="button" disabled={pending || !authorization.trim()} onClick={() => { void request('load'); }}>Load connection status</button>
+      <button type="button" disabled={pending || !canWrite || !current || !modified} onClick={() => { void request('save'); }}>Apply connection options</button>
+      <button type="button" disabled={pending || !canWrite || !current || modified || current.preferences.mode !== 'broker' || current.broker_readiness !== 'configured_unverified'}
         onClick={() => { void request('test'); }}>Test paper broker connection</button>
     </div>
     {!authorization.trim() && <p>Use Settings to sign in before loading server connection options. Ghost/keyless is the default.</p>}
