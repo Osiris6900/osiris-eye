@@ -171,6 +171,19 @@ class FailedAuthThrottle:
 SHARED_AUTH_THROTTLE = FailedAuthThrottle()
 
 
+def credential_presented(authorization_header: Any) -> bool:
+    """True when a credential was actually presented (right or wrong).
+
+    A request with no credential is not a guess: dashboards poll
+    RBAC endpoints before login, and counting those would lock the
+    peer out before a legitimate credential is ever presented.
+    Only presented-but-wrong credentials feed the lockout, and the
+    lockout gate applies only to presented credentials.
+    """
+    return isinstance(authorization_header, str) \
+        and bool(authorization_header.strip())
+
+
 def request_peer(request: Any) -> str | None:
     """Transport peer host for ``request``; forwarding headers ignored."""
     client = getattr(request, "client", None)

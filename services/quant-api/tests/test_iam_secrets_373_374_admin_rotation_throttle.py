@@ -254,3 +254,23 @@ def test_inventory_clean_when_credentials_distinct():
     assert out["reused_credentials"] == []
     assert out["fail_closed"] is False
     assert out["live_trading_authorized"] is False
+
+
+def test_unauthenticated_polling_never_locks_peer(monkeypatch, tmp_path):
+    # Dashboards poll RBAC endpoints before login; a missing credential
+    # is not a guess and must not lock the peer out (web-browser e2e).
+    client = _client_env(monkeypatch, tmp_path, OSIRIS_ENV="production",
+                         OSIRIS_API_TOKEN=SHARED)
+    for _ in range(25):
+        assert client.get("/admin/overview").status_code == 401
+        assert client.get("/control-plane/status").status_code == 401
+        assert client.post("/research/portfolio/weights",
+                           json={"volatilities": [0.1, 0.2]}
+                           ).status_code == 401
+    assert client.get(
+        "/admin/overview",
+        headers={"Authorization": f"Bearer {CURRENT['viewer']}"}
+    ).status_code == 200
+    assert client.post(
+        "/research/portfolio/weights", json={"volatilities": [0.1, 0.2]},
+        headers={"Authorization": f"Bearer {SHARED}"}).status_code == 200

@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .auth_floor import previous_token_acceptable, shared_token_misconfiguration
-from .auth_throttle import SHARED_AUTH_THROTTLE
+from .auth_throttle import SHARED_AUTH_THROTTLE, credential_presented
 from .env_policy import is_development_env, is_weak_token
 from .integration_gate import router as verified_paper_gate_router
 from .data_store import ResearchStore
@@ -287,7 +287,8 @@ async def require_api_token(request: Request, call_next):
 
     peer = request.client.host if request.client else None
     now = _time.time()
-    retry_after = _auth_throttle.retry_after(peer, now=now)
+    presented = credential_presented(request.headers.get("authorization", ""))
+    retry_after = _auth_throttle.retry_after(peer, now=now) if presented else None
     if retry_after is not None:
         # Locked out after repeated failures (#373): refuse even a
         # correct token so the lockout is not a validity oracle.
@@ -311,7 +312,8 @@ async def require_api_token(request: Request, call_next):
                 supplied.encode("utf-8"),
                 f"Bearer {previous}".encode("utf-8"))
     if not accepted:
-        _auth_throttle.record_failure(peer, now=now)
+        if presented:
+            _auth_throttle.record_failure(peer, now=now)
         return JSONResponse(status_code=401, content={"detail": "Invalid or missing bearer token"})
     _auth_throttle.record_success(peer)
     return await call_next(request)

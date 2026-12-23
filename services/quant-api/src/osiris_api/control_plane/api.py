@@ -13,7 +13,9 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Res
 from fastapi.responses import PlainTextResponse
 
 from ..admin_centre import AdminAuth
-from ..auth_throttle import SHARED_AUTH_THROTTLE, request_peer
+from ..auth_throttle import (
+    SHARED_AUTH_THROTTLE, credential_presented, request_peer,
+)
 from ..env_policy import is_development_env
 from .agents import ResearchAgents
 from .coordination import Coordinator
@@ -66,14 +68,16 @@ def principal(
     # lockout (#373); a locked peer is refused even with a correct
     # credential so the lockout cannot serve as a validity oracle.
     peer = request_peer(request)
-    retry_after = SHARED_AUTH_THROTTLE.retry_after(peer, now=time.time())
+    supplied = request.headers.get("authorization", "")
+    presented = credential_presented(supplied)
+    retry_after = SHARED_AUTH_THROTTLE.retry_after(
+        peer, now=time.time()) if presented else None
     if retry_after is not None:
         raise HTTPException(
             429, "authentication_throttled",
             headers={"Retry-After": str(max(1, int(retry_after + 0.999)))},
         )
     config_digest = hashlib.sha256(os.getenv("OSIRIS_ADMIN_TOKENS", "").encode()).hexdigest()
-    supplied = request.headers.get("authorization", "")
     if supplied.startswith("Session "):
         try:
             actor = identities(db).session(supplied[8:], config_digest)
@@ -84,7 +88,8 @@ def principal(
     else:
         role = auth.resolve(supplied)
         if role is None:
-            SHARED_AUTH_THROTTLE.record_failure(peer, now=time.time())
+            if presented:
+                SHARED_AUTH_THROTTLE.record_failure(peer, now=time.time())
             raise HTTPException(401, "authentication_required")
         # Credential is valid; scope/MFA denials below are not guesses.
         SHARED_AUTH_THROTTLE.record_success(peer)

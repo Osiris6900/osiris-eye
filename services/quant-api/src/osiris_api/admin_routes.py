@@ -19,7 +19,9 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Request
 
 from . import admin_centre
-from .auth_throttle import SHARED_AUTH_THROTTLE, request_peer
+from .auth_throttle import (
+    SHARED_AUTH_THROTTLE, credential_presented, request_peer,
+)
 from .admin_centre import AdminAuth
 from .authorized_feeds import FeedAdapterRejection
 
@@ -33,7 +35,9 @@ def _authorize(request: Request, permission: str) -> tuple[str, AdminAuth]:
         admin_centre.AUDIT_LOG.record("unknown", permission, "deny", "admin_not_configured")
         raise HTTPException(status_code=503, detail="admin_not_configured")
     peer = request_peer(request)
-    retry_after = SHARED_AUTH_THROTTLE.retry_after(peer, now=time.time())
+    presented = credential_presented(request.headers.get("authorization", ""))
+    retry_after = SHARED_AUTH_THROTTLE.retry_after(
+        peer, now=time.time()) if presented else None
     if retry_after is not None:
         # Locked out after repeated failures (#373): refuse even a
         # correct role credential so the lockout is not a validity
@@ -47,7 +51,8 @@ def _authorize(request: Request, permission: str) -> tuple[str, AdminAuth]:
         )
     role = auth.resolve(request.headers.get("authorization", ""))
     if role is None:
-        SHARED_AUTH_THROTTLE.record_failure(peer, now=time.time())
+        if presented:
+            SHARED_AUTH_THROTTLE.record_failure(peer, now=time.time())
         admin_centre.AUDIT_LOG.record(
             "unknown", permission, "deny", "admin_authentication_required"
         )
