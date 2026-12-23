@@ -497,5 +497,101 @@ class ShellHarnessTests(unittest.TestCase):
             self.assertNotEqual(missing.returncode, 0)
 
 
+class BackupRetentionFreshnessTests(unittest.TestCase):
+    """#379/#322 retention + RPO freshness: verified-only pruning."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.now = __import__("datetime").datetime(
+            2026, 12, 23, tzinfo=__import__("datetime").timezone.utc)
+
+    def _backup(self, name, days_ago, key=KEY):
+        import encrypted_backup
+        from datetime import datetime, timedelta, timezone
+
+        moment = self.now - timedelta(days=days_ago)
+
+        class _Fixed(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return moment.astimezone(tz) if tz else moment
+
+        with mock.patch.object(encrypted_backup, "datetime", _Fixed):
+            blob = encrypt_backup(b"paper-state-" + name.encode(),
+                                  key, name)
+        path = self.root / name
+        path.write_bytes(blob)
+        return path
+
+    def test_prune_keeps_newest_and_recent_deletes_only_verified_old(self):
+        from backup_retention import apply_retention, plan_retention
+        self._backup("old1.enc", 90)
+        self._backup("old2.enc", 80)
+        self._backup("recent.enc", 2)
+        newest = self._backup("newest.enc", 1)
+        plan = plan_retention(self.root, KEY, keep_last=1,
+                              max_age_days=30, now=self.now)
+        self.assertEqual({r["name"] for r in plan["delete"]},
+                         {"old1.enc", "old2.enc"})
+        deleted = apply_retention(plan)
+        self.assertEqual(sorted(deleted), ["old1.enc", "old2.enc"])
+        self.assertTrue(newest.exists())
+        self.assertTrue((self.root / "recent.enc").exists())
+
+    def test_unverified_and_non_backup_files_never_deleted(self):
+        from backup_retention import apply_retention, plan_retention
+        self._backup("old.enc", 90)
+        self._backup("newest.enc", 1)
+        tampered = self._backup("tampered.enc", 95)
+        blob = bytearray(tampered.read_bytes())
+        blob[-1] ^= 1
+        tampered.write_bytes(bytes(blob))
+        (self.root / "notes.txt").write_text("keep me")
+        wrong_key = self._backup("wrongkey.enc", 96, key=bytes(range(32, 64)))
+        plan = plan_retention(self.root, KEY, keep_last=1,
+                              max_age_days=30, now=self.now)
+        apply_retention(plan)
+        self.assertTrue(tampered.exists())
+        self.assertTrue(wrong_key.exists())
+        self.assertTrue((self.root / "notes.txt").exists())
+        self.assertFalse((self.root / "old.enc").exists())
+        reasons = {r["name"] for r in plan["kept_unverified"]}
+        self.assertTrue({"tampered.enc", "wrongkey.enc", "notes.txt"}
+                        <= reasons)
+
+    def test_keep_last_floor_and_policy_validation(self):
+        from backup_retention import RetentionError, plan_retention
+        self._backup("only.enc", 365)
+        plan = plan_retention(self.root, KEY, keep_last=1,
+                              max_age_days=0, now=self.now)
+        self.assertEqual(plan["delete"], [])  # newest never deleted
+        with self.assertRaises(RetentionError):
+            plan_retention(self.root, KEY, keep_last=0,
+                           max_age_days=30, now=self.now)
+
+    def test_freshness_uses_newest_verified_only(self):
+        from backup_retention import freshness
+        self._backup("old.enc", 10)
+        stale = freshness(self.root, KEY, rpo_max_age_seconds=86400,
+                          now=self.now)
+        self.assertFalse(stale["fresh"])
+        self.assertEqual(stale["reason"], "rpo_budget_exceeded")
+        self.assertFalse(stale["independent_hosts_verified"])
+        self._backup("fresh.enc", 0)
+        ok = freshness(self.root, KEY, rpo_max_age_seconds=86400,
+                       now=self.now)
+        self.assertTrue(ok["fresh"])
+
+    def test_freshness_no_verified_backup_fails_closed(self):
+        from backup_retention import freshness
+        (self.root / "junk.enc").write_bytes(b"not a backup")
+        result = freshness(self.root, KEY, rpo_max_age_seconds=3600,
+                           now=self.now)
+        self.assertFalse(result["fresh"])
+        self.assertEqual(result["reason"], "no_verified_backup")
+
+
 if __name__ == "__main__":
     unittest.main()
