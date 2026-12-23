@@ -67,11 +67,41 @@ ENGINEERING_CHECKS = [
     ("issue-close-readiness", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_issue_close_readiness.py"], None),
     ("network-bootstrap", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_network_bootstrap.py"], None),
     ("gate-ghost-keyless", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_gate_ghost_keyless_evidence.py"], None),
+    # Offline suites registered in check_ci_test_coverage.PENDING_WORKFLOW_WIRING:
+    # direct ci.yml steps still need an owner workflow push, so the engineering
+    # profile exercises them here instead of leaving them unwired everywhere.
+    ("second-host-matrix-evidence", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_second_host_matrix_evidence.py"], None),
+    ("second-host-evidence", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_second_host_evidence.py"], None),
+    ("host-auto-evidence", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_host_auto_evidence.py"], None),
+    ("encrypted-backup-dr", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_encrypted_backup_dr.py"], None),
+    ("release-sbom-generator", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_generate_release_sbom.py"], None),
+    ("reproducible-release-build", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_reproducible_release_build.py"], None),
+    ("token-rotation", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_token_rotation.py"], None),
+    ("master-integration-preflight", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_master_integration_preflight.py"], None),
+    ("paper-service-dr-verifier", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_verify_paper_service_dr_artifacts.py"], None),
+    ("paper-demo", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_paper_demo.py"], None),
+    ("exchange-calendar-refresh", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_refresh_exchange_calendar.py"], None),
     ("frontend-typecheck", ["npm", "run", "typecheck"], "apps/web"),
     ("frontend-tests", ["npm", "test"], "apps/web"),
     ("frontend-build", ["npm", "run", "build"], "apps/web"),
     ("browser", ["bash", "scripts/run_platform20_browser.sh"], None),
 ]
+# PENDING_WORKFLOW_WIRING suites deliberately NOT engineering checks, with
+# the reason. test_verify_all.py ratchets this: every pending suite must be
+# either an ENGINEERING_CHECKS command above or named here, so a newly
+# pending suite cannot silently stay unwired in both CI and verify_all.
+PENDING_SUITE_EXCLUSIONS = {
+    "scripts/test_p2p_sustained_relay_receipts.py": (
+        "needs release core+relay binaries; already gates CI transitively "
+        "via test_p2p_core_relay_e2ee.py in the ci.yml rust job, and the "
+        "engineering profile builds debug binaries only"
+    ),
+    "scripts/test_p2p_soak_cleanup.py": (
+        "full drained soak currently fails on unmodified main with "
+        "pre_outage_drain_timeout; wiring it as a required check before "
+        "that baseline fix would make the profile red for a known reason"
+    ),
+}
 WORKSTREAM_CHECKS = {
     "W01": ["python-tests", "vendor-intake"], "W02": ["python-tests", "rust-risk", "market-paper", "receipt-paper"],
     "W03": ["python-tests", "frontend-tests", "frontend-build", "browser"],
