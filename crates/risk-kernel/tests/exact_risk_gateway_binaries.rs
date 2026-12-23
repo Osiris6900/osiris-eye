@@ -11,7 +11,15 @@ fn run(bin: &str, args: &[&str], stdin: &[u8]) -> (i32, String) {
         .stdout(Stdio::piped())
         .spawn()
         .expect("spawn binary");
-    child.stdin.as_mut().expect("stdin").write_all(stdin).expect("write stdin");
+    // A binary that rejects malformed input may exit before reading
+    // all of stdin; BrokenPipe on the write is that fail-closed path,
+    // not a test failure (same flake as kill_switch_binary).
+    match child.stdin.as_mut().expect("stdin").write_all(stdin) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+        Err(error) => panic!("write stdin: {error}"),
+    }
+    drop(child.stdin.take());
     let output = child.wait_with_output().expect("wait");
     (
         output.status.code().unwrap_or(-1),

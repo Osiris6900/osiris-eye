@@ -56,7 +56,11 @@ impl IdentitySessionValidator {
         self.validate_at(s, now_secs())
     }
 
-    fn validate_at(&self, s: &IdentitySession, now: Option<u64>) -> SessionValidationResult {
+    /// Shape/freshness check at a caller-supplied time (epoch seconds),
+    /// so the `risk-primitives-verify` binary is deterministic and does
+    /// not trust its own host clock for the verdict. `None` (broken
+    /// clock) fails closed. Still NOT authentication: see module docs.
+    pub fn validate_at(&self, s: &IdentitySession, now: Option<u64>) -> SessionValidationResult {
         let bad = |r: &str| SessionValidationResult {
             valid: false,
             reason: Some(r.into()),
@@ -109,9 +113,20 @@ impl IdentitySessionValidator {
     }
 
     pub fn reject_ungranted(&self, s: &IdentitySession, req: &[String]) -> SessionValidationResult {
+        self.reject_ungranted_at(s, req, now_secs())
+    }
+
+    /// [`Self::reject_ungranted`] at a caller-supplied time; see
+    /// [`Self::validate_at`]. Role checks never stand alone.
+    pub fn reject_ungranted_at(
+        &self,
+        s: &IdentitySession,
+        req: &[String],
+        now: Option<u64>,
+    ) -> SessionValidationResult {
         // Role checks never stand alone: an expired/malformed session
         // must not pass because it happens to list the required roles.
-        let base = self.validate(s);
+        let base = self.validate_at(s, now);
         if !base.valid {
             return base;
         }
