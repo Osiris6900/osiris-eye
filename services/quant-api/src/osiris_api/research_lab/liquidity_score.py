@@ -84,12 +84,18 @@ def evaluate_liquidity(observations, *, order_value,
                               f"observations[{i}].displayed_depth_value",
                               nonnegative=True))
 
+    if any(not math.isfinite(v) for v in amihud):
+        raise ValueError("amihud ratio result is not finite")
     median_traded = statistics.median(traded)
     median_spread = statistics.median(spreads)
     median_depth = statistics.median(depths)
     depth_coverage = median_depth / order
     daily_capacity = participation * median_traded
     days_to_liquidate = order / daily_capacity
+    if not all(math.isfinite(v) for v in (
+            median_traded, median_spread, median_depth,
+            depth_coverage, daily_capacity, days_to_liquidate)):
+        raise ValueError("liquidity result is not finite")
 
     # Uncalibrated component heuristics, each in [0, 1], documented so a
     # reader can disagree with the exact shape:

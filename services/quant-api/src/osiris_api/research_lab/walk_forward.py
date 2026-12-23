@@ -92,7 +92,21 @@ def plan_walk_forward(n_observations, *, train_size, test_size,
             violations.append(
                 f"fold {fold['fold']}: test windows overlap or unordered")
         previous_test_end = fold["test_end"]
-    tested = sum(f["test_observations"] for f in folds)
+    # Unique tested indices: overlapping test windows (step < test_size)
+    # must not double-count coverage past 1.0.  Interval union, not a
+    # per-index set (test windows can span millions of observations).
+    tested = 0
+    union_start = union_end = None
+    for f in folds:
+        if union_start is None:
+            union_start, union_end = f["test_start"], f["test_end"]
+        elif f["test_start"] <= union_end:
+            union_end = max(union_end, f["test_end"])
+        else:
+            tested += union_end - union_start
+            union_start, union_end = f["test_start"], f["test_end"]
+    if union_start is not None:
+        tested += union_end - union_start
     return {
         "system": 17,
         "mode": mode,
@@ -105,7 +119,9 @@ def plan_walk_forward(n_observations, *, train_size, test_size,
         "test_coverage_fraction": tested / n,
         "leakage_violations": violations,
         "leakage_free_geometry": not violations,
-        "verdict": "planned" if folds else "insufficient_history",
+        "verdict": ("invalid_geometry" if violations
+                    else "planned" if folds
+                    else "insufficient_history"),
         "licensed_history_validated": False,
         "survivorship_checked": False,
         "live_execution": False,
@@ -142,8 +158,14 @@ def evaluate_score_decay(train_scores, test_scores) -> Dict:
 
     train = _clean(train_scores, "train_scores")
     test = _clean(test_scores, "test_scores")
-    mean_train = statistics.fmean(train)
-    mean_test = statistics.fmean(test)
+    try:
+        mean_train = statistics.fmean(train)
+        mean_test = statistics.fmean(test)
+    except OverflowError:
+        raise ValueError("score means are not finite") from None
+    if not (math.isfinite(mean_train) and math.isfinite(mean_test)
+            and math.isfinite(mean_train - mean_test)):
+        raise ValueError("score means are not finite")
     return {
         "system": 17,
         "folds": len(train),
@@ -151,8 +173,10 @@ def evaluate_score_decay(train_scores, test_scores) -> Dict:
         "mean_test_score": mean_test,
         "mean_decay": mean_train - mean_test,
         # Undefined (None), never fabricated, when in-sample mean is 0.
-        "retention_ratio": mean_test / mean_train if mean_train != 0
-        else None,
+        "retention_ratio": (mean_test / mean_train
+                            if mean_train != 0
+                            and math.isfinite(mean_test / mean_train)
+                            else None),
         "folds_test_below_train": sum(
             1 for a, b in zip(train, test) if b < a),
         "thresholds_calibrated": False,

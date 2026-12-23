@@ -21,6 +21,7 @@ import math
 from typing import Dict, List
 
 MAX_CANDIDATES = 100_000
+MAX_NAME_LENGTH = 256
 
 
 def _pvalue(value, name):
@@ -43,10 +44,14 @@ def adjust_pvalues(candidates, *, alpha=0.05, total_trials=None) -> Dict:
     total_trials: every variant actually tried, including unreported
     ones; must be >= len(candidates) when supplied.
     """
-    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) \
-            or not 0.0 < float(alpha) < 1.0:
+    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)):
         raise ValueError("alpha must be in (0, 1)")
-    alpha = float(alpha)
+    try:
+        alpha = float(alpha)
+    except OverflowError:
+        raise ValueError("alpha must be in (0, 1)") from None
+    if not math.isfinite(alpha) or not 0.0 < alpha < 1.0:
+        raise ValueError("alpha must be in (0, 1)")
     if not isinstance(candidates, (list, tuple)) or not candidates:
         raise ValueError("candidates must be a non-empty sequence")
     if len(candidates) > MAX_CANDIDATES:
@@ -55,10 +60,17 @@ def adjust_pvalues(candidates, *, alpha=0.05, total_trials=None) -> Dict:
     pvals: List[float] = []
     for i, cand in enumerate(candidates):
         if not isinstance(cand, dict) \
-                or not isinstance(cand.get("name"), str) \
-                or not cand["name"].strip():
-            raise ValueError(f"candidate {i} needs a name")
-        name = cand["name"].strip()
+                or set(cand) != {"name", "p_value"}:
+            raise ValueError(
+                f"candidate {i} must have exactly name and p_value")
+        name = cand["name"]
+        if not isinstance(name, str) or not name \
+                or name != name.strip() or len(name) > MAX_NAME_LENGTH \
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+            raise ValueError(
+                f"candidate {i} name must be a non-blank string"
+                " without padding/control characters, at most"
+                f" {MAX_NAME_LENGTH} characters")
         if name in names:
             raise ValueError(f"duplicate candidate {name}")
         names.append(name)

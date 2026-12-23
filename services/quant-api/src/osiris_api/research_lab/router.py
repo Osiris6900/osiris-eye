@@ -44,6 +44,8 @@ from . import (adversarial, backtest_integrity, calendar, causal, derivatives,
                expansion_next, federated, health, invariants, tenancy)
 from . import (distributed_training, hardware_parity, institutional,
                marketplace, platform414, research_agent, strategy_capacity)
+from . import (alert_policy, alt_data_evaluation,
+               discovery_multiple_testing, signal_calibration)
 
 router = APIRouter(prefix="/research-lab", tags=["research-lab"])
 
@@ -1883,3 +1885,62 @@ def r_rd_research_agent(p: dict[str, Any] = Body(...)):
                       approval=p.get("approval"))
     # Approver identity is caller-asserted, not authenticated here.
     return {**result, "approver_identity_verified": False}
+
+
+# --- Systems 2/19/24/67: previously unwired pure primitives --------------
+# signal_calibration / discovery_multiple_testing / alt_data_evaluation /
+# alert_policy existed only as library code (no HTTP surface anywhere in
+# the app).  Wired here behind the same gated RBAC (viewer 403 before
+# validation), strict unknown-field rejection, explicit thresholds (no
+# silent defaults for bins/alpha/alert windows) and bounded lists.
+# Honest labels ride through unchanged: thresholds_calibrated /
+# validated_edge / validated_alpha / predictive_value_proven /
+# delivery_authorized stay False; paper/research only, no order routed,
+# no alert delivered, live_trading_authorized stays False.
+
+
+@router.post("/gated/signal-calibration", dependencies=_GATED)
+def r_signal_calibration(p: dict[str, Any] = Body(...)):
+    _fields(p, ("probabilities", "outcomes", "bins"))
+    _strict_numbers(p["probabilities"], "probabilities")
+    _strict_numbers(p["outcomes"], "outcomes")
+    _int_fields(p, "bins")
+    return _guarded(signal_calibration.evaluate_calibration,
+                    p["probabilities"], p["outcomes"], bins=p["bins"])
+
+
+@router.post("/gated/multiple-testing", dependencies=_GATED)
+def r_multiple_testing(p: dict[str, Any] = Body(...)):
+    _fields(p, ("candidates", "alpha"), ("total_trials",))
+    _obj_list(p["candidates"], "candidates")
+    _scalar_numbers(p, "alpha")
+    _int_fields(p, "total_trials")
+    return _guarded(discovery_multiple_testing.adjust_pvalues,
+                    p["candidates"], alpha=p["alpha"],
+                    total_trials=p.get("total_trials"))
+
+
+@router.post("/gated/alt-data/evaluate", dependencies=_GATED)
+def r_alt_data_evaluate(p: dict[str, Any] = Body(...)):
+    _fields(p, ("records",), ("expected_observations",))
+    _obj_list(p["records"], "records")
+    _int_fields(p, "expected_observations")
+    return _guarded(alt_data_evaluation.evaluate_alt_series,
+                    p["records"],
+                    expected_observations=p.get("expected_observations"))
+
+
+@router.post("/gated/alert-policy/decide", dependencies=_GATED)
+def r_alert_policy_decide(p: dict[str, Any] = Body(...)):
+    _fields(p, ("events", "now", "dedup_window_seconds",
+                "ack_timeout_seconds", "flap_threshold",
+                "flap_window_seconds"))
+    _obj_list(p["events"], "events")
+    _int_fields(p, "dedup_window_seconds", "ack_timeout_seconds",
+                "flap_threshold", "flap_window_seconds")
+    return _guarded(alert_policy.decide_alerts, p["events"],
+                    now=p["now"],
+                    dedup_window_seconds=p["dedup_window_seconds"],
+                    ack_timeout_seconds=p["ack_timeout_seconds"],
+                    flap_threshold=p["flap_threshold"],
+                    flap_window_seconds=p["flap_window_seconds"])
