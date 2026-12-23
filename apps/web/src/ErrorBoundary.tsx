@@ -11,6 +11,15 @@ export class ErrorBoundary extends React.Component<
   { failed: boolean }
 > {
   state = { failed: false };
+  private heading: HTMLHeadingElement | null = null;
+
+  componentDidMount(): void { if (this.state.failed) this.heading?.focus(); }
+
+  componentDidUpdate(_prev: unknown, prevState: { failed: boolean }): void {
+    // Move keyboard/screen-reader focus to the failure heading so the
+    // outage is announced in context, not left on a removed control.
+    if (this.state.failed && !prevState.failed) this.heading?.focus();
+  }
 
   static getDerivedStateFromError(): { failed: boolean } {
     return { failed: true };
@@ -18,13 +27,14 @@ export class ErrorBoundary extends React.Component<
 
   render(): React.ReactNode {
     if (this.state.failed) {
-      return <main style={{ fontFamily: 'system-ui', padding: '2rem' }}>
-        <h1>OSIRIS EYE unavailable</h1>
+      return <main aria-labelledby="error-boundary-title" style={{ fontFamily: 'system-ui', padding: '2rem' }}>
+        <h1 id="error-boundary-title" tabIndex={-1} ref={node => { this.heading = node; }}>OSIRIS EYE unavailable</h1>
         <p role="alert">
           The interface failed to render and no data is shown. Reload the page;
           if this persists, check the backend before trusting any earlier values.
           Live trading remains disabled.
         </p>
+        <button type="button" onClick={() => window.location.reload()}>Reload page</button>
       </main>;
     }
     return this.props.children;

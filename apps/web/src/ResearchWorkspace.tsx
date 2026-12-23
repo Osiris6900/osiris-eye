@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import './researchWorkspace.css';
 
 type Page = 'Strategy Lab' | 'Backtesting' | 'Reports';
@@ -17,6 +17,8 @@ export function ResearchWorkspace({ page, authorization, onAuthorization }: {
   const [reports, setReports] = useState<Reports | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  // Stringify once per result, not on every keystroke-driven re-render.
+  const resultJson = useMemo(() => result ? JSON.stringify(result, null, 2) : '', [result]);
   const generation = useRef(0);
   const pending = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -91,7 +93,7 @@ export function ResearchWorkspace({ page, authorization, onAuthorization }: {
     URL.revokeObjectURL(url);
   }
 
-  return <section className="panel research-workspace" aria-label={`${page} workspace`}>
+  return <section className="panel research-workspace" aria-label={`${page} workspace`} aria-busy={loading}>
     <div className="panel-head"><h2>{page}</h2><span className="mini-tag">RESEARCH · EXECUTION DISABLED</span></div>
     <label htmlFor="research-auth">API authorization
       <input id="research-auth" type="password" autoComplete="off" value={authorization} onChange={event => onAuthorization(event.target.value)} placeholder="Bearer token or MFA Session token" />
@@ -99,9 +101,9 @@ export function ResearchWorkspace({ page, authorization, onAuthorization }: {
     <p>Authorization stays in memory for this browser tab. Configure an MFA session in Settings for reviewed research jobs.</p>
     {page !== 'Reports' ? <form onSubmit={event => { event.preventDefault(); void submit(); }}>
       {page === 'Strategy Lab' && <label htmlFor="experiment-id">Experiment ID<input id="experiment-id" value={experiment} maxLength={128} onChange={event => { setExperiment(event.target.value); setResult(null); }} /></label>}
-      <label htmlFor="research-signals">Target exposures (JSON array)<textarea id="research-signals" value={signals} onChange={event => { setSignals(event.target.value); setResult(null); }} /></label>
-      <label htmlFor="research-returns">Asset returns (JSON array)<textarea id="research-returns" value={returns} onChange={event => { setReturns(event.target.value); setResult(null); }} /></label>
-      <label htmlFor="research-cost">Turnover cost (basis points)<input id="research-cost" type="number" min="0" step="any" value={cost} onChange={event => { setCost(event.target.value); setResult(null); }} /></label>
+      <label htmlFor="research-signals">Target exposures (JSON array)<textarea id="research-signals" spellCheck={false} autoComplete="off" value={signals} onChange={event => { setSignals(event.target.value); setResult(null); }} /></label>
+      <label htmlFor="research-returns">Asset returns (JSON array)<textarea id="research-returns" spellCheck={false} autoComplete="off" value={returns} onChange={event => { setReturns(event.target.value); setResult(null); }} /></label>
+      <label htmlFor="research-cost">Turnover cost (basis points)<input id="research-cost" type="number" inputMode="decimal" min="0" step="any" value={cost} onChange={event => { setCost(event.target.value); setResult(null); }} /></label>
       <p>Signals apply to the next period. This simulator excludes market impact, funding and borrow costs.</p>
       <button disabled={loading} type="submit">{page === 'Strategy Lab' ? 'Submit for independent review' : 'Run backtest'}</button>
     </form> : <>
@@ -109,17 +111,18 @@ export function ResearchWorkspace({ page, authorization, onAuthorization }: {
       {reports && <>
         <button type="button" onClick={download}>Download JSON report</button>
         {!reports.jobs.length && <p>No research jobs recorded.</p>}
-        <table><thead><tr><th>Job</th><th>Tool</th><th>Status</th></tr></thead><tbody>
-          {reports.jobs.map(job => <tr key={job.id}><td>{job.id}</td><td>{job.kind}</td><td>{job.status}</td></tr>)}
+        <table><caption>Recorded research jobs</caption><thead><tr><th scope="col">Job</th><th scope="col">Tool</th><th scope="col">Status</th></tr></thead><tbody>
+          {reports.jobs.slice(0, 100).map(job => <tr key={job.id}><td>{job.id}</td><td>{job.kind}</td><td>{job.status}</td></tr>)}
         </tbody></table>
-        {reports.experiments.map(review => <p key={review.id}>{review.id}: {review.value.status}
+        {reports.experiments.slice(0, 100).map(review => <p key={review.id}>{review.id}: {review.value.status}
           {review.value.status === 'awaiting_review' && ['operator', 'risk_officer', 'security_admin'].includes(reports.role) &&
             <button disabled={loading} type="button" onClick={() => { void approve(review.id); }}>Approve {review.id}</button>}</p>)}
+        {(reports.jobs.length > 100 || reports.experiments.length > 100) && <p role="status">Showing the first 100 jobs and reviews; download the JSON report for the full list.</p>}
         <p>Models: {reports.models.length} · Shadow runs: {reports.shadow_runs.length}</p>
       </>}
     </>}
     {loading && <p role="status">Waiting for backend…</p>}
     {error && <p role="alert" className="down">{error}</p>}
-    {result && <div aria-label="Research result"><pre>{JSON.stringify(result, null, 2)}</pre></div>}
+    {result && <div aria-label="Research result"><pre tabIndex={0} aria-label="Research result JSON">{resultJson}</pre></div>}
   </section>;
 }
