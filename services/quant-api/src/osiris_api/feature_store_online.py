@@ -13,6 +13,11 @@ Bitemporal, point-in-time-safe feature store:
 - event-time as-of joins for training sets;
 - optional SQLite durability (single-node; not a distributed online
   serving claim) and per-row lineage (source, version, content hash).
+  Definitions persist alongside rows and every stored row's content
+  hash is re-verified on load, so a tampered database fails closed at
+  open instead of serving edited values under the original hash. A
+  conflicting re-write of the same (entity, feature, event_time,
+  ingestion_time) instant is refused; an identical one is idempotent.
 
 Paper/research only.
 """
@@ -27,11 +32,23 @@ from typing import Any
 from ._systems_a_common import PAPER_ONLY, finite, integer, name
 
 
+MAX_ROWS = 1_000_000
+_ROW_KEYS = ("entity", "feature", "value", "event_time_ms",
+             "ingestion_time_ms", "source", "version")
+
+
+def _row_hash(row: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(
+        {k: row[k] for k in _ROW_KEYS}, sort_keys=True,
+        separators=(",", ":")).encode()).hexdigest()
+
+
 class OnlineFeatureStore:
     def __init__(self, db_path: str | None = None) -> None:
         self._lock = threading.Lock()
         self._definitions: dict[str, dict[str, Any]] = {}
         self._rows: list[dict[str, Any]] = []
+        self._index: dict[tuple, dict[str, Any]] = {}
         self._db_path = db_path
         if db_path:
             with self._connect() as conn:
@@ -40,13 +57,71 @@ class OnlineFeatureStore:
                     "entity TEXT, feature TEXT, value REAL, event_time_ms INTEGER,"
                     " ingestion_time_ms INTEGER, source TEXT, version INTEGER,"
                     " content_hash TEXT)")
-                for row in conn.execute(
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS feature_definitions ("
+                    "feature TEXT PRIMARY KEY, definition_json TEXT)")
+                for feature, blob in conn.execute(
+                        "SELECT feature, definition_json"
+                        " FROM feature_definitions"):
+                    try:
+                        definition = json.loads(blob)
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError(
+                            f"stored definition for {feature!r} is corrupt") from exc
+                    if not isinstance(definition, dict) \
+                            or definition.get("feature") != feature:
+                        raise ValueError(
+                            f"stored definition for {feature!r} is corrupt")
+                    # Re-validate through the same rules as registration.
+                    self._definitions[feature] = {
+                        "feature": name(definition.get("feature"), "feature"),
+                        "entity_type": name(definition.get("entity_type"),
+                                            "entity_type"),
+                        "max_staleness_ms": None
+                        if definition.get("max_staleness_ms") is None else
+                        integer(definition["max_staleness_ms"],
+                                "max_staleness_ms", minimum=0),
+                        "source": name(definition.get("source"), "source"),
+                        "version": integer(definition.get("version"),
+                                           "version", minimum=1),
+                    }
+                seen: dict[tuple, dict[str, Any]] = {}
+                for raw in conn.execute(
                         "SELECT entity, feature, value, event_time_ms,"
                         " ingestion_time_ms, source, version, content_hash"
                         " FROM feature_rows"):
-                    keys = ("entity", "feature", "value", "event_time_ms",
-                            "ingestion_time_ms", "source", "version", "content_hash")
-                    self._rows.append(dict(zip(keys, row)))
+                    row = dict(zip(_ROW_KEYS + ("content_hash",), raw))
+                    row["entity"] = name(row["entity"], "entity")
+                    row["feature"] = name(row["feature"], "feature")
+                    row["value"] = finite(row["value"], "value")
+                    row["event_time_ms"] = integer(
+                        row["event_time_ms"], "event_time_ms", minimum=0)
+                    row["ingestion_time_ms"] = integer(
+                        row["ingestion_time_ms"], "ingestion_time_ms",
+                        minimum=0)
+                    if row["ingestion_time_ms"] < row["event_time_ms"]:
+                        raise ValueError("stored row ingestion precedes event")
+                    row["source"] = name(row["source"], "source")
+                    row["version"] = integer(row["version"], "version",
+                                             minimum=1)
+                    if row["content_hash"] != _row_hash(row):
+                        raise ValueError(
+                            "stored feature row failed content-hash "
+                            "verification (tampered database fails closed)")
+                    key = (row["entity"], row["feature"],
+                           row["event_time_ms"], row["ingestion_time_ms"])
+                    prior = seen.get(key)
+                    if prior is not None:
+                        if prior != row:
+                            raise ValueError(
+                                "stored feature rows conflict at the same "
+                                "event/ingestion instant")
+                        continue
+                    seen[key] = row
+                    self._rows.append(row)
+                    self._index[key] = row
+                if len(self._rows) > MAX_ROWS:
+                    raise ValueError(f"feature store exceeds {MAX_ROWS} rows")
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self._db_path)  # type: ignore[arg-type]
@@ -63,10 +138,17 @@ class OnlineFeatureStore:
             "source": name(source, "source"),
             "version": integer(version, "version", minimum=1),
         }
-        existing = self._definitions.get(fname)
-        if existing and existing != definition:
-            raise ValueError(f"feature {fname!r} already registered differently")
-        self._definitions[fname] = definition
+        with self._lock:
+            existing = self._definitions.get(fname)
+            if existing and existing != definition:
+                raise ValueError(
+                    f"feature {fname!r} already registered differently")
+            if existing is None and self._db_path:
+                with self._connect() as conn:
+                    conn.execute(
+                        "INSERT INTO feature_definitions VALUES (?,?)",
+                        (fname, json.dumps(definition, sort_keys=True)))
+            self._definitions[fname] = definition
         return dict(definition)
 
     def put(self, entity: Any, feature: Any, value: Any, *,
@@ -87,10 +169,21 @@ class OnlineFeatureStore:
             "source": name(source, "source") if source else definition["source"],
             "version": definition["version"],
         }
-        row["content_hash"] = hashlib.sha256(json.dumps(
-            row, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        row["content_hash"] = _row_hash(row)
         with self._lock:
-            self._rows.append(row)
+            key = (row["entity"], row["feature"], row["event_time_ms"],
+                   row["ingestion_time_ms"])
+            prior = self._index.get(key)
+            if prior is not None:
+                if prior == row:
+                    return dict(prior)  # identical rewrite: idempotent
+                raise ValueError(
+                    "conflicting feature value at the same "
+                    "event/ingestion instant (immutable rows)")
+            if len(self._rows) >= MAX_ROWS:
+                raise ValueError(f"feature store exceeds {MAX_ROWS} rows")
+            # Persist before the in-memory append: a failed write must
+            # not leave a row that vanishes on reopen.
             if self._db_path:
                 with self._connect() as conn:
                     conn.execute(
@@ -98,6 +191,8 @@ class OnlineFeatureStore:
                         (row["entity"], row["feature"], row["value"],
                          row["event_time_ms"], row["ingestion_time_ms"],
                          row["source"], row["version"], row["content_hash"]))
+            self._rows.append(row)
+            self._index[key] = row
         return dict(row)
 
     def get_point_in_time(self, entity: Any, features: Any, *, as_of_ms: Any,
@@ -106,7 +201,11 @@ class OnlineFeatureStore:
         as_of = integer(as_of_ms, "as_of_ms", minimum=0)
         if not isinstance(features, (list, tuple)) or not features:
             raise ValueError("features must be a non-empty list")
+        if not isinstance(fail_on_missing, bool):
+            raise ValueError("fail_on_missing must be a boolean")
         wanted = [name(f, "feature") for f in features]
+        if len(set(wanted)) != len(wanted):
+            raise ValueError("features must not contain duplicates")
         unknown = [f for f in wanted if f not in self._definitions]
         if unknown:
             raise ValueError(f"unregistered features: {unknown}")
@@ -159,6 +258,9 @@ class OnlineFeatureStore:
         for i, event in enumerate(events):
             if not isinstance(event, dict):
                 raise ValueError(f"events[{i}] must be an object")
+            extra = set(event) - {"entity", "event_time_ms", "label"}
+            if extra:
+                raise ValueError(f"events[{i}] unknown fields: {sorted(extra)}")
             row = self.get_point_in_time(
                 event.get("entity"), features,
                 as_of_ms=event.get("event_time_ms"),
@@ -173,13 +275,25 @@ def evaluate_feature_store(payload: Any) -> dict[str, Any]:
     """Stateless HTTP evaluation: definitions + rows + join in one call."""
     if not isinstance(payload, dict):
         raise ValueError("payload must be an object")
+    unknown = set(payload) - {"definitions", "rows", "features", "events",
+                              "entity", "as_of_ms", "fail_on_missing"}
+    if unknown:
+        raise ValueError(f"unknown fields: {sorted(unknown)}")
+    if "fail_on_missing" in payload \
+            and not isinstance(payload["fail_on_missing"], bool):
+        raise ValueError("fail_on_missing must be a boolean")
     store = OnlineFeatureStore()
     definitions = payload.get("definitions")
-    if not isinstance(definitions, (list, tuple)) or not definitions:
-        raise ValueError("definitions must be a non-empty list")
+    if not isinstance(definitions, (list, tuple)) or not definitions \
+            or len(definitions) > 1000:
+        raise ValueError("definitions must be a list of 1..1000 objects")
     for definition in definitions:
         if not isinstance(definition, dict):
             raise ValueError("each definition must be an object")
+        extra = set(definition) - {"feature", "entity_type",
+                                   "max_staleness_ms", "source", "version"}
+        if extra:
+            raise ValueError(f"unknown definition fields: {sorted(extra)}")
         store.register_feature(
             definition.get("feature"),
             entity_type=definition.get("entity_type", "instrument"),
@@ -187,11 +301,15 @@ def evaluate_feature_store(payload: Any) -> dict[str, Any]:
             source=definition.get("source", "caller"),
             version=definition.get("version", 1))
     rows = payload.get("rows") or []
-    if not isinstance(rows, (list, tuple)):
-        raise ValueError("rows must be a list")
+    if not isinstance(rows, (list, tuple)) or len(rows) > 10_000:
+        raise ValueError("rows must be a list of at most 10000 objects")
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("each row must be an object")
+        extra = set(row) - {"entity", "feature", "value", "event_time_ms",
+                            "ingestion_time_ms", "source"}
+        if extra:
+            raise ValueError(f"unknown row fields: {sorted(extra)}")
         store.put(row.get("entity"), row.get("feature"), row.get("value"),
                   event_time_ms=row.get("event_time_ms"),
                   ingestion_time_ms=row.get("ingestion_time_ms"),
@@ -200,6 +318,6 @@ def evaluate_feature_store(payload: Any) -> dict[str, Any]:
     if payload.get("events") is not None:
         return store.event_time_join(
             payload["events"], features,
-            fail_on_missing=bool(payload.get("fail_on_missing", False)))
+            fail_on_missing=payload.get("fail_on_missing", False))
     return store.online_latest(payload.get("entity"), features,
                                now_ms=payload.get("as_of_ms"))

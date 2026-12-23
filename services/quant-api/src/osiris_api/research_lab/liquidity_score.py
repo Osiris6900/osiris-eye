@@ -13,7 +13,12 @@ into the questions a paper desk actually asks before sizing:
 Honest limits: every component threshold is an uncalibrated heuristic,
 observations are caller-supplied (no licensed depth/venue feed is read
 here), displayed depth can vanish, and the score is a ranking aid --
-not evidence an order of that size can actually be filled.  The
+not evidence an order of that size can actually be filled.  Freshness
+is gated only when the caller supplies ``observed_at_ms`` per
+observation plus ``as_of_ms``/``max_age_ms``: stale or future-dated
+observations then fail closed, and without timestamps the result says
+``stale_data_gate_evaluated: False`` instead of implying fresh data.
+The
 component scores are returned alongside the composite so no single
 number hides a weak leg.  Paper/research only.
 """
@@ -24,6 +29,7 @@ from typing import Dict, List
 MAX_OBSERVATIONS = 10_000
 _FIELDS = {"traded_value", "absolute_return", "spread_bps",
            "displayed_depth_value"}
+_OPTIONAL_FIELDS = {"observed_at_ms"}
 
 
 def _number(value, label, *, positive=False, nonnegative=False,
@@ -49,8 +55,15 @@ def _clamp01(value):
     return min(1.0, max(0.0, value))
 
 
+def _timestamp_ms(value, label):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{label} must be a non-negative integer (epoch ms)")
+    return value
+
+
 def evaluate_liquidity(observations, *, order_value,
-                       max_participation_rate=0.10) -> Dict:
+                       max_participation_rate=0.10,
+                       as_of_ms=None, max_age_ms=None) -> Dict:
     """Score liquidity for a hypothetical paper order value.
 
     Each observation: traded_value (>0), absolute_return (>=0, fraction),
@@ -61,15 +74,25 @@ def evaluate_liquidity(observations, *, order_value,
     participation = _number(max_participation_rate,
                             "max_participation_rate", positive=True,
                             maximum=1.0)
+    if (as_of_ms is None) != (max_age_ms is None):
+        raise ValueError("as_of_ms and max_age_ms must be supplied together")
+    as_of = None if as_of_ms is None else _timestamp_ms(as_of_ms, "as_of_ms")
+    max_age = None if max_age_ms is None else _timestamp_ms(
+        max_age_ms, "max_age_ms")
     if not isinstance(observations, (list, tuple)) or not observations:
         raise ValueError("observations must be a non-empty sequence")
     if len(observations) > MAX_OBSERVATIONS:
         raise ValueError(f"observations exceeds {MAX_OBSERVATIONS}")
-    traded, amihud, spreads, depths = [], [], [], []
+    traded, amihud, spreads, depths, observed = [], [], [], [], []
     for i, obs in enumerate(observations):
-        if not isinstance(obs, dict) or set(obs) != _FIELDS:
+        if not isinstance(obs, dict) or not _FIELDS <= set(obs) \
+                or set(obs) - _FIELDS - _OPTIONAL_FIELDS:
             raise ValueError(
-                f"observations[{i}] must have exactly {sorted(_FIELDS)}")
+                f"observations[{i}] must have {sorted(_FIELDS)} plus "
+                f"optional {sorted(_OPTIONAL_FIELDS)}")
+        if "observed_at_ms" in obs:
+            observed.append(_timestamp_ms(
+                obs["observed_at_ms"], f"observations[{i}].observed_at_ms"))
         value = _number(obs["traded_value"],
                         f"observations[{i}].traded_value", positive=True)
         move = _number(obs["absolute_return"],
@@ -86,6 +109,19 @@ def evaluate_liquidity(observations, *, order_value,
 
     if any(not math.isfinite(v) for v in amihud):
         raise ValueError("amihud ratio result is not finite")
+    # Stale-data gate (#396): only evaluated with full timestamps, and
+    # then it is fail-closed -- a stale book must not score "liquid".
+    gate_evaluated = as_of is not None
+    if gate_evaluated:
+        if len(observed) != len(observations):
+            raise ValueError(
+                "observed_at_ms required on every observation when "
+                "as_of_ms/max_age_ms are supplied")
+        if any(t > as_of for t in observed):
+            raise ValueError("observation timestamp is in the future")
+        if any(as_of - t > max_age for t in observed):
+            raise ValueError("stale liquidity observation (age exceeds "
+                             "max_age_ms)")
     median_traded = statistics.median(traded)
     median_spread = statistics.median(spreads)
     median_depth = statistics.median(depths)
@@ -137,6 +173,12 @@ def evaluate_liquidity(observations, *, order_value,
         "verdict": verdict,
         "thresholds_calibrated": False,
         "licensed_depth_feed": False,
+        "licensed": False,
+        "stale_data_gate_evaluated": gate_evaluated,
+        "observations_timestamped": len(observed),
+        "newest_observation_age_ms": (as_of - max(observed)
+                                      if gate_evaluated and observed
+                                      else None),
         "fill_guaranteed": False,
         "live_execution": False,
         "live_trading_authorized": False,

@@ -11,6 +11,11 @@
   for quarantined / unknown models.
 - Thresholds are labelled uncalibrated unless the caller supplies a
   calibration evidence reference (recorded, not verified here).
+- Performance (error) drift escalates the same status as input drift:
+  a model whose MAE multiplied while inputs look stable is not "ok".
+  Persisted state is re-validated on load and the serving gate fails
+  closed on any unrecognised status, so a tampered/corrupt row can
+  never read as serving-allowed.
 
 Paper/research only: quarantine blocks paper/research serving in this
 system; it is not a live-trading control claim.
@@ -25,7 +30,10 @@ from typing import Any
 from ._systems_a_common import PAPER_ONLY, finite, integer, mean, name, series, variance
 
 DEFAULT_THRESHOLDS = {"psi_warn": 0.1, "psi_quarantine": 0.25,
-                      "ks_warn": 0.2, "ks_quarantine": 0.4}
+                      "ks_warn": 0.2, "ks_quarantine": 0.4,
+                      "mae_ratio_warn": 1.5, "mae_ratio_quarantine": 2.0}
+_MAX_BATCH = 100_000
+_STATUSES = {"ok", "warn", "quarantined"}
 
 
 def _quantile(sorted_values: list[float], q: float) -> float:
@@ -55,12 +63,19 @@ def population_stability_index(baseline: list[float], current: list[float],
 
 
 def ks_statistic(baseline: list[float], current: list[float]) -> float:
-    points = sorted(set(baseline) | set(current))
+    # Two-pointer CDF sweep: O(n log n), not O(n^2) rescans per point
+    # (a 100k batch used to be a CPU denial-of-service on the route).
+    base, cur = sorted(baseline), sorted(current)
+    i = j = 0
     worst = 0.0
-    for point in points:
-        base_cdf = sum(1 for v in baseline if v <= point) / len(baseline)
-        cur_cdf = sum(1 for v in current if v <= point) / len(current)
-        worst = max(worst, abs(base_cdf - cur_cdf))
+    while i < len(base) or j < len(cur):
+        point = min(base[i] if i < len(base) else math.inf,
+                    cur[j] if j < len(cur) else math.inf)
+        while i < len(base) and base[i] <= point:
+            i += 1
+        while j < len(cur) and cur[j] <= point:
+            j += 1
+        worst = max(worst, abs(i / len(base) - j / len(cur)))
     return worst
 
 
@@ -77,14 +92,24 @@ def _thresholds(raw: Any) -> dict[str, float]:
         raise ValueError("psi thresholds must satisfy 0 < warn < quarantine")
     if not (0 < merged["ks_warn"] < merged["ks_quarantine"] <= 1):
         raise ValueError("ks thresholds must satisfy 0 < warn < quarantine <= 1")
+    if not (1 < merged["mae_ratio_warn"] < merged["mae_ratio_quarantine"]):
+        raise ValueError(
+            "mae_ratio thresholds must satisfy 1 < warn < quarantine")
     return merged
 
 
 def evaluate_drift(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("payload must be an object")
-    baseline = series(payload.get("baseline"), "baseline", min_len=20)
-    current = series(payload.get("current"), "current", min_len=20)
+    unknown = set(payload) - {"baseline", "current", "thresholds",
+                              "baseline_errors", "current_errors",
+                              "calibration_evidence_ref"}
+    if unknown:
+        raise ValueError(f"unknown fields: {sorted(unknown)}")
+    baseline = series(payload.get("baseline"), "baseline", min_len=20,
+                      max_len=_MAX_BATCH)
+    current = series(payload.get("current"), "current", min_len=20,
+                     max_len=_MAX_BATCH)
     if variance(baseline) == 0.0:
         raise ValueError("baseline is constant; drift undefined")
     thresholds = _thresholds(payload.get("thresholds"))
@@ -107,13 +132,31 @@ def evaluate_drift(payload: Any) -> dict[str, Any]:
     performance = None
     if payload.get("baseline_errors") is not None or \
             payload.get("current_errors") is not None:
-        base_err = series(payload.get("baseline_errors"), "baseline_errors", min_len=5)
-        cur_err = series(payload.get("current_errors"), "current_errors", min_len=5)
+        base_err = series(payload.get("baseline_errors"), "baseline_errors",
+                          min_len=5, max_len=_MAX_BATCH)
+        cur_err = series(payload.get("current_errors"), "current_errors",
+                          min_len=5, max_len=_MAX_BATCH)
         if any(e < 0 for e in base_err + cur_err):
             raise ValueError("errors must be >= 0")
-        performance = {"baseline_mae": mean(base_err), "current_mae": mean(cur_err),
-                       "mae_ratio": (mean(cur_err) / mean(base_err)
-                                     if mean(base_err) > 0 else None)}
+        base_mae, cur_mae = mean(base_err), mean(cur_err)
+        # Zero baseline error with any current error is unbounded decay,
+        # not a missing ratio that leaves the verdict "ok".
+        ratio = (cur_mae / base_mae if base_mae > 0
+                 else (math.inf if cur_mae > 0 else 1.0))
+        performance = {"baseline_mae": base_mae, "current_mae": cur_mae,
+                       "mae_ratio": ratio if math.isfinite(ratio) else None,
+                       "mae_ratio_unbounded": not math.isfinite(ratio)}
+        if ratio >= thresholds["mae_ratio_quarantine"]:
+            status = "quarantine"
+            reasons.append(
+                f"mae_ratio={ratio:.4f} >= quarantine "
+                f"{thresholds['mae_ratio_quarantine']}")
+        elif ratio >= thresholds["mae_ratio_warn"]:
+            if status == "ok":
+                status = "warn"
+            reasons.append(
+                f"mae_ratio={ratio:.4f} >= warn "
+                f"{thresholds['mae_ratio_warn']}")
     evidence = payload.get("calibration_evidence_ref")
     return {
         "system": 29, **PAPER_ONLY, "status": status, "reasons": reasons,
@@ -145,9 +188,19 @@ class ProductionDriftMonitor:
                 for row in conn.execute(
                         "SELECT model_id, status, consecutive_breaches, batches,"
                         " quarantine_reason FROM drift_models"):
-                    self._models[row[0]] = {
-                        "model_id": row[0], "status": row[1],
-                        "consecutive_breaches": row[2], "batches": row[3],
+                    model_id = name(row[0], "model_id")
+                    if row[1] not in _STATUSES:
+                        raise ValueError(
+                            f"stored drift status for {model_id!r} is "
+                            "unrecognised (corrupt state fails closed)")
+                    if row[4] is not None and not isinstance(row[4], str):
+                        raise ValueError(
+                            "stored quarantine_reason is corrupt")
+                    self._models[model_id] = {
+                        "model_id": model_id, "status": row[1],
+                        "consecutive_breaches": integer(
+                            row[2], "consecutive_breaches", minimum=0),
+                        "batches": integer(row[3], "batches", minimum=0),
                         "quarantine_reason": row[4]}
 
     def _connect(self) -> sqlite3.Connection:
@@ -166,10 +219,11 @@ class ProductionDriftMonitor:
         mid = name(model_id, "model_id")
         with self._lock:
             if mid not in self._models:
-                self._models[mid] = {"model_id": mid, "status": "ok",
-                                     "consecutive_breaches": 0, "batches": 0,
-                                     "quarantine_reason": None}
-                self._persist(self._models[mid])
+                state = {"model_id": mid, "status": "ok",
+                         "consecutive_breaches": 0, "batches": 0,
+                         "quarantine_reason": None}
+                self._persist(state)  # durable first; no phantom model
+                self._models[mid] = state
             return dict(self._models[mid])
 
     def ingest_batch(self, model_id: Any, payload: Any) -> dict[str, Any]:
@@ -205,6 +259,10 @@ class ProductionDriftMonitor:
         if state is None:
             return {"system": 29, **PAPER_ONLY, "model_id": mid,
                     "serving_allowed": False, "reason": "unknown_model_fail_closed"}
+        if state["status"] not in _STATUSES:
+            return {"system": 29, **PAPER_ONLY, "model_id": mid,
+                    "serving_allowed": False,
+                    "reason": "unrecognised_status_fail_closed"}
         allowed = state["status"] != "quarantined"
         return {"system": 29, **PAPER_ONLY, "model_id": mid,
                 "serving_allowed": allowed, "status": state["status"],
