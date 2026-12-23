@@ -72,7 +72,8 @@ def test_end_to_end_all_stages_paper_only(tmp_path):
     assert report["broker_order_submitted"] is False
     stage_names = [s["stage"] for s in report["stages"]]
     assert stage_names == [
-        "keyless_ghost_data", "ai_signal", "independent_risk_governance",
+        "keyless_ghost_data", "ai_signal", "dedicated_systems_gate",
+        "independent_risk_governance",
         "paper_order_fill", "tca", "portfolio_accounting_reconciliation",
         "dashboard_status"]
     assert [o["side"] for o in report["orders"]] == ["buy", "sell"]
@@ -138,7 +139,7 @@ def test_risk_rejection_halts_with_zero_orders(tmp_path):
     report = run(tmp_path, max_order_notional=Decimal("100"))
     assert report["passed"] is False and report["status"] == "risk_rejected"
     assert report["orders"] == []
-    decisions = report["stages"][2]["decisions"]
+    decisions = report["stages"][3]["decisions"]
     assert decisions[0]["decision"] == "rejected"
     assert report["tca"]["status"] == "skipped_no_order"
     assert report["reconciliation_converged"] is True
