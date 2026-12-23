@@ -35,6 +35,7 @@ pub mod delivery_receipt;
 pub mod identity_file;
 pub mod e2ee;
 pub mod metrics_publish;
+pub mod nat_traversal;
 pub mod observation;
 pub mod outbound_queue;
 pub mod observation_policy;

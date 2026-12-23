@@ -24,6 +24,7 @@ use osiris_p2p_node::delivery_receipt::{
     create_receipt, AdmissionPolicy, DeliveryReceipt, PendingReceipts, MAX_RECEIPT_BYTES, RECEIPT_TOPIC,
 };
 use osiris_p2p_node::metrics_publish::publish_snapshot;
+use osiris_p2p_node::nat_traversal::acceptable_external_address;
 use osiris_p2p_node::shadow_advisory::{decode_shadow_advisory, encode_shadow_advisory, AdvisoryDedup, AdvisoryPublishGate, SHADOW_ADVISORY_TOPIC};
 use osiris_p2p_node::convergence::ConvergenceGate;
 use osiris_p2p_node::partition::{
@@ -4356,10 +4357,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 SwarmEvent::Behaviour(BehaviourEvent::Upnp(upnp::Event::NewExternalAddr { external_addr: address, .. })) => {
-                    // Router-supplied, but still cap distinct advertised
-                    // addresses so a confused/hostile LAN cannot bloat
-                    // the external address set without bound.
-                    if upnp_external_addresses.contains(&address)
+                    // Router-supplied, so validate before advertising:
+                    // a confused/hostile LAN gateway must not make this
+                    // node advertise loopback, link-local/metadata,
+                    // CGNAT, multicast or circuit endpoints as its
+                    // reachable address. Then cap distinct advertised
+                    // addresses so the external set stays bounded.
+                    if !acceptable_external_address(&address) {
+                        emit!("upnp_external_address_ignored={address} reason=invalid_external_address");
+                    } else if upnp_external_addresses.contains(&address)
                         || upnp_external_addresses.len() < 4
                     {
                         upnp_external_addresses.insert(address.clone());
