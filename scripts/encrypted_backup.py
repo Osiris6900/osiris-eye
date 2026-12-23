@@ -30,6 +30,18 @@ different directory or host, and stale ordering uses the backup header
 timestamp, so cross-host split-brain still needs the writer lease /
 independent-host drill. Receipts contain hashes/ids only, no plaintext.
 
+Key rotation (``rotate``) re-encrypts an existing backup under a new
+key while preserving its ``backup_id``, ``created_at_utc`` and
+``source_name``: rotation must neither re-arm the duplicate/stale
+restore guard nor make an old backup look fresh for RPO purposes.
+Restore also refuses a future-dated backup (beyond a small clock-skew
+allowance), because its receipt would poison the stale-restore guard
+and block every real restore into that directory afterwards, and can
+pin the expected ``source_name`` so the wrong database's backup is
+not restored into a ledger path. Plaintext/backup sizes are bounded
+so a hostile or corrupt file cannot exhaust memory before any
+integrity check runs.
+
 This is local tooling. An encrypted backup produced and restored on one
 host is NOT independent-host disaster-recovery evidence (#379/#322);
 that still requires a second physical machine and measured RTO/RPO.
@@ -40,7 +52,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -76,6 +88,15 @@ _HEX32 = re.compile(r"[0-9a-f]{32}\Z")
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 RECEIPT_PREFIX = ".osiris-restore-receipt-"
 RECEIPT_SCHEMA = "osiris.encrypted-backup.restore-receipt.v1"
+# Hard bounds, checked before reading/decrypting: an unbounded
+# read_bytes() of a hostile or corrupt "backup" is a memory-exhaustion
+# failure in the recovery path itself. 1 GiB is far above any paper
+# ledger this tooling serves; raising it is a deliberate code change.
+MAX_PLAINTEXT_BYTES = 1 << 30
+MAX_BACKUP_BYTES = MAX_PLAINTEXT_BYTES + MAX_HEADER_LEN + 4096
+# A backup stamped further than this into the future is refused at
+# restore time (see module docstring: receipt poisoning).
+MAX_CLOCK_SKEW_SECONDS = 300
 
 
 class BackupError(RuntimeError):
@@ -172,7 +193,12 @@ def _fsync_dir(directory: Path) -> None:
         os.close(fd)
 
 
-def encrypt_backup(plaintext: bytes, key: bytes, source_name: str) -> bytes:
+def encrypt_backup(plaintext: bytes, key: bytes, source_name: str,
+                   *, backup_id: str | None = None,
+                   created_at_utc: str | None = None) -> bytes:
+    """Encrypt; ``backup_id``/``created_at_utc`` are preserved only by
+    key rotation, so a rotated backup keeps its restore-guard identity
+    and its true age instead of looking like a brand-new backup."""
     if len(key) != 32:
         raise BackupError("backup_key_must_be_32_bytes_hex_or_base64")
     if len(set(key)) == 1:
@@ -180,12 +206,19 @@ def encrypt_backup(plaintext: bytes, key: bytes, source_name: str) -> bytes:
         raise BackupError("backup_key_weak_repeated_byte")
     if not plaintext:
         raise BackupError("plaintext_empty_refusing_backup")
+    if len(plaintext) > MAX_PLAINTEXT_BYTES:
+        raise BackupError("plaintext_too_large_refusing_backup")
+    if backup_id is not None and not _HEX32.fullmatch(backup_id):
+        raise BackupError("invalid_backup_id")
+    if created_at_utc is not None:
+        _header_created_at({"created_at_utc": created_at_utc})
     header = {
         "schema": SCHEMA,
-        "backup_id": secrets.token_hex(16),
+        "backup_id": backup_id or secrets.token_hex(16),
         "cipher": CIPHER,
         "key_id": key_fingerprint(key),
-        "created_at_utc": datetime.now(timezone.utc).isoformat(),
+        "created_at_utc": created_at_utc
+        or datetime.now(timezone.utc).isoformat(),
         "source_name": Path(source_name).name,
         "plaintext_sha256": hashlib.sha256(plaintext).hexdigest(),
         "plaintext_size": len(plaintext),
@@ -238,6 +271,7 @@ def _parse(blob: bytes) -> tuple[dict, bytes, bytes]:
             or not _HEX64.fullmatch(header["plaintext_sha256"]) \
             or type(header["plaintext_size"]) is not int \
             or header["plaintext_size"] < 1 \
+            or header["plaintext_size"] > MAX_PLAINTEXT_BYTES \
             or not isinstance(header["source_name"], str) \
             or not header["source_name"] \
             or Path(header["source_name"]).name != header["source_name"]:
@@ -338,9 +372,33 @@ def _sqlite_snapshot(source: Path) -> bytes:
         return snap.read_bytes()
 
 
+def _read_backup_blob(source: Path) -> bytes:
+    """Read a backup file with the size bound enforced before and
+    during the read (a file growing past the bound mid-read is also
+    refused), so restore/verify never load an unbounded file."""
+    if source.is_symlink() or not source.is_file():
+        raise BackupError("source_missing_or_symlink")
+    if source.stat().st_size > MAX_BACKUP_BYTES:
+        raise BackupError("backup_too_large_refusing")
+    with source.open("rb") as handle:
+        blob = handle.read(MAX_BACKUP_BYTES + 1)
+    if len(blob) > MAX_BACKUP_BYTES:
+        raise BackupError("backup_too_large_refusing")
+    return blob
+
+
+def _check_expected_source(header: dict,
+                           expect_source_name: str | None) -> None:
+    if expect_source_name is not None \
+            and header["source_name"] != Path(expect_source_name).name:
+        raise BackupError("backup_source_name_mismatch")
+
+
 def backup_file(source: Path, dest: Path, key: bytes) -> dict:
     if source.is_symlink() or not source.is_file():
         raise BackupError("source_missing_or_symlink")
+    if source.stat().st_size > MAX_PLAINTEXT_BYTES:
+        raise BackupError("plaintext_too_large_refusing_backup")
     with source.open("rb") as handle:
         magic = handle.read(len(SQLITE_MAGIC))
     if magic.startswith(SQLITE_MAGIC):
@@ -429,15 +487,25 @@ def _claim_restore_receipt(dest: Path, header: dict,
 
 def restore_file(source: Path, dest: Path, key: bytes,
                  expect_sqlite: bool = True,
-                 allow_duplicate_restore: bool = False) -> dict:
-    if source.is_symlink() or not source.is_file():
-        raise BackupError("source_missing_or_symlink")
+                 allow_duplicate_restore: bool = False,
+                 expect_source_name: str | None = None,
+                 now: datetime | None = None) -> dict:
     if dest.exists() or dest.is_symlink():
         raise BackupError("destination_exists_refusing_overwrite")
     # Decrypt + integrity-check fully in memory before claiming the
     # restore, so a refused restore leaves no dest, receipt or temp
     # file and may be retried with the correct key/bytes.
-    header, plaintext = decrypt_backup(source.read_bytes(), key)
+    header, plaintext = decrypt_backup(_read_backup_blob(source), key)
+    _check_expected_source(header, expect_source_name)
+    # A future-dated backup's receipt would make every genuine backup
+    # look "stale" in this directory forever. Refuse before claiming;
+    # the operator fixes the clock / re-takes the backup instead.
+    moment = now or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        raise BackupError("now_must_be_timezone_aware")
+    if _header_created_at(header) > moment + timedelta(
+            seconds=MAX_CLOCK_SKEW_SECONDS):
+        raise BackupError("backup_created_in_future_refused")
     if expect_sqlite:
         verify_sqlite_bytes(plaintext)
     receipt = _claim_restore_receipt(dest, header, allow_duplicate_restore)
@@ -461,16 +529,17 @@ def restore_file(source: Path, dest: Path, key: bytes,
     }
 
 
-def verify_file(source: Path, key: bytes, expect_sqlite: bool = True) -> dict:
+def verify_file(source: Path, key: bytes, expect_sqlite: bool = True,
+                expect_source_name: str | None = None) -> dict:
     """Decrypt and integrity-check in memory; writes nothing."""
-    if source.is_symlink() or not source.is_file():
-        raise BackupError("source_missing_or_symlink")
-    header, plaintext = decrypt_backup(source.read_bytes(), key)
+    header, plaintext = decrypt_backup(_read_backup_blob(source), key)
+    _check_expected_source(header, expect_source_name)
     if expect_sqlite:
         verify_sqlite_bytes(plaintext)
     return {
         "verified": True,
         "backup_id": backup_id_of(header),
+        "source_name": header["source_name"],
         "plaintext_sha256": header["plaintext_sha256"],
         "plaintext_size": header["plaintext_size"],
         "backup_created_at_utc": header["created_at_utc"],
@@ -478,17 +547,82 @@ def verify_file(source: Path, key: bytes, expect_sqlite: bool = True) -> dict:
     }
 
 
+def rotate_backup_file(source: Path, dest: Path, old_key: bytes,
+                       new_key: bytes,
+                       expect_sqlite: bool = True) -> dict:
+    """Re-encrypt an existing backup under a new key (#379).
+
+    Identity is preserved on purpose: same ``backup_id`` (the
+    duplicate/stale restore guard still recognises it), same
+    ``created_at_utc`` (retention/freshness age stays honest), same
+    ``source_name`` and plaintext hash; only the key, nonce and
+    ciphertext change. The rotated blob is decrypt-verified under the
+    new key before it is published, and the source file is untouched,
+    so a failed rotation loses nothing. Same-key "rotation" and weak
+    new keys are refused. Local tooling only: rotating a backup on
+    one host is not independent-host DR evidence.
+    """
+    if dest.exists() or dest.is_symlink():
+        raise BackupError("destination_exists_refusing_overwrite")
+    if len(new_key) != 32:
+        raise BackupError("backup_key_must_be_32_bytes_hex_or_base64")
+    if len(set(new_key)) == 1:
+        raise BackupError("backup_key_weak_repeated_byte")
+    if new_key == old_key:
+        raise BackupError("backup_key_rotation_same_key_refused")
+    header, plaintext = decrypt_backup(_read_backup_blob(source), old_key)
+    if expect_sqlite:
+        verify_sqlite_bytes(plaintext)
+    blob = encrypt_backup(
+        plaintext, new_key, header["source_name"],
+        backup_id=backup_id_of(header),
+        created_at_utc=header["created_at_utc"])
+    new_header, roundtrip = decrypt_backup(blob, new_key)
+    if roundtrip != plaintext \
+            or new_header["plaintext_sha256"] != header["plaintext_sha256"] \
+            or backup_id_of(new_header) != backup_id_of(header) \
+            or new_header["created_at_utc"] != header["created_at_utc"]:
+        raise BackupError("backup_key_rotation_verification_failed")
+    _atomic_write(dest, blob)
+    return {
+        "rotated": True,
+        "backup_id": backup_id_of(header),
+        "backup_file": dest.name,
+        "source_name": header["source_name"],
+        "backup_created_at_utc": header["created_at_utc"],
+        "plaintext_sha256": header["plaintext_sha256"],
+        "plaintext_size": header["plaintext_size"],
+        "old_key_id": header["key_id"],
+        "new_key_id": key_fingerprint(new_key),
+        "identity_preserved": True,
+        "same_host_only": True,
+        "independent_hosts_verified": False,
+        "live_trading_authorized": False,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("backup", "restore", "verify"):
+    for name in ("backup", "restore", "verify", "rotate"):
         p = sub.add_parser(name)
         p.add_argument("source", type=Path)
         if name != "verify":
             p.add_argument("dest", type=Path)
-        p.add_argument("--key-file", type=Path, default=None)
+        p.add_argument("--key-file", type=Path, default=None,
+                       help="current key file (default: OSIRIS_BACKUP_KEY)")
         if name != "backup":
             p.add_argument("--allow-non-sqlite", action="store_true")
+        if name in ("restore", "verify"):
+            p.add_argument(
+                "--expect-source-name", default=None,
+                help="refuse unless the backup was taken from a source "
+                     "file with this name (wrong-database guard)")
+        if name == "rotate":
+            p.add_argument(
+                "--new-key-file", type=Path, required=True,
+                help="new key file to re-encrypt under; backup_id and "
+                     "created_at are preserved")
         if name == "restore":
             p.add_argument(
                 "--allow-duplicate-restore", action="store_true",
@@ -513,10 +647,17 @@ def main(argv: list[str] | None = None) -> int:
             result = restore_file(
                 args.source, args.dest, key,
                 expect_sqlite=not args.allow_non_sqlite,
-                allow_duplicate_restore=args.allow_duplicate_restore)
+                allow_duplicate_restore=args.allow_duplicate_restore,
+                expect_source_name=args.expect_source_name)
+        elif args.command == "rotate":
+            result = rotate_backup_file(
+                args.source, args.dest, key, load_key(args.new_key_file),
+                expect_sqlite=not args.allow_non_sqlite)
         else:
-            result = verify_file(args.source, key,
-                                 expect_sqlite=not args.allow_non_sqlite)
+            result = verify_file(
+                args.source, key,
+                expect_sqlite=not args.allow_non_sqlite,
+                expect_source_name=args.expect_source_name)
     except BackupError as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 1

@@ -12,10 +12,12 @@ so explicitly instead of implying decryption was verified.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -25,6 +27,31 @@ from encrypted_backup import (  # noqa: E402
 
 ALLOWED = {"local-encrypted-dr-report.json", "sha256-manifest.txt",
            "local-paper-backup.sqlite3.enc"}
+
+# Exact report shape emitted by run_encrypted_dr_drill.py. Checking a
+# subset let an added promoted claim (e.g. "independent_drill_passed":
+# true) sail through a verifier whose job is to reject promotion.
+REPORT_KEYS = {
+    "schema", "status", "commit_sha", "scope", "temporary_fixture_only",
+    "independent_hosts_verified", "production_service_recovery_verified",
+    "real_dr_failover_tested", "encrypted_backup_tested", "cipher",
+    "key_id", "wrong_key_restore_rejected",
+    "duplicate_restore_rejected_same_directory",
+    "stale_backup_restore_rejected_same_directory",
+    "tampered_backup_restore_rejected", "partial_restore_left_no_output",
+    "restore_guard_scope", "plaintext_retained_in_artifacts",
+    "live_execution", "live_trading_authorized", "broker_order_submitted",
+    "backup_file", "backup_sha256", "backup_plaintext_sha256",
+    "restored_plaintext_sha256", "fills_at_backup",
+    "fills_before_failure", "fills_restored", "backup_completed_at_utc",
+    "failure_injected_at_utc", "rto_measured_s_local_only",
+    "rpo_measured_events_local_only", "rpo_measured_time_s_local_only",
+    "rto_target_s_declared", "rpo_target_events_declared",
+    "rto_target_met_local_only", "rpo_target_met_local_only",
+    "rto_slo_certified", "rpo_slo_certified", "t18_release_gate_accepted",
+}
+_HEX16 = re.compile(r"[0-9a-f]{16}\Z")
+_HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 
 
 def verify(directory: Path, key: bytes | None = None) -> list[str]:
@@ -39,6 +66,8 @@ def verify(directory: Path, key: bytes | None = None) -> list[str]:
         return ["invalid_report"]
     if not isinstance(report, dict):
         return ["invalid_report"]
+    if set(report) != REPORT_KEYS:
+        errors.append("invalid_report_fields")
     for path in directory.iterdir():
         if path.is_symlink() or not path.is_file() or path.name not in ALLOWED:
             errors.append("unexpected_or_unsafe_artifact")
@@ -109,6 +138,59 @@ def verify(directory: Path, key: bytes | None = None) -> list[str]:
         if not isinstance(value, (int, float)) or isinstance(value, bool) \
                 or not math.isfinite(value) or value < 0:
             errors.append("invalid_" + field)
+    # Digest/key-id shapes: a truncated or non-hex value is not a
+    # hash of anything and must not compare-equal by accident.
+    for field in ("backup_sha256", "backup_plaintext_sha256",
+                  "restored_plaintext_sha256"):
+        value = report.get(field)
+        if not isinstance(value, str) or not _HEX64.fullmatch(value):
+            errors.append("invalid_" + field)
+    key_id = report.get("key_id")
+    if not isinstance(key_id, str) or not _HEX16.fullmatch(key_id):
+        errors.append("invalid_key_id")
+    # Declared-target verdicts must agree with measured vs declared:
+    # "target met" cannot be asserted independently of the numbers.
+    for declared_field, measured_field, met_field in (
+            ("rto_target_s_declared", "rto_measured_s_local_only",
+             "rto_target_met_local_only"),
+            ("rpo_target_events_declared", "rpo_measured_events_local_only",
+             "rpo_target_met_local_only")):
+        declared = report.get(declared_field)
+        measured = report.get(measured_field)
+        met = report.get(met_field)
+        if declared is None:
+            if met is not None:
+                errors.append("invalid_" + met_field)
+        elif isinstance(measured, (int, float)) \
+                and not isinstance(measured, bool) \
+                and isinstance(declared, (int, float)) \
+                and not isinstance(declared, bool) \
+                and met is not (measured <= declared):
+            errors.append("invalid_" + met_field)
+    # RPO time must agree with the backup/failure timestamps it is
+    # derived from, in the right order, timezone-aware.
+    stamps = {}
+    for field in ("backup_completed_at_utc", "failure_injected_at_utc"):
+        raw = report.get(field)
+        try:
+            parsed = datetime.fromisoformat(raw) \
+                if isinstance(raw, str) else None
+        except ValueError:
+            parsed = None
+        if parsed is None or parsed.tzinfo is None:
+            errors.append("invalid_" + field)
+        else:
+            stamps[field] = parsed
+    if len(stamps) == 2:
+        delta = (stamps["failure_injected_at_utc"]
+                 - stamps["backup_completed_at_utc"]).total_seconds()
+        rpo_time = report.get("rpo_measured_time_s_local_only")
+        if delta < 0:
+            errors.append("failure_before_backup_completed")
+        elif isinstance(rpo_time, (int, float)) \
+                and not isinstance(rpo_time, bool) \
+                and abs(rpo_time - delta) > 0.002:
+            errors.append("rpo_time_timestamp_mismatch")
     expected_lines = "".join(
         f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n"
         for p in sorted(directory.iterdir())
