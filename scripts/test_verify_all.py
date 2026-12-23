@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -89,6 +90,42 @@ class VerifyAllTests(unittest.TestCase):
                              module.ALLOWLISTED_SUITE_EXCLUSIONS_CEILING)
         self.assertLessEqual(len(coverage.TEST_ALLOWLIST),
                              module.ALLOWLISTED_SUITE_EXCLUSIONS_CEILING)
+
+    def test_engineering_profile_covers_every_ci_yml_checker(self):
+        # CI-parity ratchet: an offline checker ci.yml gates on must also
+        # run in the engineering profile, otherwise local green can hide
+        # a CI-only failure. Adding a checker to ci.yml without wiring
+        # it here (or removing it from ci.yml) fails this test.
+        module = load_module()
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8")
+        ci_checkers = set(re.findall(
+            r"scripts/((?:check|scan)_[a-z0-9_]+\.py)", ci))
+        self.assertTrue(ci_checkers)
+        wired = {
+            Path(part).name
+            for _name, command, _cwd in module.ENGINEERING_CHECKS
+            for part in command
+        }
+        self.assertEqual(ci_checkers - wired, set())
+        names = {name for name, _c, _cwd in module.ENGINEERING_CHECKS}
+        for name in ("secret-scan", "secret-scan-contracts",
+                     "action-pinning", "action-pinning-contracts",
+                     "workflow-guardrails", "workflow-guardrails-contracts",
+                     "reviewer-scope-pack", "reviewer-scope-pack-contracts",
+                     "admin-prototype", "admin-prototype-contracts",
+                     "integration-ci-targets", "ghost-keyless-consistency",
+                     "integrated-paper-release", "market-data-contract",
+                     "master-integration", "operator-permissions",
+                     "staging-config"):
+            self.assertIn(name, names)
+        # Every script an engineering command references must exist, so a
+        # renamed checker cannot leave a silently broken plan entry.
+        for name, command, _cwd in module.ENGINEERING_CHECKS:
+            for part in command:
+                if part.startswith("scripts/") and part.endswith(".py"):
+                    with self.subTest(check=name, script=part):
+                        self.assertTrue((ROOT / part).is_file())
 
     def test_both_profiles_exercise_release_evidence_contracts(self):
         module = load_module()
