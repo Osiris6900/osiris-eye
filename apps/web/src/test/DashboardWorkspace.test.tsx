@@ -28,6 +28,14 @@ vi.mock('../LiveCryptoTape', () => ({ default: () => <section aria-label="Live c
 vi.mock('../SystemsStatusPanel', () => ({ SystemsStatusPanel: () => <section aria-label="Systems status"/> }));
 // Paper pipeline has its own fetch + tests; stub it here and assert mounting only.
 vi.mock('../PaperPipelinePanel', () => ({ PaperPipelinePanel: () => <section aria-label="Paper pipeline"/> }));
+// Ops panels have their own fetch + tests; stub them here likewise.
+vi.mock('../OpsPanels', () => ({
+  ControlPlaneStatusPanel: () => <section aria-label="Control plane status"/>,
+  IncidentsPanel: () => <section aria-label="Incidents & kill switch"/>,
+  JobsPanel: () => <section aria-label="Research jobs"/>,
+  ExperimentsPanel: () => <section aria-label="Experiments"/>,
+  KeylessFreshnessPanel: () => <section aria-label="Keyless data freshness"/>,
+}));
 const snapshot = () => ({
   schema: 'osiris.dashboard.v1', generated_at: new Date().toISOString(), role: 'analyst',
   live_trading_authorized: false, research_access: 'allowed',
