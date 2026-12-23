@@ -6,6 +6,7 @@ import { IntelligencePanel } from './IntelligencePanel';
 import { SystemsStatusPanel } from './SystemsStatusPanel';
 import { PaperPipelinePanel } from './PaperPipelinePanel';
 import { ControlPlaneStatusPanel, ExperimentsPanel, IncidentsPanel, JobsPanel, KeylessFreshnessPanel } from './OpsPanels';
+import { ApiHealthPanel, AttributionPanel, CommandCentrePanel, DedicatedSystemsPanel, DurableStoragePanel, ExecutionTcaPanel, MetricsPanel, RecordLookupPanel } from './RoutePanels';
 import './dashboardWorkspace.css';
 
 function Panel({ title, children }: { title: string; children: React.ReactNode }) {
@@ -173,7 +174,7 @@ function Signals({ data }: { data: Dashboard }) {
   </Panel>;
 }
 
-function MarketBars({ authorization, providers, diagnostic = false, defaultProvider = 'coinbase-public' }: { authorization: string; providers: Provider[]; diagnostic?: boolean; defaultProvider?: string }) {
+function MarketBars({ authorization, providers, diagnostic = false, oos = false, defaultProvider = 'coinbase-public' }: { authorization: string; providers: Provider[]; diagnostic?: boolean; oos?: boolean; defaultProvider?: string }) {
   const [provider, setProvider] = useState(defaultProvider);
   const [symbol, setSymbol] = useState(defaultProvider === 'stooq-daily' ? 'AAPL.US' : defaultProvider === 'frankfurter-ecb' ? 'EUR-USD' : defaultProvider === 'okx-public' ? 'BTC-USDT' : ['binance-public', 'bybit-public'].includes(defaultProvider) ? 'BTCUSDT' : 'BTC-USD');
   const [assetClass, setAssetClass] = useState(defaultProvider === 'stooq-daily' ? 'equity' : defaultProvider === 'frankfurter-ecb' ? 'fx' : 'crypto');
@@ -187,7 +188,7 @@ function MarketBars({ authorization, providers, diagnostic = false, defaultProvi
   useEffect(() => {
     generation.current += 1; active.current?.abort(); setData(null); setRegime(null); setError(''); setLoading(false);
     return () => { generation.current += 1; active.current?.abort(); };
-  }, [authorization, provider, symbol, windowHours, assetClass, diagnostic]);
+  }, [authorization, provider, symbol, windowHours, assetClass, diagnostic, oos]);
   async function load() {
     if (!selected?.available) return;
     const current = ++generation.current;
@@ -199,8 +200,26 @@ function MarketBars({ authorization, providers, diagnostic = false, defaultProvi
     const requested = symbol.trim().toUpperCase();
     const params = new URLSearchParams({ provider, symbol: requested, start, end, asset_class: assetClass });
     try {
-      const result = await readApi(`/market/${diagnostic ? 'regime' : 'bars'}?${params}`, authorization, controller.signal);
-      if (diagnostic) {
+      const result = await readApi(`/market/${oos ? 'regime/oos' : diagnostic ? 'regime' : 'bars'}?${params}`, authorization, controller.signal);
+      if (oos) {
+        const report = object(result);
+        const overall = object(report?.overall);
+        const byRegime = object(report?.by_regime);
+        const bucket = (value: unknown) => {
+          const row = object(value);
+          return !!row && typeof row.observations === 'number' && Number.isSafeInteger(row.observations) && row.observations >= 0 &&
+            (row.mean_next_log_return === null || (typeof row.mean_next_log_return === 'number' && Number.isFinite(row.mean_next_log_return)));
+        };
+        if (!report || report.schema !== 'osiris.regime-oos.v1' || report.provider !== provider || report.symbol !== requested ||
+            report.live_execution !== false || report.predictive_model_approved !== false ||
+            report.independent_model_approval !== false || report.statistical_significance_tested !== false ||
+            report.independent_observations !== false || report.thresholds_fitted_on_history !== false ||
+            report.causal_feature_availability_enforced !== true ||
+            typeof report.evaluated_observations !== 'number' || !Number.isSafeInteger(report.evaluated_observations) ||
+            report.evaluated_observations < 1 || !bucket(overall) || !byRegime ||
+            !['trending', 'ranging', 'stressed'].every(key => bucket(byRegime[key]))) throw new Error('Invalid regime out-of-sample report.');
+        if (current === generation.current && !controller.signal.aborted) setRegime(report);
+      } else if (diagnostic) {
         const report = object(result);
         if (!report || report.schema !== 'osiris.regime-diagnostic.v1' || report.provider !== provider || report.symbol !== requested ||
             report.live_execution !== false || report.independent_model_approval !== false ||
@@ -220,7 +239,7 @@ function MarketBars({ authorization, providers, diagnostic = false, defaultProvi
   const span = high - low || 1;
   const first = bars[0], last = bars.at(-1);
   const points = bars.map(b => `${20 + 660 * (Date.parse(b.event_time) - Date.parse(first.event_time)) / (Date.parse(last!.event_time) - Date.parse(first.event_time) || 1)},${185 - 160 * (b.close - low) / span}`).join(' ');
-  return <Panel title={diagnostic ? 'Market regime evidence' : 'Market price history'}>
+  return <Panel title={oos ? 'Regime out-of-sample outcomes' : diagnostic ? 'Market regime evidence' : 'Market price history'}>
     <form className="market-query" onSubmit={event => { event.preventDefault(); void load(); }}>
       <label>Provider<select value={provider} onChange={event => {
         setProvider(event.target.value); setAssetClass(providers.find(p => p.provider === event.target.value)?.supported_asset_classes[0] ?? '');
@@ -235,12 +254,26 @@ function MarketBars({ authorization, providers, diagnostic = false, defaultProvi
       <label>History window<select value={windowHours} onChange={event => setWindowHours(event.target.value)}>
         <option value="1">Last hour</option><option value="24">Last day</option><option value="720">Last 30 days</option>
       </select></label>
-      <button type="submit" disabled={loading || !authorization.trim() || !selected?.available || !selected.supported_asset_classes.includes(assetClass) || !symbol.trim()}>{diagnostic ? 'Run regime diagnostic' : 'Load price history'}</button>
+      <button type="submit" disabled={loading || !authorization.trim() || !selected?.available || !selected.supported_asset_classes.includes(assetClass) || !symbol.trim()}>{oos ? 'Run out-of-sample check' : diagnostic ? 'Run regime diagnostic' : 'Load price history'}</button>
     </form>
     <p className="muted">Native provider candles; no fabricated interval or live-price claim. Use provider symbols (BTC-USD, BTCUSDT, AAPL.US). Price history is fetched only on request.</p>
     {loading && <p role="status">Loading market bars…</p>}{error && <p role="alert">{error}</p>}
-    {!data && !regime && !loading && !error && <p>{diagnostic ? 'Market regime unavailable. Load at least 21 provider bars to run a descriptive research diagnostic.' : 'No price history loaded.'}</p>}
-    {regime && <>
+    {!data && !regime && !loading && !error && <p>{oos ? 'Out-of-sample outcomes unavailable. Load a longer provider history to evaluate causal regime labels against next-bar outcomes.' : diagnostic ? 'Market regime unavailable. Load at least 21 provider bars to run a descriptive research diagnostic.' : 'No price history loaded.'}</p>}
+    {regime && oos && <>
+      <h3>Causal regime labels vs next-bar outcomes</h3>
+      <Metrics values={[
+        ['Source', `${provider} · ${textValue(regime.source_mode)}`],
+        ['Evaluated observations', count(regime.evaluated_observations)],
+        ['History observations', count(regime.history_observations)],
+        ['Overall mean next log return', object(regime.overall)?.mean_next_log_return === null ? 'Unavailable' : String(object(regime.overall)?.mean_next_log_return)],
+        ['Trending observations', count(object(object(regime.by_regime)?.trending)?.observations)],
+        ['Ranging observations', count(object(object(regime.by_regime)?.ranging)?.observations)],
+        ['Stressed observations', count(object(object(regime.by_regime)?.stressed)?.observations)],
+      ]}/>
+      <p>Method: {textValue(regime.method)} · Bars SHA-256: {textValue(regime.bars_sha256)}</p>
+      <p className="muted">Descriptive next-bar outcomes with overlapping windows. Thresholds were not fitted on this history; no statistical significance, predictive approval, or independent model approval is asserted.</p>
+    </>}
+    {regime && !oos && <>
       <h3>Descriptive regime: {textValue(regime.label)}</h3>
       <Metrics values={[
         ['Source', `${provider} · ${textValue(regime.source_mode)}`], ['Observations', count(regime.observations)],
@@ -306,6 +339,14 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
         {page === 'Dashboard' && data.research_access === 'allowed' && <JobsPanel authorization={authorization}/>}
         {page === 'Dashboard' && data.research_access === 'allowed' && <ExperimentsPanel authorization={authorization}/>}
         {['Dashboard', 'Global Markets'].includes(page) && data.research_access === 'allowed' && <KeylessFreshnessPanel authorization={authorization}/>}
+        {page === 'Dashboard' && <ApiHealthPanel authorization={authorization}/>}
+        {page === 'Dashboard' && data.research_access === 'allowed' && <DedicatedSystemsPanel authorization={authorization}/>}
+        {page === 'Dashboard' && data.research_access === 'allowed' && <DurableStoragePanel authorization={authorization}/>}
+        {page === 'Dashboard' && <MetricsPanel authorization={authorization}/>}
+        {['Dashboard', 'Risk Management'].includes(page) && ['operator', 'security_admin'].includes(data.role) && <CommandCentrePanel authorization={authorization}/>}
+        {['Dashboard', 'Paper Trading'].includes(page) && data.research_access === 'allowed' && <AttributionPanel authorization={authorization}/>}
+        {['Dashboard', 'Paper Trading'].includes(page) && data.research_access === 'allowed' && <ExecutionTcaPanel authorization={authorization}/>}
+        {page === 'Dashboard' && data.research_access === 'allowed' && <RecordLookupPanel authorization={authorization}/>}
         {['Dashboard', 'AI Signals', 'Paper Trading'].includes(page) && <Signals data={data}/>}
       </div>
       {page === 'Paper Trading' && data.research_access === 'allowed' &&
@@ -314,6 +355,7 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
       {['Options Chain', 'Market Regime', 'News & Sentiment'].includes(page) && data.research_access !== 'allowed' ? <p>Access denied for this role.</p> : <>
         {page === 'Options Chain' && <SourceViews kind="options" authorization={authorization}/>}
         {page === 'Market Regime' && <MarketBars authorization={authorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider} diagnostic/>}
+        {page === 'Market Regime' && data.research_access === 'allowed' && <MarketBars authorization={authorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider} oos/>}
         {page === 'News & Sentiment' && <><SourceViews kind="news" authorization={authorization}/><IntelligencePanel authorization={authorization}/></>}
       </>}
       {page === 'Dashboard' && <p className="muted">Options, volatility surfaces, regime labels, news and strategy performance appear only when an evidenced source is connected. Research results are available in Reports.</p>}

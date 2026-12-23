@@ -36,6 +36,17 @@ vi.mock('../OpsPanels', () => ({
   ExperimentsPanel: () => <section aria-label="Experiments"/>,
   KeylessFreshnessPanel: () => <section aria-label="Keyless data freshness"/>,
 }));
+// Route panels have their own fetch + tests; stub them here likewise.
+vi.mock('../RoutePanels', () => ({
+  ApiHealthPanel: () => <section aria-label="API health"/>,
+  AttributionPanel: () => <section aria-label="Paper strategy attribution"/>,
+  CommandCentrePanel: () => <section aria-label="Command centre"/>,
+  DedicatedSystemsPanel: () => <section aria-label="Dedicated systems gate"/>,
+  DurableStoragePanel: () => <section aria-label="Research-lab durable storage"/>,
+  ExecutionTcaPanel: () => <section aria-label="Paper execution costs (TCA)"/>,
+  MetricsPanel: () => <section aria-label="Request metrics"/>,
+  RecordLookupPanel: () => <section aria-label="Record lookup"/>,
+}));
 const snapshot = () => ({
   schema: 'osiris.dashboard.v1', generated_at: new Date().toISOString(), role: 'analyst',
   live_trading_authorized: false, research_access: 'allowed',
