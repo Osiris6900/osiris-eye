@@ -27,6 +27,10 @@ use osiris_p2p_node::metrics_publish::publish_snapshot;
 use osiris_p2p_node::nat_traversal::acceptable_external_address;
 use osiris_p2p_node::shadow_advisory::{decode_shadow_advisory, encode_shadow_advisory, AdvisoryDedup, AdvisoryPublishGate, SHADOW_ADVISORY_TOPIC};
 use osiris_p2p_node::convergence::ConvergenceGate;
+use osiris_p2p_node::receipt_sync::{
+    decode_receipt_sync_message, encode_receipt_sync_message, ReceiptSyncMessage,
+    RECEIPT_SYNC_PAGE_SIZE, RECEIPT_SYNC_TOPIC,
+};
 use osiris_p2p_node::partition::{
     NatRelayAction, NatStatus, NatStatusTracker, RelayReservationTracker,
 };
@@ -344,6 +348,21 @@ fn gossip_forwarding_disposition(
                     && valid_cursor(&next_cursor)
                     && records.len() <= REVOCATION_SYNC_PAGE_SIZE
                     && records_verify(&records) => Accept,
+                _ => Reject,
+            }
+        }
+        RECEIPT_SYNC_TOPIC => {
+            // Anti-entropy frames amplify only when fully valid and
+            // bound to the authenticated publisher (requester for a
+            // request, responder for a digest page), so a peer cannot
+            // attribute sync state to another node or make honest
+            // nodes relay paging loops.
+            match decode_receipt_sync_message(data) {
+                Ok(ReceiptSyncMessage::SyncRequest { requester_peer_id, .. })
+                    if requester_peer_id == source => Accept,
+                Ok(ReceiptSyncMessage::DigestPage { responder_peer_id, requester_peer_id, .. })
+                    if responder_peer_id == source
+                        && requester_peer_id.parse::<PeerId>().is_ok() => Accept,
                 _ => Reject,
             }
         }
@@ -2551,12 +2570,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let encrypted_topic = gossipsub::IdentTopic::new(ENCRYPTED_TOPIC_NAME);
     let receipt_topic = gossipsub::IdentTopic::new(RECEIPT_TOPIC);
     let shadow_advisory_topic = gossipsub::IdentTopic::new(SHADOW_ADVISORY_TOPIC);
+    let receipt_sync_topic = gossipsub::IdentTopic::new(RECEIPT_SYNC_TOPIC);
     // Conservative peer scoring, validated fail-closed before subscribing:
     // invalid-message/behaviour/IP-colocation penalties active, positive
     // accrual capped below the PX-accept threshold. See net_guard.
     let (score_params, score_thresholds) = net_guard::peer_score_config(&[
         topic.hash(), revocation_topic.hash(), key_binding_topic.hash(),
         encrypted_topic.hash(), receipt_topic.hash(), shadow_advisory_topic.hash(),
+        receipt_sync_topic.hash(),
     ])?;
     gossipsub.with_peer_score(score_params, score_thresholds)
         .map_err(|error| format!("gossipsub peer scoring rejected: {error}"))?;
@@ -2635,6 +2656,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     behaviour.gossipsub.subscribe(&encrypted_topic)?;
     if delivery_receipts_enabled {
         behaviour.gossipsub.subscribe(&receipt_topic)?;
+        // Receipt anti-entropy rides with delivery receipts: without
+        // the convergence gate there is no digest state to sync.
+        behaviour.gossipsub.subscribe(&receipt_sync_topic)?;
     }
     if shadow_gossip_enabled {
         behaviour.gossipsub.subscribe(&shadow_advisory_topic)?;
@@ -2907,6 +2931,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     )?;
     let mut pending_revocation_requests: HashMap<String, PendingRevocationRequest> = HashMap::new();
     let mut revocation_responder = RevocationSyncResponder::new(Instant::now());
+    // Same bounded per-peer/global response budget for receipt
+    // anti-entropy pages: a tiny request must not buy unbounded pages.
+    let mut receipt_sync_responder = RevocationSyncResponder::new(Instant::now());
     // Peers whose binding acceptance has been logged this process, so a
     // refresh-skip after restart still produces one evidence line
     // without logging every re-announcement. Bounded by the key-store
@@ -3081,6 +3108,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
             None
         }
     };
+    // Partition-heal edge detector: a fenced->renewed transition is
+    // the moment anti-entropy catch-up must run.
+    let mut convergence_was_fenced = false;
     if convergence_gate.is_some() {
         emit!("convergence_gate=claimed cluster_size={convergence_cluster} epoch={convergence_epoch} scope=same-host independent_hosts_verified=false live_trading_authorized=false");
     }
@@ -3230,8 +3260,30 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         })
                         .cloned()
                         .collect();
-                    if let Err(reason) = gate.renew_with_reachability(now_ms, &reachable_voters) {
-                        emit!("convergence_gate_renew_failed reason={reason} reachable_voters={} scope=same-host independent_hosts_verified=false live_trading_authorized=false", reachable_voters.len());
+                    match gate.renew_with_reachability(now_ms, &reachable_voters) {
+                        Ok(_) => {
+                            if convergence_was_fenced {
+                                convergence_was_fenced = false;
+                                // Partition healed: request peers'
+                                // receipt digest pages so receipts
+                                // committed on the other side are
+                                // reconciled (missing requested,
+                                // equivocated poisoned) instead of
+                                // silently diverging.
+                                let request_id = revocation_request_id(&peer_id, Some("receipt-sync-heal"));
+                                let request = ReceiptSyncMessage::sync_request(
+                                    request_id.clone(), peer_id.to_string(), 0,
+                                );
+                                if let Ok(bytes) = encode_receipt_sync_message(&request) {
+                                    let _ = swarm.behaviour_mut().gossipsub.publish(receipt_sync_topic.clone(), bytes);
+                                    emit!("receipt_sync_request_sent request_id={request_id} reason=partition_healed scope=same-host independent_hosts_verified=false live_trading_authorized=false");
+                                }
+                            }
+                        }
+                        Err(reason) => {
+                            convergence_was_fenced = true;
+                            emit!("convergence_gate_renew_failed reason={reason} reachable_voters={} scope=same-host independent_hosts_verified=false live_trading_authorized=false", reachable_voters.len());
+                        }
                     }
                 }
                 for (recipient, message_id) in pending_receipts.expire(Instant::now()) {
@@ -3703,6 +3755,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         key_binding_subscribers.insert(subscribed_peer_id);
                         binding_announcements.request(Instant::now());
                     }
+                    if topic.as_str() == RECEIPT_SYNC_TOPIC && delivery_receipts_enabled && convergence_gate.is_some() {
+                        // New sync peer (startup or partition heal):
+                        // ask for its receipt digest page from offset 0.
+                        let request_id = revocation_request_id(&peer_id, Some("receipt-sync-subscribed"));
+                        let request = ReceiptSyncMessage::sync_request(
+                            request_id.clone(), peer_id.to_string(), 0,
+                        );
+                        if let Ok(bytes) = encode_receipt_sync_message(&request) {
+                            let _ = swarm.behaviour_mut().gossipsub.publish(receipt_sync_topic.clone(), bytes);
+                            emit!("receipt_sync_request_sent request_id={request_id} reason=peer_subscribed peer={subscribed_peer_id} scope=same-host independent_hosts_verified=false live_trading_authorized=false");
+                        }
+                    }
                     if topic.as_str() == REVOCATION_TOPIC_NAME && revocation_registry.is_some() {
                         let request_id = revocation_request_id(&peer_id, None);
                         remember_revocation_request(&mut pending_revocation_requests, request_id.clone(), Some(subscribed_peer_id));
@@ -3916,6 +3980,97 @@ async fn main() -> Result<(), Box<dyn Error>> {
                                     record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
                                 }
                                 emit!("delivery_receipt_rejected peer={authenticated_source} reason={reason}");
+                            }
+                        }
+                        continue;
+                    }
+
+                    if message.topic.as_str() == RECEIPT_SYNC_TOPIC {
+                        // Receipt anti-entropy (partition recovery /
+                        // multi-node sync). Digest pages are planning
+                        // input only: reconcile reports missing keys
+                        // and poisons equivocated ones, but no receipt
+                        // commits here -- requested copies still pass
+                        // signature verification and the convergence
+                        // gate on the receipt topic.
+                        if !delivery_receipts_enabled {
+                            continue;
+                        }
+                        let source_allowed = message.source.is_some()
+                            && admits(&authenticated_source, &trusted_peers, &revoked_peers, &peer_trust);
+                        if !source_allowed {
+                            emit_diagnostic_lines(rejection_log_throttle.rejected(RECEIPT_SYNC_TOPIC, &authenticated_source.to_string(), "peer_not_allowed", Instant::now()));
+                            continue;
+                        }
+                        let decoded_sync = decode_receipt_sync_message(&message.data);
+                        match decoded_sync {
+                            Ok(ReceiptSyncMessage::SyncRequest { request_id, requester_peer_id, offset, .. }) => {
+                                if requester_peer_id != authenticated_source.to_string() {
+                                    let outcome = peer_trust.note_malformed(authenticated_source);
+                                    record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
+                                    emit!("receipt_sync_request_rejected source={propagation_source} reason=invalid_request_binding");
+                                    continue;
+                                }
+                                if !receipt_sync_responder.allow(&authenticated_source, 1, Instant::now()) {
+                                    emit_diagnostic_lines(rejection_log_throttle.rejected(RECEIPT_SYNC_TOPIC, &authenticated_source.to_string(), "receipt_sync_rate_limited", Instant::now()));
+                                    continue;
+                                }
+                                if let Some(gate) = convergence_gate.as_ref() {
+                                    let digests = gate.receipt_digest_page(offset, RECEIPT_SYNC_PAGE_SIZE);
+                                    let count = digests.len();
+                                    let page = ReceiptSyncMessage::digest_page(
+                                        request_id.clone(), requester_peer_id,
+                                        peer_id.to_string(), offset, digests,
+                                    );
+                                    match encode_receipt_sync_message(&page) {
+                                        Ok(bytes) => {
+                                            let _ = swarm.behaviour_mut().gossipsub.publish(receipt_sync_topic.clone(), bytes);
+                                            emit!("receipt_sync_page_sent request_id={request_id} requester={authenticated_source} offset={offset} entries={count} scope=same-host independent_hosts_verified=false live_trading_authorized=false");
+                                        }
+                                        Err(reason) => emit!("receipt_sync_page_deferred request_id={request_id} reason={reason}"),
+                                    }
+                                }
+                            }
+                            Ok(page @ ReceiptSyncMessage::DigestPage { .. }) => {
+                                let ReceiptSyncMessage::DigestPage { request_id, requester_peer_id, responder_peer_id, offset, next_offset, .. } = &page else { continue; };
+                                let (request_id, requester_peer_id, responder_peer_id, offset, next_offset) =
+                                    (request_id.clone(), requester_peer_id.clone(), responder_peer_id.clone(), *offset, *next_offset);
+                                if responder_peer_id != authenticated_source.to_string() {
+                                    let outcome = peer_trust.note_malformed(authenticated_source);
+                                    record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
+                                    emit!("receipt_sync_page_rejected source={propagation_source} reason=invalid_responder_binding");
+                                    continue;
+                                }
+                                // Pages addressed to other requesters are
+                                // not our catch-up state.
+                                if requester_peer_id != peer_id.to_string() {
+                                    continue;
+                                }
+                                let tuples = page.digest_tuples();
+                                if let Some(gate) = convergence_gate.as_mut() {
+                                    match gate.reconcile_receipt_page(&tuples) {
+                                        Ok(plan) => {
+                                            emit!("receipt_sync_reconciled request_id={request_id} responder={authenticated_source} offset={offset} already_have={} request_missing={} equivocated={} scope=same-host independent_hosts_verified=false live_trading_authorized=false",
+                                                plan.already_have, plan.request_missing.len(), plan.equivocated.len());
+                                            if !plan.equivocated.is_empty() {
+                                                let outcome = peer_trust.note_equivocation(authenticated_source);
+                                                record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, authenticated_source, outcome);
+                                            }
+                                        }
+                                        Err(reason) => emit!("receipt_sync_reconcile_rejected request_id={request_id} responder={authenticated_source} reason={reason}"),
+                                    }
+                                }
+                                if let Some(next) = next_offset {
+                                    let request = ReceiptSyncMessage::sync_request(
+                                        request_id.clone(), peer_id.to_string(), next,
+                                    );
+                                    if let Ok(bytes) = encode_receipt_sync_message(&request) {
+                                        let _ = swarm.behaviour_mut().gossipsub.publish(receipt_sync_topic.clone(), bytes);
+                                    }
+                                }
+                            }
+                            Err(reason) => {
+                                emit_diagnostic_lines(rejection_log_throttle.rejected(RECEIPT_SYNC_TOPIC, &authenticated_source.to_string(), reason, Instant::now()));
                             }
                         }
                         continue;
