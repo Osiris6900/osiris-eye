@@ -191,6 +191,25 @@ class CoordinationTests(unittest.TestCase):
             with self.subTest(filename=filename):
                 self.assertEqual(coordination.COORDINATED_ARTIFACTS.get(filename), prefix)
 
+    def test_tailscale_host_b_env_prefix_reaches_node_binary(self):
+        # Regression: HOST_B_IP assignment with a trailing ";" was inserted
+        # inside the env-prefix of the node command, turning
+        # OSIRIS_NODE_KEY/OSIRIS_BOOTSTRAP_PEERS into unexported shell
+        # variables. Host B started without bootstrap peers and never
+        # connected, even though TCP diagnosis to Host A passed.
+        content = (Path(__file__).resolve().parents[1] / ".github" / "workflows" /
+                   "p2p-tailscale-cross-host.yml").read_text()
+        host_b = content.split("Connect and publish integrity probe", 1)[1]
+        self.assertRegex(
+            host_b,
+            r'HOST_B_IP="\$\(tailscale ip -4 \| head -n1\)"; test -n "\$HOST_B_IP"\n'
+            r'\s+OSIRIS_NODE_KEY="\$NODE_KEY" \\\n'
+            r'\s+OSIRIS_BOOTSTRAP_PEERS="\$BOOTSTRAP" \\\n'
+            r'\s+OSIRIS_LISTEN_ADDR="/ip4/\$HOST_B_IP/tcp/0" \\\n'
+            r'\s+OSIRIS_HEALTH_HTTP_ADDR="127\.0\.0\.1:19091" \\\n'
+            r'\s+"\$BIN"',
+        )
+
     def test_download_never_accepts_other_attempt_or_noncoordination_file(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "p2p-endpoint.json"
