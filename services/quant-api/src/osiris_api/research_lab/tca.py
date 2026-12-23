@@ -35,7 +35,8 @@ def square_root_impact(qty: float, adv: float, sigma: float, k: float = 0.5) -> 
 
 
 def estimate(qty: float, adv: float, sigma: float, price: float,
-             commission_bps: float = 1.0, spread_bps: float = 2.0) -> Dict:
+             commission_bps: float = 1.0, spread_bps: float = 2.0,
+             k: float = 0.5) -> Dict:
     qty = _finite("qty", qty)
     adv = _finite("adv", adv)
     price = _finite("price", price)
@@ -45,7 +46,7 @@ def estimate(qty: float, adv: float, sigma: float, price: float,
         raise ValueError("price must be positive")
     if commission_bps < 0 or spread_bps < 0:
         raise ValueError("cost bps must be non-negative")
-    impact = square_root_impact(qty, adv, sigma)
+    impact = square_root_impact(qty, adv, sigma, k)
     half_spread_bps = spread_bps / 2
     total_bps = impact * 1e4 + half_spread_bps + commission_bps
     notional = price * qty
@@ -62,6 +63,7 @@ def estimate(qty: float, adv: float, sigma: float, price: float,
             "impact_bps": impact * 1e4,
             "half_spread_bps": half_spread_bps,
             "commission_bps": commission_bps,
+            "impact_k": _finite("k", k),
             "total_cost_bps": total_bps,
             "estimated_impact_cost": impact * notional,
             "estimated_spread_cost": half_spread_bps / 1e4 * notional,

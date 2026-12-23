@@ -20,8 +20,9 @@ Two auth tiers, both fail-closed:
   original routes keep their existing contract unchanged.  Denials carry
   generic details only — no token, role table, or stored record leaks.
 
-Gated-route input rules on top of each primitive's own validation:
-unknown fields are a 422 (a typo'd threshold must not silently default),
+Route input rules on top of each primitive's own validation:
+unknown fields are a 422 on every route (a typo'd threshold must not
+silently default, and a supplied parameter must never be ignored),
 security-relevant thresholds must be stated explicitly, vacuous inputs
 (empty trace/trades/positions) are a 422 rather than a passing verdict,
 list sizes are capped, and bool/NaN/string-number/whitespace-padded
@@ -175,8 +176,12 @@ def _bad(detail: str):
 
 
 def _is_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) \
-        and math.isfinite(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # huge JSON int is malformed input (422), not a 500
+        return False
 
 
 def _strict_numbers(value, field: str, *, max_len: int = _MAX_LIST,
@@ -261,13 +266,6 @@ def _parse_holidays(value) -> set:
     return {_parse_date(h, "holidays[]") for h in value}
 
 
-def _require(p: dict, *fields: str) -> None:
-    missing = [f for f in fields if f not in p]
-    if missing:
-        raise HTTPException(status_code=422,
-                            detail="missing_fields:" + ",".join(missing))
-
-
 def _guarded(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
@@ -277,27 +275,33 @@ def _guarded(fn, *args, **kwargs):
 
 @router.post("/reconcile/diff")
 def r_diff(p: dict[str, Any] = Body(...)):
-    _require(p, "a", "b")
+    _fields(p, ("a", "b"))
     return _guarded(reconcile.diff, p["a"], p["b"])
 
 
 @router.post("/experiments/record")
 def r_exp(p: dict[str, Any] = Body(...)):
-    _require(p, "config", "metrics")
+    _fields(p, ("config", "metrics"))
     return _guarded(_stateful("experiments").record,
                     p["config"], p["metrics"])
 
 
 @router.post("/shadow/fill")
 def r_shadow(p: dict[str, Any] = Body(...)):
-    _require(p, "side", "qty", "price")
-    result = _guarded(shadow.shadow_fill, p["side"], p["qty"], p["price"])
+    # slippage/commission are part of the #394 verdict: honour them when
+    # supplied instead of silently simulating at the defaults.
+    _fields(p, ("side", "qty", "price"),
+            ("slippage_bps", "commission_bps"))
+    _scalar_numbers(p, "qty", "price", "slippage_bps", "commission_bps")
+    result = _guarded(shadow.shadow_fill, p["side"], p["qty"], p["price"],
+                      slippage_bps=p.get("slippage_bps", 2.0),
+                      commission_bps=p.get("commission_bps", 1.0))
     return _record_run("shadow_runs", p, result)
 
 
 @router.post("/lineage/hash")
 def r_lineage(p: dict[str, Any] = Body(...)):
-    _require(p, "name", "inputs", "transform")
+    _fields(p, ("name", "inputs", "transform"))
     result = {"hash": _guarded(lineage.feature_hash, p["name"],
                                p["inputs"], p["transform"])}
     return _record_run("lineage_runs", p, result)
@@ -305,7 +309,7 @@ def r_lineage(p: dict[str, Any] = Body(...)):
 
 @router.post("/liquidity/amihud")
 def r_liq(p: dict[str, Any] = Body(...)):
-    _require(p, "returns", "volumes")
+    _fields(p, ("returns", "volumes"))
     # amihud coerces via float(): "0.01" strings must not launder through.
     _strict_numbers(p["returns"], "returns")
     _strict_numbers(p["volumes"], "volumes")
@@ -316,7 +320,7 @@ def r_liq(p: dict[str, Any] = Body(...)):
 
 @router.post("/signals/vote")
 def r_sig(p: dict[str, Any] = Body(...)):
-    _require(p, "signals")
+    _fields(p, ("signals",), ("abstain_below",))
     if "abstain_below" in p and not _is_number(p["abstain_below"]):
         _bad("abstain_below must be a finite number")
     if isinstance(p["signals"], list):
@@ -329,17 +333,19 @@ def r_sig(p: dict[str, Any] = Body(...)):
 
 @router.post("/drift/psi")
 def r_drift(p: dict[str, Any] = Body(...)):
-    _require(p, "base", "cur")
+    # bins changes the PSI verdict; honour it instead of always using 10.
+    _fields(p, ("base", "cur"), ("bins",))
     _strict_numbers(p["base"], "base")
     _strict_numbers(p["cur"], "cur")
-    v = _guarded(drift.psi, p["base"], p["cur"])
+    v = _guarded(drift.psi, p["base"], p["cur"], p.get("bins", 10))
     return _record_run("drift_runs", p,
                        {"psi": v, "verdict": drift.verdict(v)})
 
 
 @router.post("/risk/var")
 def r_var(p: dict[str, Any] = Body(...)):
-    _require(p, "returns")
+    _fields(p, ("returns",), ("confidence",))
+    _strict_numbers(p["returns"], "returns", max_len=100_000)
     c = p.get("confidence", 0.95)
     return {"var": _guarded(risk.historical_var, p["returns"], c),
             "es": _guarded(risk.historical_es, p["returns"], c)}
@@ -347,18 +353,23 @@ def r_var(p: dict[str, Any] = Body(...)):
 
 @router.post("/execution/tca")
 def r_tca(p: dict[str, Any] = Body(...)):
-    _require(p, "qty", "adv", "sigma", "price")
-    for field in ("qty", "adv", "sigma", "price"):
-        if not _is_number(p[field]):
-            _bad(f"{field} must be a finite number")
+    # spread/commission/k are part of the #389 cost verdict: honour them
+    # when supplied instead of silently estimating at the defaults.
+    _fields(p, ("qty", "adv", "sigma", "price"),
+            ("commission_bps", "spread_bps", "k"))
+    _scalar_numbers(p, "qty", "adv", "sigma", "price",
+                    "commission_bps", "spread_bps", "k")
     result = _guarded(tca.estimate, p["qty"], p["adv"], p["sigma"],
-                      p["price"])
+                      p["price"],
+                      commission_bps=p.get("commission_bps", 1.0),
+                      spread_bps=p.get("spread_bps", 2.0),
+                      k=p.get("k", 0.5))
     return _record_run("tca_runs", p, result)
 
 
 @router.post("/portfolio/brinson")
 def r_attr(p: dict[str, Any] = Body(...)):
-    _require(p, "wp", "wb", "rp", "rb")
+    _fields(p, ("wp", "wb", "rp", "rb"))
     for field in ("wp", "wb", "rp", "rb"):
         if isinstance(p[field], dict):
             for item in p[field].values():
@@ -383,7 +394,7 @@ def r_cmd():
 
 @router.post("/command/snapshot")
 def r_cmd_aggregate(p: dict[str, Any] = Body(...)):
-    _require(p, "modules")
+    _fields(p, ("modules",))
     result = _guarded(command.snapshot, p["modules"])
     result = {**result, "source": "caller_supplied",
               "independently_verified": False}
@@ -392,14 +403,16 @@ def r_cmd_aggregate(p: dict[str, Any] = Body(...)):
 
 @router.post("/capital/risk-budget")
 def r_cap(p: dict[str, Any] = Body(...)):
-    _require(p, "strategies", "total_budget")
+    _fields(p, ("strategies", "total_budget"), ("max_weight",))
     return _guarded(capital.risk_budget, p["strategies"], p["total_budget"],
                     p.get("max_weight", 0.4))
 
 
 @router.post("/strategy/transition")
 def r_life(p: dict[str, Any] = Body(...)):
-    _require(p, "state", "target")
+    _fields(p, ("state", "target"),
+            ("backtest_passed", "risk_approved", "shadow_passed",
+             "approved_by", "version", "requested_by"))
     return _guarded(lifecycle.transition, p["state"], p["target"],
                     backtest_passed=p.get("backtest_passed", False),
                     risk_approved=p.get("risk_approved", False),
@@ -410,39 +423,45 @@ def r_life(p: dict[str, Any] = Body(...)):
 
 @router.post("/clock/evaluate")
 def r_clock(p: dict[str, Any] = Body(...)):
-    _require(p, "offset_ms")
+    _fields(p, ("offset_ms",), ("max_offset_ms",))
     return clock.evaluate(p["offset_ms"], p.get("max_offset_ms", 250.0))
 
 
 @router.post("/clock/sequence")
 def r_clock_seq(p: dict[str, Any] = Body(...)):
-    _require(p, "events")
+    _fields(p, ("events",))
     return clock.sequence_check(p["events"])
 
 
 @router.post("/data/quality")
 def r_quality(p: dict[str, Any] = Body(...)):
-    _require(p, "records", "as_of")
+    # z / future-skew change the verdict; honour them when supplied.
+    _fields(p, ("records", "as_of"),
+            ("max_age_seconds", "require_provenance", "z",
+             "max_future_skew_seconds"))
     return quality.score(p["records"], p["as_of"],
                          p.get("max_age_seconds", 300.0),
+                         z=p.get("z", 4.0),
+                         max_future_skew_seconds=p.get(
+                             "max_future_skew_seconds", 60.0),
                          require_provenance=p.get("require_provenance", False) is True)
 
 
 @router.post("/secrets/audit")
 def r_secrets(p: dict[str, Any] = Body(...)):
-    _require(p, "env", "required")
+    _fields(p, ("env", "required"))
     return secrets.audit(p["env"], p["required"])
 
 
 @router.post("/iam/can")
 def r_iam(p: dict[str, Any] = Body(...)):
-    _require(p, "grants", "role")
+    _fields(p, ("grants", "role"))
     return iam.can(p["grants"], p["role"])
 
 
 @router.post("/iam/authorize")
 def r_iam_auth(p: dict[str, Any] = Body(...)):
-    _require(p, "role", "action")
+    _fields(p, ("role", "action"))
     return iam.authorize(p["role"], p["action"])
 
 
@@ -451,8 +470,9 @@ def r_deploy(p: dict[str, Any] = Body(...)):
     # environment and kill-switch state must be stated, not assumed:
     # defaulting to staging/armed could allow a release the caller never
     # described.
-    _require(p, "current", "target", "pinned", "rollback_available",
-             "environment", "kill_switch_armed")
+    _fields(p, ("current", "target", "pinned", "rollback_available",
+                "environment", "kill_switch_armed"),
+            ("signed_release", "target_environment", "canary_passed"))
     return deploy.gate(p["current"], p["target"], pinned=p["pinned"],
                        rollback_available=p["rollback_available"],
                        signed_release=p.get("signed_release"),
@@ -464,7 +484,9 @@ def r_deploy(p: dict[str, Any] = Body(...)):
 
 @router.post("/compliance/review")
 def r_comp(p: dict[str, Any] = Body(...)):
-    _require(p, "events")
+    _fields(p, ("events",),
+            ("cancel_ratio_threshold", "burst_window_s",
+             "burst_min_events", "jurisdiction"))
     return compliance.review(p["events"], p.get("cancel_ratio_threshold", 0.8),
                              p.get("burst_window_s", 1.0),
                              p.get("burst_min_events", 5),

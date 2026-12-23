@@ -4,10 +4,18 @@ from typing import Dict
 def shadow_fill(side: str, qty: float, price: float,
                 slippage_bps: float = 2.0, commission_bps: float = 1.0) -> Dict:
     if side not in ("buy", "sell"): raise ValueError("side must be buy/sell")
-    if any(isinstance(x, bool) or not isinstance(x, (int, float))
-           or not math.isfinite(x)
+    def _finite(x) -> bool:
+        if isinstance(x, bool) or not isinstance(x, (int, float)):
+            return False
+        try:
+            return math.isfinite(x)
+        except OverflowError:  # huge int is invalid input, never a crash
+            return False
+    if any(not _finite(x)
            for x in (qty, price, slippage_bps, commission_bps)):
         raise ValueError("inputs must be finite numbers")
+    qty, price = float(qty), float(price)
+    slippage_bps, commission_bps = float(slippage_bps), float(commission_bps)
     if qty <= 0 or price <= 0: raise ValueError("qty/price must be positive")
     if not 0 <= slippage_bps <= 10000 or not 0 <= commission_bps <= 10000:
         raise ValueError("bps must be within [0, 10000]")

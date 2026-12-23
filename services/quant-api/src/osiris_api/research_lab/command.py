@@ -2,14 +2,20 @@
 from typing import Dict
 
 _HEALTHY = ("ok", "healthy")
+MAX_MODULES = 10_000
+_MAX_LABEL = 256
 
 
 def snapshot(modules: Dict[str, str]) -> Dict:
     if not isinstance(modules, dict) or not modules:
         raise ValueError("modules required (empty snapshot fails closed)")
-    if any(not isinstance(k, str) or not k.strip() for k in modules):
+    if len(modules) > MAX_MODULES:
+        raise ValueError(f"modules exceeds {MAX_MODULES} entries")
+    if any(not isinstance(k, str) or not k.strip()
+           or len(k) > _MAX_LABEL for k in modules):
         raise ValueError("module names must be non-empty strings")
-    if any(not isinstance(v, str) or not v.strip() for v in modules.values()):
+    if any(not isinstance(v, str) or not v.strip()
+           or len(v) > _MAX_LABEL for v in modules.values()):
         raise ValueError("module statuses must be strings")
     total = len(modules)
     healthy_names = sorted(k for k, v in modules.items() if v.strip().lower() in _HEALTHY)
