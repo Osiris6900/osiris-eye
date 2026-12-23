@@ -89,6 +89,30 @@ body, `tsa_contacted: false`, and no token. No timestamp authority is
 contacted, and `trusted_timestamp_verified` stays false. A checkpoint that
 claims a token or a contacted authority is not accepted as time evidence.
 
+## Hash-chained checkpoints: HMAC v1 and Ed25519 v2
+
+The signed, hash-chained audit checkpoint
+(`osiris_api.audit_checkpoint_signing`, Rust
+`crates/risk-kernel/src/audit_checkpoint.rs`) has two generations.
+v1 is HMAC-SHA256: every verifier must hold the shared secret
+(`OSIRIS_P1_TRUST_SECRET`), so keep it operator-held off the journal
+host. v2 is Ed25519 and preferred: the private seed lives only in
+Rust key custody — `OSIRIS_AUDIT_CHECKPOINT_KEY_FILE` points at a
+`0600` seed file (32 raw bytes or 64 hex) that only the digest-pinned
+`key-custody` binary reads; Python passes a path, never key bytes,
+and has no fallback signer. Verifiers pin only
+`OSIRIS_AUDIT_CHECKPOINT_VERIFYING_KEY_HEX` (32-byte public key, hex)
+and `OSIRIS_AUDIT_CHECKPOINT_SIGNER_ID`; the digest-pinned
+`p1-trust-verify` binary is the only v2 verifier (no Python-only
+mode, unconfigured fails closed), so a verifier host holds no
+signing material and cannot forge checkpoints. The v2 canonical form
+binds the signer id under a distinct domain separator, so v1 HMAC
+signatures, attestation signatures, and other signers' checkpoints
+cannot be reinterpreted as v2 evidence. Key rotation is a new
+signer id + new pinned public key; old checkpoints keep verifying
+under the old pin. This is internal implementation only — independent
+cryptographic review is still pending and not claimed.
+
 ## Limits
 
 This is not a hardware security module, a WORM volume, or a human identity

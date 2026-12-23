@@ -13,6 +13,13 @@
 //! mode `audit-checkpoint`, then one line:
 //! `checkpoint\t<anchor_id>\t<sequence>\t<event_count>\t<head_hash>\t<prev_checkpoint_hash>\t<anchored_us>\t<signature>\t<expected_prev_hash>\t<prev_sequence>`
 //!
+//! mode `audit-checkpoint-ed25519`, then one line:
+//! `checkpoint\t<anchor_id>\t<signer_id>\t<sequence>\t<event_count>\t<head_hash>\t<prev_checkpoint_hash>\t<anchored_us>\t<signature_hex>\t<expected_prev_hash>\t<prev_sequence>`
+//! The pinned public key and expected signer come from the environment
+//! (`OSIRIS_AUDIT_CHECKPOINT_VERIFYING_KEY_HEX`,
+//! `OSIRIS_AUDIT_CHECKPOINT_SIGNER_ID`), never from the record, and no
+//! HMAC secret is required: a v2 verifier holds no signing material.
+//!
 //! mode `promotion`, then one line:
 //! `promotion\t<model_id>\t<artifact_sha256>\t<author>\t<reviewer>\t<stage>\t<issued_us>\t<expires_us>\t<signature>\t<expected_artifact_sha256>`
 //!
@@ -23,7 +30,9 @@
 use std::io::Read;
 use std::process::ExitCode;
 
-use osiris_risk_kernel::audit_checkpoint::{verify_checkpoint, AuditCheckpoint};
+use osiris_risk_kernel::audit_checkpoint::{
+    verify_checkpoint, verify_checkpoint_ed25519, AuditCheckpoint, Ed25519AuditCheckpoint,
+};
 use osiris_risk_kernel::attestation::MIN_SECRET_LEN;
 use osiris_risk_kernel::promotion::{verify_promotion, PromotionApproval, PromotionStage};
 
@@ -51,9 +60,6 @@ fn verify_payload(
     input: &str,
     secret: &[u8],
 ) -> Result<(bool, &'static str, Option<&'static str>), ()> {
-    if secret.len() < MIN_SECRET_LEN {
-        return Err(());
-    }
     let lines: Vec<&str> = input.trim_end_matches('\n').split('\n').collect();
     if lines.len() != 2 || lines.iter().any(|l| l.contains('\r')) {
         return Err(());
@@ -66,6 +72,9 @@ fn verify_payload(
     let fields: Vec<&str> = lines[1].split('\t').collect();
     match header[1] {
         "audit-checkpoint" => {
+            if secret.len() < MIN_SECRET_LEN {
+                return Err(());
+            }
             if fields.len() != 10 || fields[0] != "checkpoint" {
                 return Err(());
             }
@@ -84,7 +93,43 @@ fn verify_payload(
                 Err(f) => Ok((false, f.code(), None)),
             }
         }
+        "audit-checkpoint-ed25519" => {
+            if fields.len() != 11 || fields[0] != "checkpoint" {
+                return Err(());
+            }
+            // Pinned trust anchors come from operator configuration,
+            // never from the record under verification.
+            let verifying_key = std::env::var("OSIRIS_AUDIT_CHECKPOINT_VERIFYING_KEY_HEX")
+                .unwrap_or_default();
+            let expected_signer =
+                std::env::var("OSIRIS_AUDIT_CHECKPOINT_SIGNER_ID").unwrap_or_default();
+            let cp = Ed25519AuditCheckpoint {
+                anchor_id: fields[1],
+                signer_id: fields[2],
+                sequence: parse_i64(fields[3])?,
+                event_count: parse_i64(fields[4])?,
+                head_hash: fields[5],
+                prev_checkpoint_hash: fields[6],
+                anchored_us: parse_i64(fields[7])?,
+                signature_hex: fields[8],
+            };
+            let prev_sequence = parse_i64(fields[10])?;
+            match verify_checkpoint_ed25519(
+                &verifying_key,
+                &expected_signer,
+                &cp,
+                fields[9],
+                prev_sequence,
+                now_us,
+            ) {
+                Ok(_) => Ok((true, "verified", None)),
+                Err(f) => Ok((false, f.code(), None)),
+            }
+        }
         "promotion" => {
+            if secret.len() < MIN_SECRET_LEN {
+                return Err(());
+            }
             if fields.len() != 10 || fields[0] != "promotion" {
                 return Err(());
             }
