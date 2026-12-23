@@ -85,6 +85,8 @@ from .systems_status_routes import router as systems_status_router
 app.include_router(systems_status_router)
 from .dedicated_systems_routes import router as dedicated_systems_router
 app.include_router(dedicated_systems_router)
+from .systems_g_61_63_routes import router as systems_g_61_63_router
+app.include_router(systems_g_61_63_router)
 from .control_plane.api import router as control_plane_router
 app.include_router(control_plane_router)
 
