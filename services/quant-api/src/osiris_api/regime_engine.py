@@ -42,10 +42,14 @@ def _quantile(sorted_values: list[float], q: float) -> float:
 
 def _cusum(values: list[float]) -> dict[str, Any]:
     n = len(values)
-    mu = mean(values)
-    variance = sum((v - mu) ** 2 for v in values) / (n - 1)
+    # fsum is exactly rounded on every Python version; plain sum()
+    # drifts on <=3.11, which made a constant series look like it
+    # had sigma ~1e-18 and a spurious change point at the last index.
+    mu = math.fsum(values) / n
+    variance = math.fsum((v - mu) ** 2 for v in values) / (n - 1)
     sigma = math.sqrt(variance)
-    if sigma == 0.0:
+    scale = max((abs(v) for v in values), default=0.0)
+    if sigma <= 1e-12 * scale:
         return {"change_point_index": None, "statistic": 0.0,
                 "significant_at_5pct_asymptotic": False,
                 "mean_before": mu, "mean_after": mu,
@@ -99,8 +103,14 @@ def evaluate_regime(payload: Any) -> dict[str, Any]:
     blocks = [values[i:i + window] for i in range(0, n - window + 1, window)]
     block_stats = []
     for block in blocks:
-        mu = mean(block)
-        vol = math.sqrt(sum((v - mu) ** 2 for v in block) / (window - 1))
+        # fsum + relative-epsilon guard: see _cusum (constant blocks
+        # must have vol exactly 0 on every Python version, else they
+        # label themselves high_vol against their own epsilon p75).
+        mu = math.fsum(block) / window
+        vol = math.sqrt(
+            math.fsum((v - mu) ** 2 for v in block) / (window - 1))
+        if vol <= 1e-12 * max((abs(v) for v in block), default=0.0):
+            vol = 0.0
         block_stats.append({"mean": mu, "volatility": vol,
                             "trend_t": (mu / (vol / math.sqrt(window))
                                         if vol > 0 else 0.0)})
