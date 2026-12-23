@@ -5,3 +5,5 @@ Issues #377 and #378. `scripts/market_data_quality_clock_guard.py` validates bou
 This is a research-only first phase, not wired into the production Rust receiver or paper-order gate. Next: integrate authenticated ingestion, monotonic sequence tracking, real NTP/PTP monitoring, source-specific thresholds and fail-closed pipeline tests, then acceptance against a real licensed/keyless feed with provenance (external; fixtures are not that evidence). Live trading stays disabled (`live_trading_authorized=false`).
 
 Run: `python -m unittest discover -s scripts -p 'test_market_data_quality_clock_guard.py'`.
+
+The research-lab engine additionally rejects non-positive market values, same-source duplicate observations under a new id (cross-source same value is corroboration), integer-sequence gaps (missing observations, counted arithmetically) and sequence/time regressions, and flags outliers in groups of three or more so a small batch cannot hide an extreme value.

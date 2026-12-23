@@ -37,7 +37,7 @@ def bars(closes=(100, 101, 102, 110), now=NOW):
 
 def run(closes=(100, 101, 102, 110), now=NOW, **kwargs):
     with patch.object(CoinbasePublicMarketDataAdapter, "fetch_bars", return_value=bars(closes, now)):
-        return run_paper_pipeline(**{"quantity": "2", "fee": "1", "now": now, **kwargs})
+        return run_paper_pipeline(**{"quantity": "2", "fee": "1", "slippage_bps": "0", "now": now, **kwargs})
 
 
 def test_buy_mark_partial_sell_flatten_exact_cash_fees_pnl_and_restart(account):
@@ -51,7 +51,7 @@ def test_buy_mark_partial_sell_flatten_exact_cash_fees_pnl_and_restart(account):
     # The sell signal comes from a NEW closed candle, with only known history.
     sale_time = NOW + timedelta(minutes=1)
     with patch.object(CoinbasePublicMarketDataAdapter, "fetch_bars", return_value=bars((140, 135, 130, 120), sale_time)):
-        sell = run_paper_pipeline(quantity="1", fee="1", now=sale_time)
+        sell = run_paper_pipeline(quantity="1", fee="1", slippage_bps="0", now=sale_time)
     assert sell["order"]["status"] == "filled"
     assert sell["account"]["cash"] == "898"
     assert sell["account"]["realized_pnl"] == "8.5"
@@ -60,7 +60,7 @@ def test_buy_mark_partial_sell_flatten_exact_cash_fees_pnl_and_restart(account):
     assert equity == Decimal("1000") + Decimal("8.5") + Decimal("9.5")
     flat_time = NOW + timedelta(minutes=2)
     with patch.object(CoinbasePublicMarketDataAdapter, "fetch_bars", return_value=bars((130, 125, 120, 115), flat_time)):
-        flat = run_paper_pipeline(quantity="1", fee="1", now=flat_time)
+        flat = run_paper_pipeline(quantity="1", fee="1", slippage_bps="0", now=flat_time)
     assert flat["account"]["positions"] == []
     assert flat["account"]["cash"] == "1012"
     assert flat["account"]["realized_pnl"] == "12"
@@ -79,7 +79,7 @@ def test_buy_mark_partial_sell_flatten_exact_cash_fees_pnl_and_restart(account):
 def test_same_candle_concurrent_retries_never_duplicate_fill(account):
     with patch.object(CoinbasePublicMarketDataAdapter, "fetch_bars", return_value=bars()):
         with ThreadPoolExecutor(max_workers=4) as pool:
-            results = list(pool.map(lambda _: run_paper_pipeline(quantity="2", fee="1", now=NOW), range(4)))
+            results = list(pool.map(lambda _: run_paper_pipeline(quantity="2", fee="1", slippage_bps="0", now=NOW), range(4)))
     assert all(r["reconciliation"]["passed"] for r in results)
     assert len({r["pipeline_run_id"] for r in results}) == 1
     assert ledger.snapshot()["fill_count"] == 1
@@ -193,7 +193,7 @@ def test_http_success_uses_same_ledger_for_fill_and_status(account, tmp_path, mo
     headers = {"Authorization": "Bearer pipeline-test-token"}
     status_headers = {"Authorization": "Bearer fixture-analyst-token-acceptance"}
     with patch.object(CoinbasePublicMarketDataAdapter, "fetch_bars", return_value=bars(now=current)):
-        response = client.post("/paper/pipeline/run", headers=headers, json={"quantity": "2", "fee": "1"})
+        response = client.post("/paper/pipeline/run", headers=headers, json={"quantity": "2", "fee": "1", "slippage_bps": "0"})
         assert response.status_code == 200, response.text
         filled = response.json()
         assert filled["order"]["status"] == "filled"
@@ -212,7 +212,7 @@ def test_http_success_uses_same_ledger_for_fill_and_status(account, tmp_path, mo
         assert status["positions"] == filled["account"]["positions"]
         assert status["pnl"] == {"realized": "0", "unrealized": "-1", "equity": "999"}
         ledger.set_kill_switch(True)
-        replay = client.post("/paper/pipeline/run", headers=headers, json={"quantity": "2", "fee": "1"})
+        replay = client.post("/paper/pipeline/run", headers=headers, json={"quantity": "2", "fee": "1", "slippage_bps": "0"})
     assert replay.json()["replayed"] is True
     assert replay.json()["account"]["fill_count"] == 1
     assert client.get("/paper/pipeline/status", headers=status_headers).json()["risk"] == "halted"
@@ -265,7 +265,7 @@ def test_concurrent_control_change_does_not_hide_a_fill_behind_a_blocked_receipt
     ), patch.object(pipeline, "record_pipeline_run", retain_first_receipt):
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(
-                lambda _: run_paper_pipeline(quantity="2", fee="1", now=NOW), range(2),
+                lambda _: run_paper_pipeline(quantity="2", fee="1", slippage_bps="0", now=NOW), range(2),
             ))
 
     assert len(blocked_receipts) == 1
@@ -337,7 +337,7 @@ fixture = json.loads(sys.argv[1])
 clock = datetime.fromisoformat(sys.argv[2])
 with patch.object(CoinbasePublicMarketDataAdapter, "fetch_bars", return_value=fixture):
     with patch("osiris_api.paper_pipeline._account_result", side_effect=lambda *args: os._exit(73)):
-        run_paper_pipeline(quantity="2", fee="1", now=clock)
+        run_paper_pipeline(quantity="2", fee="1", slippage_bps="0", now=clock)
 """
     child_run = subprocess.run(
         [sys.executable, "-c", child, json.dumps(bars()), NOW.isoformat()],

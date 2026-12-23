@@ -82,7 +82,7 @@ def run_offline(report: dict) -> None:
     if wall.second >= 58:
         time.sleep(60 - wall.second - wall.microsecond / 1_000_000 + 0.01)
     with patch("osiris_api.public_market_data._get", side_effect=fixture_response([100, 110, 120, 130])):
-        bought = run_paper_pipeline(quantity="2", fee="1")
+        bought = run_paper_pipeline(quantity="2", fee="1", slippage_bps="0")
         check_run(bought)
         require(bought["order"]["status"] == "filled", "buy_must_fill")
         require(Decimal(bought["account"]["cash"]) == Decimal("99739"), "buy_cash_includes_fee")
@@ -92,7 +92,7 @@ def run_offline(report: dict) -> None:
         require(Decimal(bought["account"]["unrealized_pnl"]) == Decimal("-1"), "buy_mark_includes_fee")
         # Same closed minute, with enough room for HTTP retrieval availability.
         candle_end = datetime.fromisoformat(bought["market"]["observed_at"])
-        replay = run_paper_pipeline(quantity="2", fee="1", now=candle_end + timedelta(seconds=59, microseconds=999999))
+        replay = run_paper_pipeline(quantity="2", fee="1", slippage_bps="0", now=candle_end + timedelta(seconds=59, microseconds=999999))
         check_run(replay)
         require(replay["replayed"] is True and replay["account"]["fill_count"] == 1,
                 "replay_must_not_duplicate_fill")
@@ -103,7 +103,7 @@ def run_offline(report: dict) -> None:
     # A second closed minute uses a library-only clock and synthetic data.
     sell_clock = candle_end + timedelta(minutes=1, seconds=59)
     with patch("osiris_api.public_market_data._get", side_effect=fixture_response([140, 135, 130, 125])):
-        sold = run_paper_pipeline(quantity="2", fee="1", now=sell_clock)
+        sold = run_paper_pipeline(quantity="2", fee="1", slippage_bps="0", now=sell_clock)
     check_run(sold)
     require(sold["order"]["status"] == "filled", "sell_must_fill")
     require(Decimal(sold["account"]["cash"]) == Decimal("99988"), "round_trip_cash_exact")
