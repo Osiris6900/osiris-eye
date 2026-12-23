@@ -10,6 +10,13 @@ on:
 # The refreshed lockfile is retained as an artifact for a human to commit.
 permissions:
   contents: read
+concurrency:
+  # PRs: a newer push supersedes (cancels) the older run for that PR.
+  # Push/dispatch/workflow_run: group is per-commit, so runs are never
+  # cancelled or queued behind another commit's run.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   refresh:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/ghost-sniffer-public-feed-20261109'

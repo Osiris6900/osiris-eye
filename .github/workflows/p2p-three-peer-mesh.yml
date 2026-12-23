@@ -14,8 +14,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: p2p-three-peer-mesh-reconnect-${{ github.ref }}
-  cancel-in-progress: false
+  # PRs: a newer push supersedes (cancels) the older run for that PR.
+  # Push/dispatch/workflow_run: group is per-commit, so runs are never
+  # cancelled or queued behind another commit's run.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   three-peer-mesh:
@@ -35,6 +38,16 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Cache Cargo registry and build outputs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            services/p2p-node/target
+          key: ${{ runner.os }}-cargo-p2p-${{ hashFiles('services/p2p-node/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-p2p-
       - name: Build P2P node
         run: cargo build --locked --release --manifest-path services/p2p-node/Cargo.toml
       - name: Verify three-peer gossip propagation and bootstrap recovery
