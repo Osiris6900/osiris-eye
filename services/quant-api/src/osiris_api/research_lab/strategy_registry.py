@@ -17,7 +17,10 @@ Rules, all fail-closed:
   is idempotent. Versions must be pinned (see ``lifecycle``).
 * Promotion to shadow/paper requires backtest (and for paper, shadow)
   evidence digests, not caller booleans; paper additionally requires a
-  named approver distinct from the actor requesting promotion.
+  named approver distinct from the actor requesting promotion. The two
+  evidence digests must differ from each other and from the artifact/
+  config digests: one digest cannot be its own backtest, shadow run
+  and artifact at once.
 * At most one version of a strategy may be in ``paper`` at a time.
 * Rollback switches the paper deployment to a version that previously
   reached paper (never a retired or never-approved version), requires
@@ -265,6 +268,22 @@ class StrategyRegistry:
                 return finish(False, "backtest_evidence_invalid")
             if shadow_evidence_sha256 is not None and not _is_digest(shadow_evidence_sha256):
                 return finish(False, "shadow_evidence_invalid")
+            supplied = [d for d in (backtest_evidence_sha256,
+                                    shadow_evidence_sha256) if d is not None]
+            # Also against evidence stored by an earlier transition: a
+            # shadow digest equal to the recorded backtest digest is the
+            # same artifact wearing two hats, whenever it was supplied.
+            cross = (
+                (shadow_evidence_sha256 is not None
+                 and shadow_evidence_sha256
+                 == record["backtest_evidence_sha256"])
+                or (backtest_evidence_sha256 is not None
+                    and backtest_evidence_sha256
+                    == record["shadow_evidence_sha256"]))
+            if cross or len(set(supplied)) != len(supplied) or any(
+                    d in (record["artifact_sha256"],
+                          record["config_sha256"]) for d in supplied):
+                return finish(False, "evidence_digest_reused")
             verdict = lifecycle.transition(
                 record["state"], target,
                 backtest_passed=backtest_evidence_sha256 is not None,

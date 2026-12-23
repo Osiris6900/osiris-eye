@@ -17,7 +17,10 @@ PAPER_ONLY = {"paper_only": True, "live_trading_authorized": False}
 def finite(value: Any, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a finite number")
-    out = float(value)
+    try:
+        out = float(value)
+    except OverflowError:  # huge int is invalid input, never a crash
+        raise ValueError(f"{name} must be a finite number") from None
     if not math.isfinite(out):
         raise ValueError(f"{name} must be a finite number")
     return out
@@ -37,16 +40,26 @@ def name(value: Any, field: str, *, max_len: int = 128) -> str:
     return value.strip()
 
 
-def series(value: Any, field: str, *, min_len: int = 1) -> list[float]:
+def series(value: Any, field: str, *, min_len: int = 1,
+           max_len: int | None = None) -> list[float]:
     if not isinstance(value, (list, tuple)) or len(value) < min_len:
         raise ValueError(f"{field} must be a list of at least {min_len} numbers")
+    if max_len is not None and len(value) > max_len:
+        raise ValueError(f"{field} must be a list of at most {max_len} numbers")
     return [finite(v, f"{field}[{i}]") for i, v in enumerate(value)]
 
 
 def mapping(value: Any, field: str) -> dict[str, Any]:
     if not isinstance(value, dict) or not value:
         raise ValueError(f"{field} must be a non-empty object")
-    return {name(k, f"{field} key"): v for k, v in value.items()}
+    out: dict[str, Any] = {}
+    for k, v in value.items():
+        key = name(k, f"{field} key")
+        if key in out:
+            # {" A": .., "A": ..} must not silently keep only the last.
+            raise ValueError(f"{field} has duplicate key {key!r} after trimming")
+        out[key] = v
+    return out
 
 
 def aligned_series(value: Any, field: str, *, min_len: int = 3) -> dict[str, list[float]]:

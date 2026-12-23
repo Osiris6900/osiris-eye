@@ -83,11 +83,11 @@ def post_liquidity(
 ):
     def run(body):
         _strict(body, {"observations", "order_value"},
-                {"max_participation_rate"})
+                {"max_participation_rate", "as_of_ms", "max_age_ms"})
         kwargs = {}
-        if "max_participation_rate" in body:
-            kwargs["max_participation_rate"] = \
-                body["max_participation_rate"]
+        for field in ("max_participation_rate", "as_of_ms", "max_age_ms"):
+            if field in body:
+                kwargs[field] = body[field]
         return liquidity_score.evaluate_liquidity(
             body["observations"], order_value=body["order_value"], **kwargs)
     return _evaluate(run, payload, actor)

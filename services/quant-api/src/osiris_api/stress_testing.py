@@ -11,6 +11,12 @@ Two honest modes:
   asset missing from a scenario fails closed (never silently shocked
   by zero). Caller-invented shocks are labelled uncalibrated.
 
+Unknown fields, supplying both caller scenarios and a returns history
+(the history silently won), shocks for unheld assets, duplicate
+scenario names, and non-finite gross/P&L results all fail closed: an
+overflowing book must never report ``worst_pnl=inf`` with
+``loss_limit_breached=False``.
+
 Paper-only: a stress loss is a research number, not a margin call,
 liquidation, or live risk authorization.
 """
@@ -32,7 +38,15 @@ from ._systems_a_common import (
 
 
 def calibrate_joint_scenarios(returns: Any, *, tail_count: int = 5) -> dict[str, Any]:
+    if isinstance(returns, dict) and len(returns) > 1000:
+        raise ValueError("at most 1000 assets per calibration")
     data = aligned_series(returns, "returns", min_len=10)
+    if len(next(iter(data.values()))) > 100_000:
+        raise ValueError("at most 100000 observations per asset")
+    for asset, values in data.items():
+        if any(v < -1.0 for v in values):
+            raise ValueError(
+                f"returns.{asset} below -100% cannot be a price return")
     assets = sorted(data)
     n = len(next(iter(data.values())))
     tail = integer(tail_count, "tail_count", minimum=1)
@@ -67,6 +81,10 @@ def calibrate_joint_scenarios(returns: Any, *, tail_count: int = 5) -> dict[str,
 def _scenario(raw: Any, index: int, held: set[str]) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ValueError(f"scenarios[{index}] must be an object")
+    extra = set(raw) - {"name", "shocks", "probability",
+                        "source_observation_index"}
+    if extra:
+        raise ValueError(f"scenarios[{index}] unknown fields: {sorted(extra)}")
     shocks_map = mapping(raw.get("shocks"), f"scenarios[{index}].shocks")
     shocks = {a: finite(v, f"scenarios[{index}].shocks.{a}")
               for a, v in shocks_map.items()}
@@ -77,6 +95,10 @@ def _scenario(raw: Any, index: int, held: set[str]) -> dict[str, Any]:
     if missing:
         raise ValueError(
             f"scenarios[{index}] missing shocks for held assets: {sorted(missing)}")
+    unheld = set(shocks) - held
+    if unheld:
+        raise ValueError(
+            f"scenarios[{index}] shocks for unheld assets: {sorted(unheld)}")
     probability = raw.get("probability")
     return {
         "name": name(raw.get("name", f"scenario_{index}"), f"scenarios[{index}].name"),
@@ -89,12 +111,27 @@ def _scenario(raw: Any, index: int, held: set[str]) -> dict[str, Any]:
 def stress_portfolio(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("payload must be an object")
+    unknown = set(payload) - {"positions", "scenarios", "returns_history",
+                              "tail_count", "loss_limit"}
+    if unknown:
+        raise ValueError(f"unknown fields: {sorted(unknown)}")
+    if payload.get("returns_history") is not None \
+            and payload.get("scenarios") is not None:
+        raise ValueError(
+            "supply scenarios or returns_history, not both "
+            "(one would be silently ignored)")
+    if payload.get("returns_history") is None and "tail_count" in payload:
+        raise ValueError("tail_count requires returns_history")
     positions_map = mapping(payload.get("positions"), "positions")
+    if len(positions_map) > 10_000:
+        raise ValueError("at most 10000 positions per evaluation")
     positions = {a: finite(v, f"positions.{a}") for a, v in positions_map.items()}
     if any(v == 0.0 for v in positions.values()):
         raise ValueError("positions must be non-zero (drop zero holdings)")
     gross = sum(abs(v) for v in positions.values())
     net = sum(positions.values())
+    if not (math.isfinite(gross) and math.isfinite(net)):
+        raise ValueError("gross/net exposure is not finite (overflow)")
 
     calibrated = False
     if payload.get("returns_history") is not None:
@@ -110,6 +147,9 @@ def stress_portfolio(payload: Any) -> dict[str, Any]:
     if len(raw_scenarios) > 500:
         raise ValueError("at most 500 scenarios per evaluation")
     scenarios = [_scenario(s, i, set(positions)) for i, s in enumerate(raw_scenarios)]
+    names = [s["name"] for s in scenarios]
+    if len(set(names)) != len(names):
+        raise ValueError("scenario names must be unique")
 
     probabilities = [s["probability"] for s in scenarios]
     if any(p is not None for p in probabilities):
@@ -122,6 +162,10 @@ def stress_portfolio(payload: Any) -> dict[str, Any]:
     for scenario in scenarios:
         contributions = {a: positions[a] * scenario["shocks"][a] for a in positions}
         pnl = sum(contributions.values())
+        if not math.isfinite(pnl) or not all(
+                math.isfinite(v) for v in contributions.values()):
+            raise ValueError(
+                f"scenario {scenario['name']!r} P&L is not finite (overflow)")
         results.append({
             "name": scenario["name"], "pnl": pnl,
             "pnl_fraction_of_gross": pnl / gross,
@@ -133,6 +177,8 @@ def stress_portfolio(payload: Any) -> dict[str, Any]:
     expected_shortfall = None
     if probabilities[0] is not None:
         expected_pnl = sum(r["probability"] * r["pnl"] for r in results)
+        if not math.isfinite(expected_pnl):
+            raise ValueError("expected P&L is not finite (overflow)")
         # Probability-weighted mean of losing scenarios only.
         losing = [(r["probability"], r["pnl"]) for r in results if r["pnl"] < 0]
         if losing:
