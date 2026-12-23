@@ -51,6 +51,16 @@ The current read-only public connector set is:
 - `frankfurter-ecb`: ECB daily reference FX rates via Frankfurter, strict
   `BASE-QUOTE` ISO currencies (e.g. `EUR-USD`). Once-a-business-day
   reference rates, not tradable quotes; volume is 0.
+- `kucoin-public`: KuCoin spot 1-minute candles, strict `BASE-QUOTE`
+  (`BTC-USDT` stays USDT, never USD).
+- `gate-public`: Gate.io spot 1-minute closed candles, strict
+  `BASE-QUOTE` (`BTC-USDT` stays USDT, never USD).
+- `htx-public`: HTX spot 1-minute klines, concatenated `BASEQUOTE`
+  (`BTCUSDT` stays USDT), recent window only; channel echo verified.
+- `bitfinex-public`: Bitfinex spot 1-minute candles, strict `BASE-QUOTE`
+  (`BTC-USD` is a USD market).
+- `mexc-public`: MEXC spot 1-minute klines, concatenated `BASEQUOTE`
+  (`BTCUSDT` stays USDT, never USD).
 
 All keyless sources are own-node only: `licensed=false`,
 `vendor_rights_verified=false`, `redistribution_authorized=false`,
@@ -62,7 +72,10 @@ Enable/disable public connectors with `OSIRIS_PUBLIC_COINBASE_ENABLED`,
 `OSIRIS_PUBLIC_BINANCE_ENABLED`, `OSIRIS_PUBLIC_STOOQ_ENABLED`,
 `OSIRIS_PUBLIC_KRAKEN_ENABLED`, `OSIRIS_PUBLIC_BITSTAMP_ENABLED`,
 `OSIRIS_PUBLIC_GEMINI_ENABLED`, `OSIRIS_PUBLIC_BYBIT_ENABLED`,
-`OSIRIS_PUBLIC_OKX_ENABLED`, and `OSIRIS_PUBLIC_FRANKFURTER_ENABLED`
+`OSIRIS_PUBLIC_OKX_ENABLED`, `OSIRIS_PUBLIC_FRANKFURTER_ENABLED`,
+`OSIRIS_PUBLIC_KUCOIN_ENABLED`, `OSIRIS_PUBLIC_GATE_ENABLED`,
+`OSIRIS_PUBLIC_HTX_ENABLED`, `OSIRIS_PUBLIC_BITFINEX_ENABLED`, and
+`OSIRIS_PUBLIC_MEXC_ENABLED`
 (default true).
 The endpoint `GET /market-data/global-coverage` lists implemented connectors and
 explicitly reports that complete global coverage and all-market real-time status are

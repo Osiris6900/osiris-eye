@@ -17,9 +17,14 @@ from .public_market_data import (
     BitstampPublicMarketDataAdapter,
     BybitPublicMarketDataAdapter,
     CoinbasePublicMarketDataAdapter,
+    BitfinexPublicMarketDataAdapter,
     FrankfurterEcbDailyMarketDataAdapter,
+    GatePublicMarketDataAdapter,
     GeminiPublicMarketDataAdapter,
+    HtxPublicMarketDataAdapter,
     KrakenPublicMarketDataAdapter,
+    KucoinPublicMarketDataAdapter,
+    MexcPublicMarketDataAdapter,
     OkxPublicMarketDataAdapter,
     StooqDailyMarketDataAdapter,
 )
@@ -46,6 +51,17 @@ KEYLESS_PROVIDERS = {
     # ECB daily reference rate (USD per EUR), not a tradable quote.
     "frankfurter-ecb": (FrankfurterEcbDailyMarketDataAdapter, "EUR-USD", "fx",
                         "public-data:frankfurter-ecb-daily"),
+    # USDT pairs stay USDT; Bitfinex probe is a genuine USD pair.
+    "kucoin-public": (KucoinPublicMarketDataAdapter, "BTC-USDT", "crypto",
+                      "public-data:kucoin-spot"),
+    "gate-public": (GatePublicMarketDataAdapter, "BTC-USDT", "crypto",
+                    "public-data:gate-spot"),
+    "htx-public": (HtxPublicMarketDataAdapter, "BTCUSDT", "crypto",
+                   "public-data:htx-spot"),
+    "bitfinex-public": (BitfinexPublicMarketDataAdapter, "BTC-USD", "crypto",
+                        "public-data:bitfinex-spot"),
+    "mexc-public": (MexcPublicMarketDataAdapter, "BTCUSDT", "crypto",
+                    "public-data:mexc-spot"),
 }
 
 # Daily providers publish on business days only; probe wide enough to

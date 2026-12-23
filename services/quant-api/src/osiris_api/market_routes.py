@@ -13,10 +13,13 @@ from .provider_bootstrap import provider_readiness
 from .provider_router import MultiProviderMarketDataRouter
 from .universal_aggregator import UniversalMarketDataAggregator
 from .public_market_data import (
-    BinancePublicMarketDataAdapter, BitstampPublicMarketDataAdapter,
+    BinancePublicMarketDataAdapter, BitfinexPublicMarketDataAdapter,
+    BitstampPublicMarketDataAdapter,
     BybitPublicMarketDataAdapter, CoinbasePublicMarketDataAdapter,
-    FrankfurterEcbDailyMarketDataAdapter, GeminiPublicMarketDataAdapter,
-    KrakenPublicMarketDataAdapter, OkxPublicMarketDataAdapter,
+    FrankfurterEcbDailyMarketDataAdapter, GatePublicMarketDataAdapter,
+    GeminiPublicMarketDataAdapter, HtxPublicMarketDataAdapter,
+    KrakenPublicMarketDataAdapter, KucoinPublicMarketDataAdapter,
+    MexcPublicMarketDataAdapter, OkxPublicMarketDataAdapter,
     StooqDailyMarketDataAdapter,
 )
 
@@ -71,6 +74,16 @@ for _provider, _adapter, _assets, _reference, _env in (
      "public-data:okx-spot", "OSIRIS_PUBLIC_OKX_ENABLED"),
     ("frankfurter-ecb", FrankfurterEcbDailyMarketDataAdapter, ["fx"],
      "public-data:frankfurter-ecb-daily", "OSIRIS_PUBLIC_FRANKFURTER_ENABLED"),
+    ("kucoin-public", KucoinPublicMarketDataAdapter, ["crypto"],
+     "public-data:kucoin-spot", "OSIRIS_PUBLIC_KUCOIN_ENABLED"),
+    ("gate-public", GatePublicMarketDataAdapter, ["crypto"],
+     "public-data:gate-spot", "OSIRIS_PUBLIC_GATE_ENABLED"),
+    ("htx-public", HtxPublicMarketDataAdapter, ["crypto"],
+     "public-data:htx-spot", "OSIRIS_PUBLIC_HTX_ENABLED"),
+    ("bitfinex-public", BitfinexPublicMarketDataAdapter, ["crypto"],
+     "public-data:bitfinex-spot", "OSIRIS_PUBLIC_BITFINEX_ENABLED"),
+    ("mexc-public", MexcPublicMarketDataAdapter, ["crypto"],
+     "public-data:mexc-spot", "OSIRIS_PUBLIC_MEXC_ENABLED"),
 ):
     if os.getenv(_env, "true").strip().lower() in {"1", "true", "yes"}:
         market_data_gateway.register_adapter(
@@ -180,6 +193,11 @@ def market_data_global_coverage():
             {"provider": "bybit-public", "asset_classes": ["crypto"], "granularity": "1m klines", "coverage": "Bybit spot pairs as BASEQUOTE (USDT stays USDT); geo-blocked regions fail closed; explicit provider selection"},
             {"provider": "okx-public", "asset_classes": ["crypto"], "granularity": "1m confirmed candles", "coverage": "OKX spot pairs as BASE-QUOTE (USDT stays USDT); explicit provider selection"},
             {"provider": "frankfurter-ecb", "asset_classes": ["fx"], "granularity": "daily reference rate", "coverage": "ECB daily reference rates via Frankfurter as BASE-QUOTE; not tradable quotes; explicit provider selection"},
+            {"provider": "kucoin-public", "asset_classes": ["crypto"], "granularity": "1m candles", "coverage": "KuCoin spot pairs as BASE-QUOTE (USDT stays USDT); explicit provider selection"},
+            {"provider": "gate-public", "asset_classes": ["crypto"], "granularity": "1m closed candles", "coverage": "Gate.io spot pairs as BASE-QUOTE (USDT stays USDT); explicit provider selection"},
+            {"provider": "htx-public", "asset_classes": ["crypto"], "granularity": "1m klines, recent window only", "coverage": "HTX spot pairs as BASEQUOTE (USDT stays USDT); explicit provider selection"},
+            {"provider": "bitfinex-public", "asset_classes": ["crypto"], "granularity": "1m candles", "coverage": "Bitfinex spot pairs as BASE-QUOTE; explicit provider selection"},
+            {"provider": "mexc-public", "asset_classes": ["crypto"], "granularity": "1m klines", "coverage": "MEXC spot pairs as BASEQUOTE (USDT stays USDT); explicit provider selection"},
             {"provider": "interactive_brokers", "asset_classes": ["equity", "fx", "future", "option", "index"], "granularity": "broker entitlement dependent", "coverage": "only when paper adapter is explicitly configured"},
         ],
         "registered_provider_status": providers,
