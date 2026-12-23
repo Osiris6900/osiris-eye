@@ -253,9 +253,12 @@ class CoordinationTests(unittest.TestCase):
             subprocess.CompletedProcess([], 0, ""),
         ]
         with tempfile.TemporaryDirectory() as directory, \
-             patch.object(coordination.subprocess, "run", side_effect=results) as run, \
+             patch.object(
+                 coordination.subprocess, "run", side_effect=results
+             ) as run, \
              patch.object(coordination.time, "sleep") as sleep:
-            coordination.diagnose_tailscale_path(self._endpoint_file(directory), 180)
+            coordination.diagnose_tailscale_path(
+                self._endpoint_file(directory), 180)
             self.assertEqual(run.call_count, 2)
             sleep.assert_not_called()
             ping_command = run.call_args_list[0].args[0]
