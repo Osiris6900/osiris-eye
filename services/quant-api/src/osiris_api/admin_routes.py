@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
 from . import admin_centre
+from .auth_throttle import SHARED_AUTH_THROTTLE, request_peer
 from .admin_centre import AdminAuth
 from .authorized_feeds import FeedAdapterRejection
 
@@ -30,12 +32,27 @@ def _authorize(request: Request, permission: str) -> tuple[str, AdminAuth]:
     if not auth.configured:
         admin_centre.AUDIT_LOG.record("unknown", permission, "deny", "admin_not_configured")
         raise HTTPException(status_code=503, detail="admin_not_configured")
+    peer = request_peer(request)
+    retry_after = SHARED_AUTH_THROTTLE.retry_after(peer, now=time.time())
+    if retry_after is not None:
+        # Locked out after repeated failures (#373): refuse even a
+        # correct role credential so the lockout is not a validity
+        # oracle. Shared with the other credential surfaces.
+        admin_centre.AUDIT_LOG.record(
+            "unknown", permission, "deny", "admin_authentication_throttled"
+        )
+        raise HTTPException(
+            status_code=429, detail="admin_authentication_throttled",
+            headers={"Retry-After": str(max(1, int(retry_after + 0.999)))},
+        )
     role = auth.resolve(request.headers.get("authorization", ""))
     if role is None:
+        SHARED_AUTH_THROTTLE.record_failure(peer, now=time.time())
         admin_centre.AUDIT_LOG.record(
             "unknown", permission, "deny", "admin_authentication_required"
         )
         raise HTTPException(status_code=401, detail="admin_authentication_required")
+    SHARED_AUTH_THROTTLE.record_success(peer)
     if not admin_centre.authorize(role, permission, authenticated=True):
         admin_centre.AUDIT_LOG.record(role, permission, "deny", "admin_permission_denied")
         raise HTTPException(status_code=403, detail="admin_permission_denied")

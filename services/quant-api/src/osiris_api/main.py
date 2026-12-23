@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .auth_floor import previous_token_acceptable, shared_token_misconfiguration
-from .auth_throttle import FailedAuthThrottle
+from .auth_throttle import SHARED_AUTH_THROTTLE
 from .env_policy import is_development_env, is_weak_token
 from .integration_gate import router as verified_paper_gate_router
 from .data_store import ResearchStore
@@ -66,9 +66,10 @@ store = ResearchStore()
 # JSON parsing can be forced to buffer them.  See request_body_limit.
 app.add_middleware(RequestBodyLimitMiddleware)
 
-# Failed shared-token attempts are throttled per transport peer
-# (#373); see auth_throttle for the fail-closed rules.
-_auth_throttle = FailedAuthThrottle()
+# Failed credential attempts are throttled per transport peer
+# (#373), shared with the admin/control-plane surfaces so guessing
+# cannot be spread across them; see auth_throttle for the rules.
+_auth_throttle = SHARED_AUTH_THROTTLE
 
 
 @app.middleware("http")
