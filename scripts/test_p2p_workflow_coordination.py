@@ -232,8 +232,34 @@ class CoordinationTests(unittest.TestCase):
             self.assertEqual(run.call_count, 6)
             self.assertEqual(sleep.call_count, 2)
             commands = [call.args[0] for call in run.call_args_list]
-            self.assertEqual(commands[0][:3], ["tailscale", "ping", "--timeout=5s"])
+            self.assertEqual(commands[0], [
+                "tailscale", "ping", "--until-direct=false", "-c", "1",
+                "--timeout=5s", "100.64.1.9",
+            ])
             self.assertEqual(commands[1], ["nc", "-vz", "-w", "5", "100.64.1.9", "4001"])
+
+    def test_tailscale_diagnose_accepts_derp_relayed_path(self):
+        # Regression: `tailscale ping` defaults to --until-direct=true, so
+        # a DERP-only runner pair got 10 successful pongs then exit 1
+        # ("direct connection not established") and burned the full 180s
+        # diagnose budget (runs 584/586/587/590, 2026-12-23) while
+        # direct-path pairs passed in 3-5s. Overlay acceptance must accept
+        # a relayed pong; it is not direct/NAT-traversal proof.
+        results = [
+            subprocess.CompletedProcess(
+                [], 0,
+                "pong from host-a (100.64.1.9) via DERP(fra) in 42ms\n",
+            ),
+            subprocess.CompletedProcess([], 0, ""),
+        ]
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(coordination.subprocess, "run", side_effect=results) as run, \
+             patch.object(coordination.time, "sleep") as sleep:
+            coordination.diagnose_tailscale_path(self._endpoint_file(directory), 180)
+            self.assertEqual(run.call_count, 2)
+            sleep.assert_not_called()
+            ping_command = run.call_args_list[0].args[0]
+            self.assertIn("--until-direct=false", ping_command)
 
     def test_tailscale_diagnose_times_out_without_releasing_host_b(self):
         result = subprocess.CompletedProcess([], 1, "")

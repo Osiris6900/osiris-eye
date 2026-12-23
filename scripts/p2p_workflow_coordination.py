@@ -208,6 +208,17 @@ def diagnose_tailscale_path(endpoint: Path, timeout: float = 180) -> None:
     ping+TCP probe hard-fails runs whose libp2p dial (120s budget) would
     have succeeded. Retry both probes until they pass together or the
     deadline expires; never release Host B on a partial pass.
+
+    The ping must not require a direct path: ``tailscale ping`` defaults
+    to ``--until-direct=true`` with 10 pings, so a runner pair whose
+    overlay traffic relays via DERP gets 10 successful pongs and then
+    exit 1 ("direct connection not established"). That made every
+    DERP-only pair fail this gate for the full retry budget (runs
+    584/586/587/590 on 2026-12-23, diagnose step exactly 180s, while
+    direct-path pairs passed in 3-5s) even though the libp2p TCP dial
+    works over DERP. This acceptance is same-owner overlay evidence,
+    not direct/NAT-traversal proof, so one pong via any route plus the
+    TCP probe is the correct release condition.
     """
     if not 0 < timeout <= 600:
         raise ValueError("diagnose timeout must be between 0 and 600 seconds")
@@ -227,13 +238,21 @@ def diagnose_tailscale_path(endpoint: Path, timeout: float = 180) -> None:
             )
         attempts += 1
         probe_timeout = min(15.0, remaining)
+        ping_route = "unknown"
         try:
             ping = subprocess.run(
-                ["tailscale", "ping", "--timeout=5s", address],
+                ["tailscale", "ping", "--until-direct=false", "-c", "1",
+                 "--timeout=5s", address],
                 check=False, capture_output=True, text=True,
                 timeout=probe_timeout,
             )
             ping_status = ping.returncode
+            # Classify the route for the evidence log without echoing the
+            # raw pong line: DERP relay is a valid overlay path here.
+            if "via DERP" in ping.stdout:
+                ping_route = "derp"
+            elif "pong from" in ping.stdout:
+                ping_route = "direct"
         except (subprocess.SubprocessError, OSError):
             ping_status = -1
         remaining = deadline - time.monotonic()
@@ -252,11 +271,15 @@ def diagnose_tailscale_path(endpoint: Path, timeout: float = 180) -> None:
             tcp_status = -1
         print(
             f"TAILSCALE_DIAGNOSE_ATTEMPT={attempts} "
-            f"TAILSCALE_PING_EXIT={ping_status} TCP_4001_EXIT={tcp_status}",
+            f"TAILSCALE_PING_EXIT={ping_status} TAILSCALE_ROUTE={ping_route} "
+            f"TCP_4001_EXIT={tcp_status}",
             flush=True,
         )
         if ping_status == 0 and tcp_status == 0:
-            print(f"TAILSCALE_PATH_READY attempts={attempts}", flush=True)
+            print(
+                f"TAILSCALE_PATH_READY attempts={attempts} route={ping_route}",
+                flush=True,
+            )
             return
         remaining = deadline - time.monotonic()
         if remaining <= 0:
