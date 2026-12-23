@@ -1,10 +1,12 @@
 """The coverage ratchet must catch unexercised tests and stale allowlists."""
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import check_ci_test_coverage as coverage
+import check_rust_aux_compile_wiring as aux_wiring
 
 
 def make_root(temp: str, workflow: str, files: dict[str, str]) -> Path:
@@ -209,6 +211,122 @@ class CoverageTests(unittest.TestCase):
 
     def test_real_repository_is_fully_covered(self):
         self.assertEqual(coverage.check(coverage.ROOT), [])
+
+
+class RustAuxCompileWiringTests(unittest.TestCase):
+    """angel-desktop + fuzz manifests: static wiring stays consistent.
+
+    These live in this already-CI-covered suite on purpose: a new
+    test_*.py file would need PENDING_WORKFLOW_WIRING registration, whose
+    ceiling is shrink-only.
+    """
+
+    def copy_aux_tree(self, temp: str) -> Path:
+        root = Path(temp)
+        for rel in (
+            "apps/angel-desktop/Cargo.toml",
+            "apps/angel-desktop/Cargo.lock",
+            "services/p2p-node/src/angel_desktop.rs",
+            "services/p2p-node/fuzz/Cargo.toml",
+            "services/p2p-node/fuzz/Cargo.lock",
+        ):
+            dest = root / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(coverage.ROOT / rel, dest)
+        for name in aux_wiring.FUZZ_TARGETS:
+            for rel in (
+                f"services/p2p-node/fuzz/fuzz_targets/{name}.rs",
+            ):
+                dest = root / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(coverage.ROOT / rel, dest)
+            corpus = root / "services/p2p-node/fuzz/corpus" / name
+            corpus.mkdir(parents=True, exist_ok=True)
+            (corpus / "seed-0.bin").write_bytes(b"\x00")
+        return root
+
+    def test_real_repository_aux_wiring_is_consistent(self):
+        self.assertEqual(aux_wiring.check(coverage.ROOT), [])
+        # Both manifests stay allowlisted (not workflow-built) until the
+        # owner applies the rust-aux job; the ratchet then forces removal.
+        self.assertEqual(
+            set(coverage.MANIFEST_ALLOWLIST),
+            {aux_wiring.ANGEL_MANIFEST, aux_wiring.FUZZ_MANIFEST},
+        )
+        for reason in coverage.MANIFEST_ALLOWLIST.values():
+            self.assertIn("check_rust_aux_compile_wiring.py", reason)
+            self.assertIn("RUST_AUX_COMPILE_WIRING.md", reason)
+
+    def test_compile_commands_are_exact_and_locked(self):
+        self.assertEqual(
+            aux_wiring.COMMANDS["angel"],
+            ["cargo", "check", "--locked", "--manifest-path",
+             "apps/angel-desktop/Cargo.toml", "--all-targets"],
+        )
+        self.assertEqual(
+            aux_wiring.COMMANDS["fuzz"],
+            ["cargo", "check", "--locked", "--manifest-path",
+             "services/p2p-node/fuzz/Cargo.toml", "--bins"],
+        )
+
+    def test_missing_corpus_seed_and_target_drift_fail(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy_aux_tree(temp)
+            self.assertEqual(aux_wiring.check(root), [])
+            (root / "services/p2p-node/fuzz/corpus/decode_observation"
+             / "seed-0.bin").unlink()
+            errors = aux_wiring.check(root)
+            self.assertTrue(
+                any("decode_observation" in e and "corpus" in e for e in errors),
+                errors,
+            )
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy_aux_tree(temp)
+            (root / "services/p2p-node/fuzz/fuzz_targets"
+             / "decode_gossip_payload.rs").rename(
+                root / "services/p2p-node/fuzz/fuzz_targets/decode_gossip.rs"
+            )
+            errors = aux_wiring.check(root)
+            self.assertTrue(any("fuzz_targets" in e for e in errors), errors)
+
+    def test_angel_bin_source_drift_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy_aux_tree(temp)
+            manifest = root / "apps/angel-desktop/Cargo.toml"
+            manifest.write_text(
+                manifest.read_text(encoding="utf-8").replace(
+                    "../../services/p2p-node/src/angel_desktop.rs",
+                    "src/main.rs",
+                ),
+                encoding="utf-8",
+            )
+            errors = aux_wiring.check(root)
+            self.assertTrue(any("angel_desktop bin path" in e for e in errors), errors)
+
+    def test_execute_fails_closed_without_cargo(self):
+        with mock.patch.object(aux_wiring.shutil, "which", return_value=None):
+            self.assertEqual(aux_wiring.execute(coverage.ROOT, "all"), 2)
+
+    def test_execute_runs_both_commands_in_order(self):
+        calls = []
+
+        class Result:
+            returncode = 0
+
+        def runner(command, cwd, timeout, check):
+            calls.append(command)
+            return Result()
+
+        self.assertEqual(
+            aux_wiring.execute(coverage.ROOT, "all", runner=runner,
+                               cargo="/usr/bin/cargo"),
+            0,
+        )
+        self.assertEqual(
+            calls,
+            [["/usr/bin/cargo", *aux_wiring.COMMANDS["angel"][1:]],
+             ["/usr/bin/cargo", *aux_wiring.COMMANDS["fuzz"][1:]]],
+        )
 
 
 if __name__ == "__main__":
