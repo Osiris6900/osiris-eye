@@ -300,16 +300,28 @@ def test_contract_schemas_and_keys(client, tmp_path):
     assert risk["exposure"] == "unavailable_without_marks"
 
 
-def test_admin_exemption_does_not_weaken_outer_middleware(client, monkeypatch):
+def test_admin_exemption_does_not_weaken_outer_middleware(client, monkeypatch, tmp_path):
     monkeypatch.setenv("OSIRIS_API_TOKEN", "outer-token-xyz123")
     # Admin routes still answer via their own RBAC, not the outer token.
     assert client.get("/admin/overview", headers=_headers("viewer")).status_code == 200
     assert client.get("/admin/overview").status_code == 401
-    # Non-admin routes are still protected by the outer middleware.
+    # Non-admin shared-contract routes are still protected by the
+    # outer middleware.
+    assert client.post("/research/portfolio/weights",
+                       json={"volatilities": [0.1, 0.2]}).status_code == 401
+    assert client.post(
+        "/research/portfolio/weights", json={"volatilities": [0.1, 0.2]},
+        headers={"Authorization": "Bearer outer-token-xyz123"}
+    ).status_code == 200
+    # /platform/modules is role-RBAC: anonymous and the outer shared
+    # token are 401, an analyst role credential reads it.
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
     assert client.get("/platform/modules").status_code == 401
     assert client.get(
         "/platform/modules", headers={"Authorization": "Bearer outer-token-xyz123"}
-    ).status_code == 200
+    ).status_code == 401
+    assert client.get("/platform/modules",
+                      headers=_headers("analyst")).status_code == 200
 
 
 def test_alerts_report_durable_history_and_require_authentication(client):

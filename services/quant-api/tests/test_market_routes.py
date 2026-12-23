@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -18,15 +20,23 @@ class FakeAdapter:
         }]
 
 
+ANALYST = {"Authorization": "Bearer fixture-analyst-token-market"}
+
+
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, tmp_path):
     monkeypatch.setenv("OSIRIS_ENV", "development")
     monkeypatch.delenv("OSIRIS_API_TOKEN", raising=False)
+    # Market-data GETs require the research-read role (RBAC), not the
+    # shared API token; authenticate properly as an analyst.
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps(
+        {"analyst": "fixture-analyst-token-market"}))
     monkeypatch.delenv("OSIRIS_MARKET_PROVIDER_ORDER", raising=False)
     market_routes.market_data_gateway = market_routes.MarketDataGateway(
         {"test-feed": FakeAdapter()}, {"test-feed": "test-entitlement"}
     )
-    return TestClient(app)
+    return TestClient(app, headers=ANALYST)
 
 
 def test_provider_status_endpoint(client):
@@ -68,15 +78,18 @@ def test_historical_bars_rejects_invalid_range(client):
     assert response.json()["detail"] == "end_must_be_after_start"
 
 
-def test_market_routes_require_bearer_token_when_configured(client, monkeypatch):
+def test_market_routes_require_role_rbac_not_shared_token(client, monkeypatch):
+    # The shared API token is not a role: anonymous and shared-token
+    # callers are 401 even when the token is configured correctly,
+    # while the analyst role credential keeps working beside it.
     monkeypatch.setenv("OSIRIS_API_TOKEN", "secret-test-token")
-    response = client.get("/market-data/providers")
-    assert response.status_code == 401
-    response = client.get(
+    anonymous = TestClient(app)
+    assert anonymous.get("/market-data/providers").status_code == 401
+    assert anonymous.get(
         "/market-data/providers",
         headers={"Authorization": "Bearer secret-test-token"},
-    )
-    assert response.status_code == 200
+    ).status_code == 401
+    assert client.get("/market-data/providers").status_code == 200
 
 
 def test_global_coverage_endpoint_reports_real_connector_limits(client):

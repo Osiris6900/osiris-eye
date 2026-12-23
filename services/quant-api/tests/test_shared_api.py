@@ -8,9 +8,23 @@ from osiris_api.main import app
 
 client = TestClient(app)
 
+_ANALYST = {"Authorization": "Bearer fixture-analyst-token-rbac41"}
 
-def test_platform_registry_exposes_107_modules():
-    response = client.get("/platform/modules")
+
+def _analyst_headers(monkeypatch, tmp_path):
+    """research-read role auth for the RBAC-gated GET routes."""
+    import json as _json
+
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", _json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    return _ANALYST
+
+
+
+def test_platform_registry_exposes_107_modules(monkeypatch, tmp_path):
+    response = client.get("/platform/modules",
+                          headers=_analyst_headers(monkeypatch, tmp_path))
     assert response.status_code == 200
     assert response.json()["count"] == 107
     assert response.json()["execution_enabled"] is False

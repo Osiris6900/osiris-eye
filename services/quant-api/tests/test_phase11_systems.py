@@ -8,6 +8,19 @@ from osiris_api.phase11_systems import (
 )
 client = TestClient(app)
 
+_ANALYST = {"Authorization": "Bearer fixture-analyst-token-rbac41"}
+
+
+def _analyst_headers(monkeypatch, tmp_path):
+    """research-read role auth for the RBAC-gated GET routes."""
+    import json as _json
+
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", _json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    return _ANALYST
+
+
 def test_ledger_reconciliation_rejects_caller_numbers():
     with pytest.raises(ValueError, match="caller_supplied_numbers_rejected"):
         reconcile_ledger([{"asset": "A", "quantity": 2}], [{"asset": "A", "quantity": 2}], 100, 100)
@@ -37,8 +50,8 @@ def test_rollout_and_kill_switch():
     assert evaluate_model_rollout({})["production_deployment_authorized"] is False
     assert evaluate_kill_switch({"feed":False},0,False)["action"] == "BLOCK_NEW_RISK"
 
-def test_phase11_routes_and_registry():
-    assert client.get("/platform/modules").json()["count"] == 107
+def test_phase11_routes_and_registry(monkeypatch, tmp_path):
+    assert client.get("/platform/modules", headers=_analyst_headers(monkeypatch, tmp_path)).json()["count"] == 107
     cases = [
         ("/portfolio/ledger/reconcile", {"positions":[],"broker_positions":[],"cash":0,"broker_cash":0}),
         ("/execution/orders/lifecycle-audit", {"order":{"quantity":1}}),

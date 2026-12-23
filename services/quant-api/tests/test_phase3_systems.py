@@ -4,9 +4,22 @@ from osiris_api.main import app
 
 client = TestClient(app)
 
+_ANALYST = {"Authorization": "Bearer fixture-analyst-token-rbac41"}
 
-def test_phase3_registers_twelve_systems_and_contracts():
-    assert client.get("/platform/modules").json()["count"] == 107
+
+def _analyst_headers(monkeypatch, tmp_path):
+    """research-read role auth for the RBAC-gated GET routes."""
+    import json as _json
+
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", _json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    return _ANALYST
+
+
+
+def test_phase3_registers_twelve_systems_and_contracts(monkeypatch, tmp_path):
+    assert client.get("/platform/modules", headers=_analyst_headers(monkeypatch, tmp_path)).json()["count"] == 107
     assert client.get("/health").json()["live_execution"] is False
     assert client.post("/platform/connectors/contract-audit", json={
         "provider": "demo", "dataset": "bars", "timestamp": "2026-11-02T10:00:00Z",

@@ -42,7 +42,10 @@ def test_tokenless_only_in_explicit_development_env():
 def test_unset_env_without_token_fails_closed(monkeypatch):
     monkeypatch.delenv("OSIRIS_ENV", raising=False)
     monkeypatch.delenv("OSIRIS_API_TOKEN", raising=False)
-    assert client.get("/platform/modules").status_code == 503
+    # Shared-token probe on a shared-contract POST (/platform/modules
+    # is role-RBAC now and exempt from this middleware).
+    assert client.post("/research/portfolio/weights",
+                       json={"volatilities": [0.1, 0.2]}).status_code == 503
     assert client.get("/health").status_code == 200
 
 
@@ -71,8 +74,9 @@ def test_shared_api_admin_token_is_misconfiguration(monkeypatch):
     monkeypatch.setenv("OSIRIS_ENV", "production")
     monkeypatch.setenv("OSIRIS_API_TOKEN", shared)
     monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps({"viewer": shared}))
-    response = client.get("/platform/modules",
-                          headers={"Authorization": f"Bearer {shared}"})
+    response = client.post("/research/portfolio/weights",
+                           json={"volatilities": [0.1, 0.2]},
+                           headers={"Authorization": f"Bearer {shared}"})
     assert response.status_code == 503
 
 

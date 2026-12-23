@@ -9,6 +9,19 @@ from osiris_api.phase7_market_intelligence import (
 
 client = TestClient(app)
 
+_ANALYST = {"Authorization": "Bearer fixture-analyst-token-rbac41"}
+
+
+def _analyst_headers(monkeypatch, tmp_path):
+    """research-read role auth for the RBAC-gated GET routes."""
+    import json as _json
+
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", _json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    return _ANALYST
+
+
 
 def test_cross_asset_alpha_scans_lags_without_claiming_alpha():
     result = cross_asset_alpha({"A": [0.1, 0.2, -0.1, 0.05, 0.03],
@@ -56,8 +69,8 @@ def test_offline_rl_and_surveillance_are_review_only():
     assert surveillance["enforcement_action_taken"] is False
 
 
-def test_phase7_api_contracts_and_registry():
-    assert client.get("/platform/modules").json()["count"] == 107
+def test_phase7_api_contracts_and_registry(monkeypatch, tmp_path):
+    assert client.get("/platform/modules", headers=_analyst_headers(monkeypatch, tmp_path)).json()["count"] == 107
     assert client.post("/research/alpha/cross-asset-discovery",
                        json={"returns": {"A": [1, 2, 3, 4], "B": [2, 1, 4, 3]}, "max_lag": 1}).status_code == 200
     assert client.post("/research/options/flow-intelligence",
