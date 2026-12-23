@@ -1,12 +1,17 @@
 """Paper capital usage is the book's equity and limits, not a caller budget."""
 from __future__ import annotations
 
+import json
+
 import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 
 from osiris_api.main import app
+
+# Paper execution GETs require research-read RBAC; viewer is denied.
+ANALYST = {"Authorization": "Bearer " + "fixture-analyst-token-rbac41"}
 from osiris_api.paper_capital import paper_capital_usage
 from osiris_api.paper_execution import (
     LIVE_EXECUTION_ENABLED,
@@ -25,6 +30,14 @@ FRESH = "2026-11-23T14:59:30+00:00"
 def book(tmp_path, monkeypatch):
     path = tmp_path / "paper.sqlite3"
     monkeypatch.setenv("OSIRIS_PAPER_EXECUTION_DB", str(path))
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control-rbac.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    # The configured control store must exist before paper risk is
+    # admitted (broker-reservation inventory gate fails closed on a
+    # missing file); creating it seeds the empty inventory.
+    from osiris_api.control_plane.database import Database
+    Database(str(tmp_path / "control-rbac.sqlite3"))
     monkeypatch.setenv("OSIRIS_INSTRUMENT_DB_PATH", str(tmp_path / "instruments.sqlite3"))
     monkeypatch.delenv("OSIRIS_ENABLE_LIVE_EXECUTION", raising=False)
     monkeypatch.delenv("OSIRIS_INSTRUMENT_FIXTURE", raising=False)
@@ -147,7 +160,7 @@ def test_http_ignores_caller_budgets(book):
     initialize_paper_account("100000", _limits(max_daily_loss=10))
     _order("btc", "BTC", "BUY", "100")
     mark_to_market({"BTC": "80"}, observed_at=FRESH, now=NOW)
-    response = TestClient(app).get("/paper/execution/capital", params={
+    response = TestClient(app).get("/paper/execution/capital", headers=ANALYST, params={
         "as_of": NOW, "strategies": "alpha", "budget": "1", "drawdown": "0",
     })
     assert response.status_code == 200

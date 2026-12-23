@@ -21,7 +21,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from .decimal_safety import bounded_decimal
 from .paper_kill_switch import paper_kill_switch_explicitly_engaged
@@ -41,6 +41,25 @@ from .paper_ledger_paths import (
 
 router = APIRouter()
 _lock = Lock()
+
+
+def _require_research_read(request: Request) -> dict:
+    """Control-plane RBAC principal for ``research-read`` (fail closed).
+
+    Mirrors ``paper_pipeline_status`` (#809): these GETs expose paper
+    cash, positions, P&L and reconciliation state, so the shared
+    ``OSIRIS_API_TOKEN`` (no notion of roles) must not unlock them.
+    Imported lazily to avoid coupling routers at import time.
+    ``principal`` raises 503 when RBAC is unconfigured, 401 for a
+    missing/invalid credential (including the shared API token), and
+    403 for a role without the scope (viewer has only ``read``).
+    ``main.py`` exempts these exact GET paths from the shared-token
+    middleware so this stronger check is the single gate. Paper-only:
+    no route here submits orders or authorizes live trading.
+    """
+    from .control_plane.api import database, principal
+
+    return principal(request, database(), "research-read")
 
 
 def _number(value: Any, *, positive: bool = False) -> Decimal:
@@ -540,5 +559,5 @@ def api_synthetic_fill(p: dict = Body(...)):
 
 
 @router.get("/paper/ledger/snapshot")
-def api_snapshot():
+def api_snapshot(actor=Depends(_require_research_read)):
     return _guard(snapshot)

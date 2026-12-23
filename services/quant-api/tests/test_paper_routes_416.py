@@ -1,12 +1,17 @@
 """Paper route records are derived from the book, not from a caller price."""
 from __future__ import annotations
 
+import json
+
 import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 
 from osiris_api.main import app
+
+# Paper execution GETs require research-read RBAC; viewer is denied.
+ANALYST = {"Authorization": "Bearer " + "fixture-analyst-token-rbac41"}
 from osiris_api.paper_execution import (
     LIVE_EXECUTION_ENABLED,
     apply_paper_fill,
@@ -28,6 +33,14 @@ LIMITS = RiskLimits(
 def book(tmp_path, monkeypatch):
     path = tmp_path / "paper.sqlite3"
     monkeypatch.setenv("OSIRIS_PAPER_EXECUTION_DB", str(path))
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control-rbac.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    # The configured control store must exist before paper risk is
+    # admitted (broker-reservation inventory gate fails closed on a
+    # missing file); creating it seeds the empty inventory.
+    from osiris_api.control_plane.database import Database
+    Database(str(tmp_path / "control-rbac.sqlite3"))
     monkeypatch.setenv("OSIRIS_INSTRUMENT_DB_PATH", str(tmp_path / "instruments.sqlite3"))
     monkeypatch.delenv("OSIRIS_ENABLE_LIVE_EXECUTION", raising=False)
     monkeypatch.delenv("OSIRIS_INSTRUMENT_FIXTURE", raising=False)
@@ -96,7 +109,8 @@ def test_corrupt_book_does_not_invent_a_route(book):
 
 def test_http_record_ignores_a_caller_price(book):
     _order("at-limit")
-    response = TestClient(app).get("/paper/execution/routes", params={"shortfall_bps": "999"})
+    response = TestClient(app).get(
+        "/paper/execution/routes", headers=ANALYST, params={"shortfall_bps": "999"})
     assert response.status_code == 200
     body = response.json()
     assert body["routes"][0]["shortfall_bps"] == "0"

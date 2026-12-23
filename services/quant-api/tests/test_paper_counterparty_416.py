@@ -1,6 +1,8 @@
 """Paper counterparty exposure is the book's venue, not a caller list."""
 from __future__ import annotations
 
+import json
+
 import sqlite3
 from datetime import datetime
 
@@ -10,6 +12,9 @@ from fastapi.testclient import TestClient
 from osiris_api import instrument_master
 from osiris_api.instrument_master import InstrumentMasterStore
 from osiris_api.main import app
+
+# Paper execution GETs require research-read RBAC; viewer is denied.
+ANALYST = {"Authorization": "Bearer " + "fixture-analyst-token-rbac41"}
 from osiris_api.paper_counterparty import paper_counterparty_exposure
 from osiris_api.paper_execution import (
     LIVE_EXECUTION_ENABLED,
@@ -32,6 +37,14 @@ LIMITS = RiskLimits(
 def book(tmp_path, monkeypatch):
     path = tmp_path / "paper.sqlite3"
     monkeypatch.setenv("OSIRIS_PAPER_EXECUTION_DB", str(path))
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control-rbac.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    # The configured control store must exist before paper risk is
+    # admitted (broker-reservation inventory gate fails closed on a
+    # missing file); creating it seeds the empty inventory.
+    from osiris_api.control_plane.database import Database
+    Database(str(tmp_path / "control-rbac.sqlite3"))
     monkeypatch.setenv("OSIRIS_INSTRUMENT_DB_PATH", str(tmp_path / "instruments.sqlite3"))
     monkeypatch.delenv("OSIRIS_ENABLE_LIVE_EXECUTION", raising=False)
     monkeypatch.delenv("OSIRIS_INSTRUMENT_FIXTURE", raising=False)
@@ -90,7 +103,7 @@ def test_corrupt_book_is_unavailable(book):
 def test_http_ignores_caller_exposures(book):
     _buy("btc", "BTC", "100")
     mark_to_market({"BTC": "110"}, observed_at=FRESH, now=NOW)
-    response = TestClient(app).get("/paper/execution/counterparties", params={
+    response = TestClient(app).get("/paper/execution/counterparties", headers=ANALYST, params={
         "as_of": NOW, "exposures": "999999", "counterparty": "BANK",
     })
     assert response.status_code == 200
@@ -124,7 +137,7 @@ def _counterparty_report(as_of, via_http):
     if not via_http:
         return paper_counterparty_exposure(as_of)
     response = TestClient(app).get(
-        "/paper/execution/counterparties", params={"as_of": as_of},
+        "/paper/execution/counterparties", headers=ANALYST, params={"as_of": as_of},
     )
     assert response.status_code == 200
     return response.json()

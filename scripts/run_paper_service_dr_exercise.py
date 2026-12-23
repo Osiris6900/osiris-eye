@@ -108,6 +108,10 @@ class NoRedirect(HTTPRedirectHandler):
 class Service:
     def __init__(self, directory: Path, database: Path, token: str, *, port: int = 0):
         self.directory, self.database, self.token = directory, database, token
+        # Paper execution GETs require research-read RBAC (#809 pattern):
+        # the shared API token gates the POSTs, a distinct analyst role
+        # token gates the snapshot/reconcile reads. Neither is the other.
+        self.analyst_token = secrets.token_urlsafe(32)
         self.proc = None
         self.log = None
         self.port = port
@@ -131,6 +135,7 @@ class Service:
             "OSIRIS_PAPER_EXECUTION_DB": str(self.database),
             "OSIRIS_DB_PATH": str(self.directory / "research.sqlite3"),
             "OSIRIS_CONTROL_DB": str(self.directory / "control.sqlite3"),
+            "OSIRIS_ADMIN_TOKENS": json.dumps({"analyst": self.analyst_token}),
             "PYTHONPATH": str(ROOT / "services/quant-api/src"),
             "OSIRIS_PUBLIC_COINBASE_ENABLED": "false",
             "OSIRIS_PUBLIC_KRAKEN_ENABLED": "false",
@@ -174,7 +179,8 @@ class Service:
                 "fixed_local_api_path_required")
         headers = {"Content-Type": "application/json"}
         if authenticated:
-            headers["Authorization"] = "Bearer " + self.token
+            credential = self.analyst_token if method == "GET" else self.token
+            headers["Authorization"] = "Bearer " + credential
         request = Request(f"http://127.0.0.1:{self.port}" + path, method=method,
                           data=None if body is None else json.dumps(body).encode(), headers=headers)
         try:
@@ -282,12 +288,13 @@ def run(output: Path) -> dict:
             restored = Service(root / "restored-service", restored_path,
                                secrets.token_urlsafe(32), port=primary.port)
             restored.start()
-            # The replacement has a new token; the previous process token is refused.
-            old_token = restored.token
-            restored.token = primary.token
+            # The replacement has new credentials; the previous process
+            # analyst credential is refused on the RBAC-gated read.
+            old_token = restored.analyst_token
+            restored.analyst_token = primary.analyst_token
             require(restored.request("GET", "/paper/execution/snapshot")[0] == 401,
                     "old_service_credential_not_refused")
-            restored.token = old_token
+            restored.analyst_token = old_token
             recovery = restored.call("POST", "/paper/execution/recover")
             require(recovery.get("passed") is True, "api_recovery_failed")
             recovered = restored.call("GET", "/paper/execution/snapshot")

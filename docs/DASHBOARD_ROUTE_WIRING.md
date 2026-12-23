@@ -10,14 +10,15 @@ render "none recorded".
 
 | Disposition | Count |
 | --- | ---: |
-| Wired in the web dashboard before this slice | 25 |
-| Wired by this slice | 16 |
+| Wired in the web dashboard before the #824 slice | 25 |
+| Wired by the #824 slice | 16 |
+| Wired by the RBAC-41 slice (formerly shared-token-only) | 41 |
 | Already projected into the dashboard payload (no direct fetch) | 2 |
 | Internal route, deliberately not wired | 1 |
-| Shared-token-only routes, dispositioned below | 41 |
+| Shared-token-only routes remaining | 0 |
 | **Total** | **85** |
 
-## Wired by this slice (`apps/web/src/RoutePanels.tsx`)
+## Wired by the #824 slice (`apps/web/src/RoutePanels.tsx`)
 
 All of these are auth-gated server-side by role/Session RBAC and only
 mount inside an authorized dashboard session. Research panels mount
@@ -68,20 +69,50 @@ from a backend failure ("lookup unavailable; absence is not assumed").
   be rendered in a browser. No secret/private-key route exists among
   the GET routes, and none is wired.
 
-## Shared-token-only (41) — dispositioned, not wired
+## Formerly shared-token-only (41) — now RBAC-wired, 0 remaining
 
-These routes sit behind the shared `OSIRIS_API_TOKEN` middleware in
-`main.py`, which by design must not equal any admin role token
-(`shared_token_misconfiguration`). The dashboard session holds a role
-token or MFA Session, so wiring these routes to it would always fail
-with 401 in production — or worse, tempt an operator to paste the
-shared API token into the dashboard, broadening its exposure to paper
-balances, peer registries, and audit data. They stay unwired until
-each router gets its own fail-closed role RBAC (like `/admin/`,
-`/control-plane/`, and the intelligence dashboard routes already
-have); that is a backend auth change, not a dashboard wiring change.
+These routes previously sat behind the shared `OSIRIS_API_TOKEN`
+middleware, which must not equal any admin role token
+(`shared_token_misconfiguration`), so the dashboard session (role
+token or MFA Session) could not use them. Backend role-RBAC slices
+now gate each router fail-closed, and
+`apps/web/src/RbacRoutePanels.tsx` wires all 41 routes into grouped
+dashboard panels. The dashboard never sends the shared token; it
+sends the same role/Session credential as every other panel.
+Research panels mount only when the dashboard reports
+`research_access: allowed`; the P2P/audit panel mounts only for an
+`operator`/`security_admin` session. Otherwise an explicit
+access-denied panel renders and nothing is fetched. Only allowlisted
+summary fields render (explicit scalar/column allowlists): peer
+identity details (node ids, public keys), stored observation/event
+payloads, environment-variable names and secrets are never copied
+through — P2P nodes and data observations are counts only. A failed
+or invalid response renders "unavailable", never an empty state; a
+valid empty/not-recorded answer (including calendar/mapping 404s)
+renders an explicit "none recorded" state. The research/prod
+command routes answer 503 with an honest unknown-health body, which
+renders as health unknown, never healthy. Market data is keyless
+own-node data labelled `licensed=false` with peer
+relay/redistribution not authorized; a payload claiming live
+trading/execution, order routing, licensed data or peer relay is
+rejected whole. Parameterized routes use sensible defaults
+(BTC-USD last-hour bars, XNYS calendar, `as_of=now` paper views,
+`paper.orders` with a read-only dashboard consumer, first-20
+instruments, `market-bars` observation counts) and each group panel
+refreshes on explicit request. Paper-only throughout.
 
-- Market data (13): `GET /market-data/asset-classes`,
+| Group (panel) | Scope | Routes |
+| --- | --- | ---: |
+| Market data | research-read | 13 |
+| Paper execution | research-read | 17 |
+| Platform/data | research-read | 4 |
+| Research/prod primitives | research-read | 3 |
+| Feed diagnostics | research-read | 1 |
+| P2P registry (`/p2p/status`, `/p2p/nodes`) | operations | 2 |
+| Durable audit verify (`/platform/audit/durable-verify`) | security | 1 |
+| **Total wired** | | **41** |
+
+- Market data (13, research-read): `GET /market-data/asset-classes`,
   `/market-data/global-coverage`, `/market-data/providers`,
   `/market-data/bars`, `/market-data/aggregate/bars`,
   `/market-data/routing/providers`, `/market-data/routing/bars`,
@@ -89,31 +120,31 @@ have); that is a backend auth change, not a dashboard wiring change.
   `/market-data/instruments/catalog`,
   `/market-data/instruments/provider-mappings/resolve`,
   `/market-data/calendars/sessions`, `/market-data/calendars/status`.
-  The role-gated equivalents (`/control-plane/market/bars`,
-  `/control-plane/market/views/{kind}`, dashboard providers) are
-  already wired.
-- Paper execution (16): `GET /paper/execution/snapshot`, `/capital`,
-  `/collateral`, `/counterparties`, `/asset-exposure`,
-  `/strategy-pnl`, `/attribution`, `/reconcile`,
-  `/reconciliation-report`, `/broker-reconcile`,
-  `/market-data-quality`, `/surveillance`, `/event-bus`,
-  `/events/{stream}`, `/events/{stream}/replay`, `/routes`, plus
-  `GET /paper/ledger/snapshot` (17 with the ledger). Canonical paper
-  state is already projected through `/control-plane/dashboard`,
-  `/control-plane/attribution`, and `/control-plane/execution/tca`.
-- Platform/data (5): `GET /platform/modules`,
-  `/platform/command-center`, `/platform/audit/durable-verify`,
-  `/data/observations`, `/data/market/as-of`.
-- P2P registry (2): `GET /p2p/status`, `/p2p/nodes`. Peer identity
-  data stays off the dashboard; local peer telemetry is projected
-  through the dashboard payload instead.
-- Research/prod primitives (3): `GET /research-lab/command/snapshot`,
+- Paper execution (17, research-read): `GET /paper/execution/snapshot`,
+  `/paper/execution/capital`, `/paper/execution/collateral`,
+  `/paper/execution/counterparties`, `/paper/execution/asset-exposure`,
+  `/paper/execution/strategy-pnl`, `/paper/execution/attribution`,
+  `/paper/execution/reconcile`, `/paper/execution/reconciliation-report`,
+  `/paper/execution/broker-reconcile`,
+  `/paper/execution/market-data-quality`, `/paper/execution/surveillance`,
+  `/paper/execution/event-bus`, `/paper/execution/events/{stream}`,
+  `/paper/execution/events/{stream}/replay`, `/paper/execution/routes`,
+  plus `GET /paper/ledger/snapshot`.
+- Platform/data (4, research-read): `GET /platform/modules`,
+  `/platform/command-center`, `/data/observations`,
+  `/data/market/as-of`.
+- P2P registry (2, operations): `GET /p2p/status`, `/p2p/nodes`
+  (counts/status summary only; peer identities withheld).
+- Audit (1, security): `GET /platform/audit/durable-verify`.
+- Research/prod primitives (3, research-read):
+  `GET /research-lab/command/snapshot`,
   `/prod-services/command/health`, `/prod-services/calendar/next-open`.
-  The gated durable-storage status above is the role-gated member of
-  this family.
-- Feed diagnostics (1): `GET /api/v1/market-data/performance`.
+- Feed diagnostics (1, research-read):
+  `GET /api/v1/market-data/performance` (fetched as
+  `/api/api/v1/market-data/performance` because the dashboard `/api`
+  proxy prefix is stripped before forwarding).
 
-## Wired before this slice (25)
+## Wired before the #824 slice (25)
 
 Admin centre (10): `/admin/overview`, `/admin/monitoring`,
 `/admin/operations`, `/admin/network/status`, `/admin/feeds/status`,
