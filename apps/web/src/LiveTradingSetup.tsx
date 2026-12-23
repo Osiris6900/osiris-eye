@@ -99,7 +99,7 @@ export function LiveTradingSetup() {
     <p>Optional future broker and risk preferences. This draft does not change the paper connection options above.</p>
     <p className="muted" id="live-setup-description">This draft stays on this browser. It does not connect an account or place orders.
       {' '}Never enter API keys, passwords or tokens in this draft; they must be configured securely when broker integration is available.</p>
-    <form onSubmit={save} noValidate aria-describedby="live-setup-description">
+    <form onSubmit={save} noValidate aria-describedby={error ? 'live-setup-description live-setup-error' : 'live-setup-description'}>
       <div className="live-setup-grid">
         <label htmlFor="live-broker">Broker / exchange
           <input id="live-broker" value={draft.broker} maxLength={128} placeholder="Add later" autoComplete="off"
@@ -116,15 +116,15 @@ export function LiveTradingSetup() {
           </select>
         </label>
         <label htmlFor="live-order-limit">Maximum order amount
-          <input id="live-order-limit" type="number" min="0.00000001" step="any" value={draft.maxOrderAmount} placeholder="Add later"
+          <input id="live-order-limit" type="number" inputMode="decimal" min="0.00000001" step="any" value={draft.maxOrderAmount} placeholder="Add later"
             onChange={event => update('maxOrderAmount', event.target.value)} />
         </label>
         <label htmlFor="live-loss-limit">Daily loss limit
-          <input id="live-loss-limit" type="number" min="0.00000001" step="any" value={draft.dailyLossLimit} placeholder="Add later"
+          <input id="live-loss-limit" type="number" inputMode="decimal" min="0.00000001" step="any" value={draft.dailyLossLimit} placeholder="Add later"
             onChange={event => update('dailyLossLimit', event.target.value)} />
         </label>
       </div>
-      {error && <p role="alert" className="down">{error}</p>}
+      {error && <p role="alert" id="live-setup-error" className="down">{error}</p>}
       {notice && <p role="status">{notice}</p>}
       <div className="live-setup-actions">
         <button type="submit">Save setup draft</button>

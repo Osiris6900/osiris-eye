@@ -16,14 +16,14 @@ function submittedSentiment(data: NonNullable<ReturnType<typeof useIntelligenceD
 export function IntelligencePanel({ authorization }: { authorization: string }) {
   const { data, error } = useIntelligenceData(authorization);
   const score = data ? submittedSentiment(data) : null;
-  return <section className="panel" aria-label="Research intelligence">
+  return <section className="panel" aria-label="Research intelligence" aria-busy={!data && !error}>
     <div className="panel-head"><h2>Research Intelligence</h2><small>SIMULATION · NO EXECUTION</small></div>
-    {error === 'Access denied for this role.' ? <p>Access denied for this role.</p>
-      : error ? <p>Intelligence data unavailable — API connection required.</p>
-      : !data ? <p>Loading research telemetry…</p>
+    {error === 'Access denied for this role.' ? <p role="alert">Access denied for this role.</p>
+      : error ? <p role="alert">Intelligence data unavailable — API connection required.</p>
+      : !data ? <p role="status">Loading research telemetry…</p>
       : !score ? <p>Research sentiment unavailable. An empty buffer is not a sentiment reading, and this overview is not a forecast.</p>
       : <div>
-        <p>Source: {data.sentiment.source} · Observed: {data.sentiment.timestamp} · in-process submissions, not a market feed</p>
+        <p>Source: {data.sentiment.source} · Observed: <time dateTime={data.sentiment.timestamp}>{data.sentiment.timestamp}</time> · in-process submissions, not a market feed</p>
         <p>Submitted sentiment signals: {data.sentiment.buffered_signals}</p>
         <p>Weighted sentiment: {score}</p>
         <p>Forecast verified: no</p>

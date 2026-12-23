@@ -47,10 +47,10 @@ export function SourceViews({ kind, authorization }: { kind: 'options' | 'news';
     } finally { clearTimeout(timeout); if (current === generation.current) setLoading(false); }
   }
   const records = rows(data?.records), title = kind === 'options' ? 'Options chain source' : 'News & sentiment sources';
-  return <section className="panel dashboard-panel" aria-label={title}>
+  return <section className="panel dashboard-panel" aria-label={title} aria-busy={loading}>
     <div className="panel-head"><h2>{title}</h2></div>
     <form className="market-query" onSubmit={event => { event.preventDefault(); void load(); }}>
-      <label>{kind === 'options' ? 'Underlying' : 'News universe'}<input required maxLength={128} value={entity} onChange={event => setEntity(event.target.value)}/></label>
+      <label>{kind === 'options' ? 'Underlying' : 'News universe'}<input required maxLength={128} autoComplete="off" spellCheck={false} value={entity} onChange={event => setEntity(event.target.value)}/></label>
       <button disabled={loading || !authorization.trim() || !entity.trim()} type="submit">Load {kind === 'options' ? 'option snapshots' : 'news snapshots'}</button>
     </form>
     {loading && <p role="status">Loading source snapshots…</p>}{error && <p role="alert">{error}</p>}
@@ -58,17 +58,18 @@ export function SourceViews({ kind, authorization }: { kind: 'options' | 'news';
     {data && <p>Query as of: {textValue(data.as_of)} · {records.length} records · {textValue(data.reason, 'Available')}</p>}
     {records.map((record, i) => {
       const payload = object(record.payload)!;
+      const sourceUrl = kind === 'news' ? safeSourceUrl(payload.url) : null;
       return <article key={textValue(record.id, String(i))} className="source-record">
         <p><strong>{textValue(record.source)}</strong> · {record.source_mode === 'synthetic' ? 'SYNTHETIC' : 'OPERATOR DECLARED LICENCE'}</p>
-        <p>Event: {textValue(record.event_time)} · Available: {textValue(record.available_at)}</p>
+        <p>Event: <time dateTime={textValue(record.event_time)}>{textValue(record.event_time)}</time> · Available: <time dateTime={textValue(record.available_at)}>{textValue(record.available_at)}</time></p>
         <p>Rights reference: {textValue(record.rights_reference)} · Independent rights verification pending</p>
         {kind === 'news' ? <>
           <h3>{textValue(payload.title)}</h3>
-          {safeSourceUrl(payload.url) && <a href={safeSourceUrl(payload.url)!} target="_blank" rel="noopener noreferrer">Original source</a>}
+          {sourceUrl && <a href={sourceUrl} target="_blank" rel="noopener noreferrer">Original source</a>}
           <p>Source-supplied research sentiment: {typeof payload.sentiment === 'number' && Number.isFinite(payload.sentiment) && Math.abs(payload.sentiment) <= 1 ? payload.sentiment : 'Unavailable'}</p>
         </> : <>
           <h3>{textValue(payload.underlying)} · Expiry {textValue(payload.expiry)} · {textValue(payload.currency)}</h3>
-          <div className="dashboard-table"><table><caption>Recorded option quotes</caption><thead><tr><th>Contract</th><th>Type</th><th>Strike</th><th>Bid</th><th>Ask</th><th>Volume</th><th>Open interest</th></tr></thead>
+          <div className="dashboard-table" tabIndex={0} role="region" aria-label="Recorded option quotes table"><table><caption>Recorded option quotes</caption><thead><tr><th scope="col">Contract</th><th scope="col">Type</th><th scope="col">Strike</th><th scope="col">Bid</th><th scope="col">Ask</th><th scope="col">Volume</th><th scope="col">Open interest</th></tr></thead>
             <tbody>{rows(payload.contracts).slice(0, 100).map((contract, j) => <tr key={j}><td>{textValue(contract.symbol)}</td><td>{textValue(contract.option_type)}</td><td>{amount(contract.strike)}</td><td>{amount(contract.bid)}</td><td>{amount(contract.ask)}</td><td>{count(contract.volume)}</td><td>{count(contract.open_interest)}</td></tr>)}</tbody></table></div>
           <p>Showing up to 100 contracts from this snapshot. Quotes are historical observations; no order routing is available.</p>
         </>}
