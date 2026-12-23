@@ -19,10 +19,14 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
 from .advanced_intelligence import require_research_read
+from .delivery_metrics import SCHEMA as _DELIVERY_SCHEMA
+from .delivery_metrics import evaluate_operational_alerts
+from .event_correlation import KIND_AFFINITY, cluster_events
 from .experiment_registry_durable import evaluate_experiment_registry
 from .factor_alpha_research import evaluate_factor_alpha
 from .feature_store_online import evaluate_feature_store
 from .feed_quality_gate import FeedObservation, validate_observation
+from .keyless_stream_validation import parse_keyless_symbol
 from .model_drift_monitor import evaluate_drift
 from .model_release_gate import evaluate_model
 from .operator_health_gate import project_health
@@ -268,3 +272,202 @@ def post_point_in_time_provenance(
     except (ValueError, TypeError, OverflowError) as exc:
         raise HTTPException(422, str(exc)) from exc
     return _respond(result, actor)
+
+
+# --- Safe test-only pure functions, now wired (test-only re-audit) ---
+# Only the pure/stateless slice of each module is exposed. The
+# store/scheduler-bound remainders stay unwired: delivery collect/health
+# (durable outbox/ledger/scheduler), correlation_report (store scan) and
+# keyless seed/audit/validator (InstrumentMasterStore). Every input is a
+# caller-supplied snapshot, validated strictly here because the pure
+# functions assume well-formed shapes; nothing reads a store, persists,
+# delivers an alert, retransmits, relays data or authorizes trading.
+_MAX_COUNT = 10_000_000
+
+
+def _count(value: Any, field: str, maximum: int = _MAX_COUNT) -> int:
+    if type(value) is not int or not 0 <= value <= maximum:
+        raise HTTPException(422, f"{field} must be an integer in "
+                                 f"[0, {maximum}]")
+    return value
+
+
+def _section(report: dict[str, Any], name: str) -> dict[str, Any]:
+    section = report[name]
+    if not isinstance(section, dict) or type(section.get("configured")) is not bool:
+        raise HTTPException(422, f"report.{name} must be an object with a "
+                                 "boolean configured flag")
+    return section
+
+
+def _validate_delivery_report(report: Any) -> dict[str, Any]:
+    if not isinstance(report, dict):
+        raise HTTPException(422, "report must be an object")
+    _strict(report, {"schema", "generated_at", "outbox", "receipt_ledger",
+                     "retry_scheduler"}, {"notes"})
+    if report["schema"] != _DELIVERY_SCHEMA:
+        raise HTTPException(422, "report.schema is not a delivery metrics schema")
+    _count(report["generated_at"], "report.generated_at", 4_102_444_800)
+    if "notes" in report and (not isinstance(report["notes"], list)
+                              or len(report["notes"]) > 20
+                              or any(not isinstance(n, str) or len(n) > 200
+                                     for n in report["notes"])):
+        raise HTTPException(422, "report.notes must be at most 20 short strings")
+
+    outbox = _section(report, "outbox")
+    if outbox["configured"]:
+        _strict(outbox, {"configured", "pending", "quarantined"})
+        _count(outbox["pending"], "report.outbox.pending")
+        _count(outbox["quarantined"], "report.outbox.quarantined")
+    else:
+        _strict(outbox, {"configured"})
+
+    ledger = _section(report, "receipt_ledger")
+    if ledger["configured"]:
+        _strict(ledger, {"configured", "pending", "acknowledged",
+                         "unconfirmed", "outstanding_examined",
+                         "oldest_outstanding_age_seconds"})
+        for field in ("pending", "acknowledged", "unconfirmed"):
+            _count(ledger[field], f"report.receipt_ledger.{field}")
+        _count(ledger["outstanding_examined"],
+               "report.receipt_ledger.outstanding_examined", 10_000)
+        if ledger["oldest_outstanding_age_seconds"] is not None:
+            _count(ledger["oldest_outstanding_age_seconds"],
+                   "report.receipt_ledger.oldest_outstanding_age_seconds",
+                   31_536_000)
+    else:
+        _strict(ledger, {"configured"})
+
+    scheduler = _section(report, "retry_scheduler")
+    if not scheduler["configured"]:
+        _strict(scheduler, {"configured"})
+    elif type(scheduler.get("enabled")) is not bool:
+        raise HTTPException(422, "report.retry_scheduler.enabled must be boolean")
+    elif not scheduler["enabled"]:
+        _strict(scheduler, {"configured", "enabled"})
+    else:
+        _strict(scheduler, {"configured", "enabled", "counts", "dead_letter"})
+        counts = scheduler["counts"]
+        if not isinstance(counts, dict) or len(counts) > 32 or any(
+                not isinstance(k, str) or not 1 <= len(k) <= 64 for k in counts):
+            raise HTTPException(422, "report.retry_scheduler.counts must be "
+                                     "an object of at most 32 short state names")
+        for state, value in counts.items():
+            _count(value, f"report.retry_scheduler.counts.{state}")
+        _count(scheduler["dead_letter"], "report.retry_scheduler.dead_letter")
+        if scheduler["dead_letter"] != sum(
+                counts.get(state, 0) for state in ("held", "denied", "expired")):
+            raise HTTPException(422, "report.retry_scheduler.dead_letter must "
+                                     "equal held+denied+expired counts")
+    return report
+
+
+@router.post("/delivery-metrics/evaluate-alerts")
+def post_delivery_metrics_alerts(
+    actor: Annotated[dict, Depends(require_research_read)],
+    payload: dict[str, Any] = Body(...),
+):
+    thresholds = {"pending_receipt_age_seconds", "unconfirmed_threshold",
+                  "dead_letter_threshold", "quarantine_threshold",
+                  "outbox_pending_threshold"}
+    _strict(payload, {"report"}, thresholds)
+    kwargs = {}
+    for field in thresholds & set(payload):
+        maximum = 604_800 if field == "pending_receipt_age_seconds" else _MAX_COUNT
+        kwargs[field] = _count(payload[field], field, maximum)
+    alerts = evaluate_operational_alerts(
+        _validate_delivery_report(payload["report"]), **kwargs)
+    return _respond({
+        "alerts": alerts, "alert_count": len(alerts),
+        "metrics_caller_asserted": True, "store_read": False,
+        "alert_delivery_authorized": False,
+        "retransmission_authorized": False, "persisted": False,
+    }, actor)
+
+
+_KNOWN_EVENT_KINDS = frozenset(
+    kind for kinds in KIND_AFFINITY.values() for kind in kinds)
+
+
+def _validate_event(event: Any, index: int) -> dict[str, Any]:
+    if not isinstance(event, dict):
+        raise HTTPException(422, f"events[{index}] must be an object")
+    _strict(event, {"kind", "event_time"},
+            {"source", "place", "title", "city", "latitude", "longitude"})
+    kind = event["kind"]
+    if not isinstance(kind, str) or kind.strip().lower() not in _KNOWN_EVENT_KINDS:
+        raise HTTPException(422, f"events[{index}].kind is not a known "
+                                 "correlation kind")
+    when = _instant(event["event_time"], f"events[{index}].event_time")
+    if when.tzinfo is None or when.utcoffset() is None:
+        raise HTTPException(422, f"events[{index}].event_time must carry a "
+                                 "timezone offset")
+    for field, maximum in (("source", 120), ("place", 240),
+                           ("title", 240), ("city", 240)):
+        if field in event and (not isinstance(event[field], str)
+                               or not 1 <= len(event[field]) <= maximum):
+            raise HTTPException(422, f"events[{index}].{field} must be a "
+                                     f"string of 1..{maximum} characters")
+    lat, lon = event.get("latitude"), event.get("longitude")
+    if (lat is None) != (lon is None):
+        raise HTTPException(422, f"events[{index}] latitude/longitude must "
+                                 "be supplied together or not at all")
+    if lat is not None:
+        for field, value, bound in (("latitude", lat, 90),
+                                    ("longitude", lon, 180)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or not -bound <= value <= bound:
+                raise HTTPException(422, f"events[{index}].{field} must be "
+                                         f"in [-{bound}, {bound}]")
+    return event
+
+
+@router.post("/event-correlation/cluster")
+def post_event_correlation(
+    actor: Annotated[dict, Depends(require_research_read)],
+    payload: dict[str, Any] = Body(...),
+):
+    _strict(payload, {"events"}, {"window_hours"})
+    window = payload.get("window_hours", 24)
+    if type(window) is not int or not 1 <= window <= 168:
+        raise HTTPException(422, "window_hours must be an integer in [1, 168]")
+    events = payload["events"]
+    if not isinstance(events, list) or not 1 <= len(events) <= 200:
+        raise HTTPException(422, "events must be a list of 1 to 200 events")
+    clusters = cluster_events(
+        [_validate_event(event, i) for i, event in enumerate(events)],
+        window_hours=window)
+    return _respond({
+        "clusters": clusters, "cluster_count": len(clusters),
+        "multi_sense_clusters": sum(1 for c in clusters if c["multi_sense"]),
+        "events_submitted": len(events), "window_hours": window,
+        "events_caller_asserted": True, "store_scanned": False,
+        "market_impact_proven": False, "persisted": False,
+    }, actor)
+
+
+@router.post("/keyless-symbol/parse")
+def post_keyless_symbol_parse(
+    actor: Annotated[dict, Depends(require_research_read)],
+    payload: dict[str, Any] = Body(...),
+):
+    _strict(payload, {"provider", "provider_symbol"})
+    for field in ("provider", "provider_symbol"):
+        if not isinstance(payload[field], str) \
+                or not 1 <= len(payload[field]) <= 64:
+            raise HTTPException(422, f"{field} must be a string of "
+                                     "1..64 characters")
+    try:
+        parsed = parse_keyless_symbol(payload["provider"],
+                                      payload["provider_symbol"])
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return _respond({
+        "provider": parsed.provider, "provider_symbol": parsed.provider_symbol,
+        "asset_class": parsed.asset_class, "base": parsed.base,
+        "quote": parsed.quote, "quote_currency_proven": parsed.quote is not None,
+        "licensed": False, "redistribution_authorized": False,
+        "relay_to_peers_authorized": False,
+        "instrument_master_checked": False, "mapping_persisted": False,
+        "persisted": False,
+    }, actor)
