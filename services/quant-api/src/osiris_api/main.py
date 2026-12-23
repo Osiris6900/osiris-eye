@@ -998,6 +998,8 @@ from .admin_routes import router as admin_router
 app.include_router(admin_router)
 from .systems_a_routes import router as systems_a_router
 app.include_router(systems_a_router)
+from .systems_b_routes import router as systems_b_router
+app.include_router(systems_b_router)
 from .systems_e_routes import router as systems_e_router
 app.include_router(systems_e_router)
 from .systems_d_routes import router as systems_d_router
