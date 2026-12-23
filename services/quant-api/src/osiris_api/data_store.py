@@ -15,6 +15,13 @@ from pathlib import Path
 from typing import Any
 
 
+# One observation is a normalized research record, not a blob store:
+# raw vendor payloads belong in immutable object storage (module
+# docstring).  Cap the encoded payload so a single write cannot bloat
+# the immutable table without bound.
+MAX_PAYLOAD_BYTES = 256 * 1024
+
+
 def _utc_timestamp(value: str) -> str:
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -116,6 +123,8 @@ class ResearchStore:
         if not isinstance(payload, dict):
             raise ValueError("payload must be a JSON object")
         encoded = json.dumps(payload, allow_nan=False, separators=(",", ":"))
+        if len(encoded.encode("utf-8")) > MAX_PAYLOAD_BYTES:
+            raise ValueError("payload exceeds size limit")
         try:
             connection.execute("""
                 INSERT INTO observations

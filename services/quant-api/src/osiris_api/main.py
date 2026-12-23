@@ -48,6 +48,7 @@ from .paper_integration import router as signed_paper_signal_router
 from .advanced_intelligence import router as intelligence_router
 
 from .secret_redaction import install_log_redaction, redact_obj, redact_text
+from .request_body_limit import RequestBodyLimitMiddleware
 
 # Scrub configured env secrets from every log line (root + uvicorn/fastapi).
 install_log_redaction()
@@ -58,6 +59,10 @@ app = FastAPI(
     description="Shared research API and point-in-time data store; no live execution.",
 )
 store = ResearchStore()
+
+# Outermost guard: refuse oversized request bodies (413) before auth or
+# JSON parsing can be forced to buffer them.  See request_body_limit.
+app.add_middleware(RequestBodyLimitMiddleware)
 
 
 @app.exception_handler(HTTPException)
