@@ -156,6 +156,17 @@ class CoverageTests(unittest.TestCase):
             "      - run: |\n          if false; then\n            python scripts/test_orphan.py\n          fi\n",
             "      - if: false\n        run: python scripts/test_orphan.py\n",
             "      - continue-on-error: true\n        run: python scripts/test_orphan.py\n",
+            # Mentions that execute something else (or nothing) must not
+            # count: argument to another script, python -c string,
+            # heredoc body, collect-only, ignored/deselected target,
+            # and a shell function that is never called.
+            "      - run: python scripts/test_alpha.py scripts/test_orphan.py\n",
+            "      - run: python -c \"print('scripts/test_orphan.py')\"\n",
+            "      - run: |\n          cat <<'EOF'\n          python scripts/test_orphan.py\n          EOF\n",
+            "      - run: python -m pytest --collect-only scripts/test_orphan.py\n",
+            "      - run: python -m pytest --ignore=scripts/test_orphan.py scripts/\n",
+            "      - run: python -m pytest --deselect scripts/test_orphan.py scripts/test_orphan.py\n",
+            "      - run: run_it() { python scripts/test_orphan.py; }\n",
         ]
         files = {
             "scripts/test_alpha.py": "",
@@ -166,6 +177,30 @@ class CoverageTests(unittest.TestCase):
             with self.subTest(variant=variant):
                 errors = self.check(workflow=WORKFLOW + variant, files=files)
                 self.assertTrue(any("test_orphan.py" in e for e in errors), errors)
+
+    def test_unittest_module_and_shell_wrapper_execution_count(self):
+        # Real execution forms the ratchet previously missed: a dotted
+        # unittest module, and a .mjs test run by a shell wrapper a
+        # gating step executes (scripts/run_platform20_browser.sh).
+        files = {
+            "scripts/test_alpha.py": "",
+            "scripts/test_module.py": "",
+            "scripts/test_browser.mjs": "",
+            "scripts/run_browser.sh": "node scripts/test_browser.mjs\n",
+            "crates/kernel/Cargo.toml": "",
+        }
+        workflow = WORKFLOW + (
+            "      - run: python -m unittest scripts.test_module\n"
+            "      - run: bash scripts/run_browser.sh\n"
+        )
+        self.assertEqual(self.check(workflow=workflow, files=files), [])
+        # Without the wrapper step the .mjs suite is uncovered, not
+        # invisible to the ratchet.
+        errors = self.check(
+            workflow=WORKFLOW
+            + "      - run: python -m unittest scripts.test_module\n",
+            files=files)
+        self.assertTrue(any("test_browser.mjs" in e for e in errors), errors)
 
     def test_disabled_job_and_dispatch_only_workflow_do_not_count(self):
         files = {
