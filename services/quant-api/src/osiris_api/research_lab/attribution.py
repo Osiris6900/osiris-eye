@@ -24,9 +24,14 @@ def _segment(key, name):
     return key.strip()
 
 
+MAX_SEGMENTS = 10_000
+
+
 def _finite_map(name, value):
     if not isinstance(value, dict) or not value:
         raise ValueError(f"{name} must be a non-empty dict")
+    if len(value) > MAX_SEGMENTS:
+        raise ValueError(f"{name} exceeds {MAX_SEGMENTS} segments")
     out = {}
     for key, item in value.items():
         segment = _segment(key, name)
@@ -43,6 +48,8 @@ def brinson(wp: Dict[str, float], wb: Dict[str, float],
     wp, wb = _finite_map("wp", wp), _finite_map("wb", wb)
     if not isinstance(rp, dict) or not isinstance(rb, dict):
         raise ValueError("rp and rb must be dicts")
+    if len(rp) > MAX_SEGMENTS or len(rb) > MAX_SEGMENTS:
+        raise ValueError(f"returns exceed {MAX_SEGMENTS} segments")
     # Validate before float(): float(True) == 1.0 would launder a bool.
     # Return segments are normalised the same way as weight segments, and
     # a return for a segment in neither weight map is not silently

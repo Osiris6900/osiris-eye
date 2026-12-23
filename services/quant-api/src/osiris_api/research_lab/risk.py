@@ -12,11 +12,17 @@ def _is_finite_number(value) -> bool:
         return False
 
 
+MAX_RETURNS = 100_000
+MAX_SYMBOLS = 10_000
+
+
 def _validated_returns(returns, confidence):
     if not _is_finite_number(confidence) or not 0 < confidence < 1:
         raise ValueError("confidence in (0,1) required")
     if not isinstance(returns, (list, tuple)) or not returns:
         raise ValueError("returns required")
+    if len(returns) > MAX_RETURNS:
+        raise ValueError(f"returns exceeds {MAX_RETURNS} values")
     if any(not _is_finite_number(x) for x in returns):
         raise ValueError("returns must be finite numbers")
     return sorted(float(x) for x in returns)
@@ -37,6 +43,8 @@ def historical_es(returns: List[float], confidence: float = 0.95) -> float:
 def _symbol_map(name, values):
     if not isinstance(values, dict) or not values:
         raise ValueError(f"{name} required")
+    if len(values) > MAX_SYMBOLS:
+        raise ValueError(f"{name} exceeds {MAX_SYMBOLS} symbols")
     out = {}
     for key, value in values.items():
         if not isinstance(key, str) or not key.strip():
