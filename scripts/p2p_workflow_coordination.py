@@ -200,6 +200,72 @@ def download_same_run_artifact(
         time.sleep(min(3, remaining))
 
 
+def diagnose_tailscale_path(endpoint: Path, timeout: float = 180) -> None:
+    """Wait (bounded) for the overlay path to Host A to actually carry traffic.
+
+    Two fresh ephemeral runners can take longer than one 10s
+    ``tailscale ping`` to establish a direct/DERP path, so a single-shot
+    ping+TCP probe hard-fails runs whose libp2p dial (120s budget) would
+    have succeeded. Retry both probes until they pass together or the
+    deadline expires; never release Host B on a partial pass.
+    """
+    if not 0 < timeout <= 600:
+        raise ValueError("diagnose timeout must be between 0 and 600 seconds")
+    endpoint = Path(endpoint)
+    if not _valid_coordinated_json("p2p-endpoint.json", endpoint):
+        raise ValueError("invalid Host A endpoint payload")
+    payload = json.loads(endpoint.read_text(encoding="utf-8"))
+    address = str(ipaddress.ip_address(payload["tailscale_ip"]))
+    port = str(payload["port"])
+    deadline = time.monotonic() + timeout
+    attempts = 0
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(
+                f"Tailscale path to Host A not ready after {attempts} attempts"
+            )
+        attempts += 1
+        probe_timeout = min(15.0, remaining)
+        try:
+            ping = subprocess.run(
+                ["tailscale", "ping", "--timeout=5s", address],
+                check=False, capture_output=True, text=True,
+                timeout=probe_timeout,
+            )
+            ping_status = ping.returncode
+        except (subprocess.SubprocessError, OSError):
+            ping_status = -1
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(
+                f"Tailscale path to Host A not ready after {attempts} attempts"
+            )
+        try:
+            tcp = subprocess.run(
+                ["nc", "-vz", "-w", "5", address, port],
+                check=False, capture_output=True, text=True,
+                timeout=min(15.0, remaining),
+            )
+            tcp_status = tcp.returncode
+        except (subprocess.SubprocessError, OSError):
+            tcp_status = -1
+        print(
+            f"TAILSCALE_DIAGNOSE_ATTEMPT={attempts} "
+            f"TAILSCALE_PING_EXIT={ping_status} TCP_4001_EXIT={tcp_status}",
+            flush=True,
+        )
+        if ping_status == 0 and tcp_status == 0:
+            print(f"TAILSCALE_PATH_READY attempts={attempts}", flush=True)
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(
+                f"Tailscale path to Host A not ready after {attempts} attempts"
+            )
+        time.sleep(min(5.0, remaining))
+
+
 def public_host_key(value: str) -> str:
     fields = value.strip().split()
     if len(fields) not in (2, 3) or fields[0] != "ssh-ed25519":
@@ -247,6 +313,9 @@ def main() -> None:
     known_hosts = subparsers.add_parser("known-hosts")
     known_hosts.add_argument("--path", type=Path, required=True)
     known_hosts.add_argument("--endpoint", type=Path, action="append", required=True)
+    diagnose = subparsers.add_parser("diagnose-tailscale")
+    diagnose.add_argument("--endpoint", type=Path, required=True)
+    diagnose.add_argument("--timeout", type=float, default=180)
     result = subparsers.add_parser("write-result")
     result.add_argument("--path", type=Path, required=True)
     result.add_argument("--status", choices=("success", "failure", "cancelled", "skipped"), required=True)
@@ -261,6 +330,8 @@ def main() -> None:
             os.environ["GITHUB_RUN_ATTEMPT"],
             args.name, args.destination, timeout=args.timeout,
         )
+    elif args.command == "diagnose-tailscale":
+        diagnose_tailscale_path(args.endpoint, timeout=args.timeout)
     elif args.command == "write-endpoint":
         write_endpoint(args.path, args.ip, args.host_key)
     elif args.command == "known-hosts":
