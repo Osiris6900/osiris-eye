@@ -9,6 +9,8 @@
 .env
 .env.*
 !.env.example
+# Host-specific pinned Rust verifier digests (scripts/pin_rust_verifiers.py).
+config/rust_verifiers.env
 data/
 .osiris-*
 *.sqlite

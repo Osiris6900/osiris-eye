@@ -4,6 +4,10 @@
 # Stop: Ctrl+C (both child processes are terminated).
 # Env: OSIRIS_API_PORT (8000), OSIRIS_WEB_PORT (5173),
 #      OSIRIS_QUICKSTART_SKIP_INSTALL=1 to skip pip/npm installs.
+# Deployment: OSIRIS_RUST_VERIFIERS_ENV_FILE=<pinned env> (or
+#      OSIRIS_DEPLOYMENT_REQUIRE_RUST_VERIFIERS=1) makes startup fail
+#      closed unless every Rust verifier is digest-pinned + REQUIRED=1
+#      (scripts/pin_rust_verifiers.py, docs/DEPLOYMENT_RUST_VERIFIER_PINNING.md).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,6 +20,17 @@ case "$MODE" in
 esac
 
 command -v python3 >/dev/null || { echo "python3 (>=3.11) not found" >&2; exit 1; }
+if [ -n "${OSIRIS_RUST_VERIFIERS_ENV_FILE:-}" ] || [ "${OSIRIS_DEPLOYMENT_REQUIRE_RUST_VERIFIERS:-0}" = "1" ]; then
+  if [ -n "${OSIRIS_RUST_VERIFIERS_ENV_FILE:-}" ]; then
+    set -a; . "$OSIRIS_RUST_VERIFIERS_ENV_FILE"; set +a
+    python3 "$ROOT/scripts/pin_rust_verifiers.py" check --env-file "$OSIRIS_RUST_VERIFIERS_ENV_FILE" >/dev/null || {
+      echo "quickstart: Rust verifier pinning preflight FAILED (fail-closed); see docs/DEPLOYMENT_RUST_VERIFIER_PINNING.md" >&2; exit 1; }
+  else
+    python3 "$ROOT/scripts/pin_rust_verifiers.py" check >/dev/null || {
+      echo "quickstart: Rust verifier pinning preflight FAILED (fail-closed); see docs/DEPLOYMENT_RUST_VERIFIER_PINNING.md" >&2; exit 1; }
+  fi
+  echo "Rust verifiers: digest-pinned, REQUIRED=1 (paper-only)"
+fi
 if [ "$MODE" != "--api-only" ]; then
   command -v npm >/dev/null || { echo "npm (Node.js >=24) not found; use --api-only or install Node 24 LTS" >&2; exit 1; }
 fi
