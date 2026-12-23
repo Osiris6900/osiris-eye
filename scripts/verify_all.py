@@ -51,6 +51,13 @@ ENGINEERING_CHECKS = [
     ("rust-risk", ["cargo", "test", "--locked", "--manifest-path", "crates/risk-kernel/Cargo.toml"], None),
     ("rust-p2p", ["cargo", "test", "--locked", "--manifest-path", "services/p2p-node/Cargo.toml", "--all-targets"], None),
     ("rust-native", ["cargo", "test", "--locked", "--manifest-path", "crates/native-feed/Cargo.toml"], None),
+    # Static (offline) compile-wiring validation for the two manifests no
+    # gating workflow builds yet (angel-desktop GUI, p2p-node fuzz
+    # harnesses). The actual cargo check runs via the script's --execute
+    # mode and the owner-apply ci.yml rust-aux job; see
+    # docs/RUST_AUX_COMPILE_WIRING.md. Static here so the engineering
+    # profile needs no GUI libraries, clang or nightly toolchain.
+    ("rust-aux-compile-wiring", ["python", "scripts/check_rust_aux_compile_wiring.py"], None),
     ("native-build", ["cargo", "build", "--locked", "--manifest-path", "crates/native-feed/Cargo.toml"], None),
     ("p2p-build", ["cargo", "build", "--locked", "--manifest-path", "services/p2p-node/Cargo.toml", "--bins"], None),
     ("p2p-soak-cleanup", ["python", "scripts/test_p2p_soak_cleanup.py"], None),

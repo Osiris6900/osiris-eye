@@ -152,15 +152,26 @@ MANIFEST_ALLOWLIST = {
     "apps/angel-desktop/Cargo.toml": (
         "GUI desktop wrapper (eframe/x11/wayland); its committed "
         "Cargo.lock is inventoried, advisory-scanned and in the SBOM, "
-        "but building it needs system GUI libraries absent from CI "
-        "runners. Its bin source lives in "
+        "but no gating workflow builds it yet: compile wiring is "
+        "validated statically by "
+        "scripts/check_rust_aux_compile_wiring.py (verify_all "
+        "engineering profile) and the ready-to-apply ci.yml rust-aux "
+        "job in docs/RUST_AUX_COMPILE_WIRING.md needs an owner "
+        "workflow push (App has no workflows permission); remove this "
+        "entry in that same change. Its bin source lives in "
         "services/p2p-node/src/angel_desktop.rs."
     ),
     "services/p2p-node/fuzz/Cargo.toml": (
-        "libFuzzer harnesses (cargo-fuzz/nightly, not a completed fuzz "
-        "campaign); decoder behaviour is exercised offline by "
-        "scripts/test_run_p2p_wire_fuzz_smoke.py in ci.yml and its "
-        "Cargo.lock is audited in dependency-security.yml."
+        "libFuzzer harnesses (running them needs cargo-fuzz/nightly; "
+        "not a completed fuzz campaign); decoder behaviour is "
+        "exercised offline by scripts/test_run_p2p_wire_fuzz_smoke.py "
+        "in ci.yml and its Cargo.lock is audited in "
+        "dependency-security.yml. Compile wiring for all 6 targets is "
+        "validated statically by "
+        "scripts/check_rust_aux_compile_wiring.py (verify_all "
+        "engineering profile); the gating cargo check step is in the "
+        "owner-apply pack docs/RUST_AUX_COMPILE_WIRING.md, and this "
+        "entry must be removed in that same change."
     ),
 }
 
