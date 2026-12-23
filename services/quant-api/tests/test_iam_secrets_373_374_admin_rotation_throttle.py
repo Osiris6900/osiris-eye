@@ -274,3 +274,28 @@ def test_unauthenticated_polling_never_locks_peer(monkeypatch, tmp_path):
     assert client.post(
         "/research/portfolio/weights", json={"volatilities": [0.1, 0.2]},
         headers={"Authorization": f"Bearer {SHARED}"}).status_code == 200
+
+
+def test_scheme_only_header_is_not_a_presented_credential(monkeypatch, tmp_path):
+    # authorizationHeader('') in the web app yields "Bearer " pre-login.
+    from osiris_api.auth_throttle import credential_presented
+
+    assert credential_presented("Bearer ") is False
+    assert credential_presented("Bearer") is False
+    assert credential_presented("Session  ") is False
+    assert credential_presented("") is False
+    assert credential_presented(None) is False
+    assert credential_presented("Bearer abc") is True
+    assert credential_presented("abc") is True
+    client = _client_env(monkeypatch, tmp_path)
+    for _ in range(25):
+        assert client.get(
+            "/admin/overview",
+            headers={"Authorization": "Bearer "}).status_code == 401
+        assert client.get(
+            "/control-plane/status",
+            headers={"Authorization": "Bearer "}).status_code == 401
+    assert client.get(
+        "/admin/overview",
+        headers={"Authorization": f"Bearer {CURRENT['viewer']}"}
+    ).status_code == 200

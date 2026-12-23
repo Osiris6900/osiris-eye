@@ -180,8 +180,17 @@ def credential_presented(authorization_header: Any) -> bool:
     Only presented-but-wrong credentials feed the lockout, and the
     lockout gate applies only to presented credentials.
     """
-    return isinstance(authorization_header, str) \
-        and bool(authorization_header.strip())
+    if not isinstance(authorization_header, str):
+        return False
+    value = authorization_header.strip()
+    # A scheme with no credential after it ("Bearer ", as dashboards
+    # send before login) presents nothing to guess with.
+    if value.lower() in {"bearer", "session", "basic"}:
+        return False
+    scheme, separator, rest = value.partition(" ")
+    if separator and scheme.lower() in {"bearer", "session", "basic"}:
+        return bool(rest.strip())
+    return bool(value)
 
 
 def request_peer(request: Any) -> str | None:
