@@ -29,6 +29,15 @@ trading logic of its own:
 7. dashboard status    -- ``keyless_pipeline.archive_summary``
    dashboard projection plus this run's status summary.
 
+Between signal and risk, the dedicated-systems gate
+(``osiris_api.dedicated_systems_pipeline``) runs Systems
+38/49/56/58/61/63 over this run's real bars/signals: PIT provenance
+(38), formal verification (58) and the model shadow/rollback gate
+(61) fail closed -- no paper order is submitted when they reject;
+knowledge graph (49), local training (56) and venue intelligence
+(63, honestly ineligible on keyless data, never routed) are
+advisory.
+
 Fail-closed kill switch: ``--kill-switch``, any explicit
 ``OSIRIS_PAPER_KILL_SWITCH`` engage value (garbage included, via
 ``paper_kill_switch_explicitly_engaged``), ``--live`` or
@@ -60,6 +69,9 @@ from osiris_api.keyless_pipeline import (  # noqa: E402
     ingest_keyless,
     read_archive,
     require_fresh_keyless,
+)
+from osiris_api.dedicated_systems_pipeline import (  # noqa: E402
+    run_dedicated_systems_stage,
 )
 from osiris_api.paper_kill_switch import (  # noqa: E402
     paper_kill_switch_explicitly_engaged,
@@ -217,6 +229,14 @@ def run_unified_pipeline(
         "trained_model": False, "research_only": True, "signals": signals,
     })
 
+    # 2b. Dedicated-systems gate (38/58/61 fail-closed, 49/56/63 advisory).
+    head = records[-1]["record_hash"][:12] if records else "empty"
+    dedicated = run_dedicated_systems_stage(
+        provider=provider, symbol=symbol, bars=bars, closes=closes,
+        signals=signals, fee_bps=fee_bps, quantity=quantity,
+        archive_head=head, now=clock())
+    stages.append(dedicated)
+
     # 3-4. Independent risk governance, then paper order/fill per signal.
     policy = PaperRiskPolicy(max_order_notional=max_order_notional,
                              max_absolute_position=max_absolute_position)
@@ -225,8 +245,14 @@ def run_unified_pipeline(
     status = "completed" if signals else "no_signal"
     if len(closes) < MIN_BARS_FOR_SIGNAL:
         status = "insufficient_bars_for_signal"
-    head = records[-1]["record_hash"][:12] if records else "empty"
+    if not dedicated["gate_passed"]:
+        status = "dedicated_systems_rejected"
     for n, (signal, voted) in enumerate(zip(candidates, signals)):
+        if not dedicated["gate_passed"]:
+            risk_decisions.append(
+                {"side": signal.side, "decision": "blocked_dedicated_gate",
+                 "reasons": dedicated["gate_reasons"]})
+            continue
         if not voted["actionable"]:
             risk_decisions.append({"side": signal.side, "decision": "skipped_abstain"})
             continue
@@ -299,7 +325,8 @@ def run_unified_pipeline(
     # 7. Dashboard status projection.
     dashboard = archive_summary(
         path=archive_path, providers=(provider,), symbols=(symbol,), clock=clock)
-    passed = status in ("completed", "no_signal") and reconciliation["converged"]
+    passed = status in ("completed", "no_signal") \
+        and reconciliation["converged"] and dedicated["gate_passed"]
     stages.append({"stage": "dashboard_status", "status": status,
                    "archive": dashboard, "orders_filled": len(orders),
                    "equity": str(equity), "pnl": str(equity - initial_cash),
@@ -313,6 +340,8 @@ def run_unified_pipeline(
         "bars_used": len(bars), "orders": orders,
         "accounting": accounting, "tca": tca,
         "reconciliation_converged": reconciliation["converged"],
+        "dedicated_systems_gate_passed": dedicated["gate_passed"],
+        "dedicated_systems": dedicated["systems"],
         "stages": stages,
     }
 
