@@ -85,6 +85,18 @@ def classify_node_diagnostic(line):
     return prefix + (':' + reason[1] if reason else ''), amount
 
 
+def encrypted_subscription_ready(subscriptions, peers, senders, sink):
+    """True only when every publisher and the sink know each other's
+    encrypted-topic subscription. Key-binding exchange alone does not prove
+    this: a publish before the sink's subscription propagates fails in
+    gossipsub with no subscribed peers and, without the outbound queue, that
+    observation is definitely unsent and never retried, so warmup/workload
+    messages published early are lost and the drain stage times out."""
+    return all((host, node, sink) in subscriptions
+               and ('host-b', 0, peers[(host, node)]) in subscriptions
+               for host, node in senders)
+
+
 def measurement_class(metadata, local_agents):
     fingerprints = [m.get('host_fingerprint') for m in metadata.values()]
     separate = (len(fingerprints) >= 2 and
@@ -683,6 +695,8 @@ def measure(args):
         c.wait(lambda: all((h, n, sink) in c.bindings and
                           ('host-b', 0, c.peers[(h, n)]) in c.bindings for h, n in senders),
                180, stage='key_binding_exchange')
+        c.wait(lambda: encrypted_subscription_ready(c.subscriptions, c.peers, senders, sink),
+               180, stage='encrypted_subscription')
         # Require actual delivery from every publisher before starting the clock.
         run_id = os.urandom(12).hex()
         warmup = [c.publish(h, n, f'{run_id}-warmup-{i}') for i, (h, n) in enumerate(senders)]
