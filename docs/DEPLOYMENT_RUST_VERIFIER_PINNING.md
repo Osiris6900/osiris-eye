@@ -13,9 +13,9 @@ nothing built the binaries, pinned their digests, or forced
 Python-only while believing Rust was verifying. This closes that gap.
 
 The single source of truth is `config/rust_verifier_bridges.json`
-(10 bridges: paper-signal, attestation, feed-admission, key-custody,
+(11 bridges: paper-signal, attestation, feed-admission, key-custody,
 keyless-archive, p1-trust, paper-broker-gateway, receipt-claim,
-exact-risk, kill-switch). The tool refuses a registry that drifts from
+exact-risk, kill-switch, risk-primitives). The tool refuses a registry that drifts from
 the real cargo manifests, `src/bin/*.rs` sources, or the Python bridge
 modules' env names.
 
