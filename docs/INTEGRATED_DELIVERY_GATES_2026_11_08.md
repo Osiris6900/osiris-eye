@@ -1,5 +1,18 @@
 # Integrated Delivery Gates — verified inventory 2026-11-08
 
+## 2026-12-23 docs/registry sync note (no gate promoted)
+
+Status as of 2026-12-23, `main` @ `cf9726b` (includes
+#830/#831/#834/#835/#836/#837/#838): counts remain **3 Implemented with
+evidence / 14 Partial / 3 Remaining** (T06 independent crypto review,
+T09 feed entitlements, T20 independent paper-only signoff remaining on
+external/human evidence); `live_trading_authorized=false` (PAPER-ONLY).
+The 70-system registry stands at 19 implemented / 51 partial / 0 gap,
+14 keyless sources are registered (`licensed=false`, peer relay
+unauthorized), and 0/33 issues are close-ready. This note is a status
+sync only; it does not rebind `baseline_commit` in
+`docs/release-gate-status.json` or claim any new gate evidence.
+
 ## 2026-12-23 ci-speed pinned-uses refresh (no gate promoted)
 
 The ci-speed workflow pack landed on `main` as `001137c` added 11

@@ -151,9 +151,9 @@ cd crates/risk-kernel && cargo test                   # Rust risk kernel (needs 
 - API + data integration: [docs/DATA_API_INTEGRATION.md](docs/DATA_API_INTEGRATION.md)
 - Keyless pipeline: [docs/KEYLESS_PIPELINE.md](docs/KEYLESS_PIPELINE.md)
 - Paper pipeline: [docs/PAPER_PIPELINE_ACCEPTANCE.md](docs/PAPER_PIPELINE_ACCEPTANCE.md)
-- Current status (main through #827; registry 19/51/0, gates
+- Current status (main through #837 @ `cf9726b`; registry 19/51/0, gates
   3 Implemented / 14 Partial / 3 Remaining, 0/33 issues close-ready):
-  [README.md](README.md#current-status-2026-12-23-main-through-827),
+  [README.md](README.md#current-status-2026-12-23-main-through-837),
   [docs/SYSTEMS_70_MAP.md](docs/SYSTEMS_70_MAP.md),
   [docs/OWNER_DECISIONS_2026_12_23.md](docs/OWNER_DECISIONS_2026_12_23.md)
 - License: AGPL-3.0, see [LICENSE](LICENSE)
