@@ -82,6 +82,11 @@ Staging config validation (`scripts/check_staging_config.py`) also
 refuses Python-only staging: every bridge must be `REQUIRED=1` with a
 pinned binary path and a well-formed SHA-256 present.
 
+For the full operator flow -- bridges plus Ed25519 actor/audit key
+generation, public-key pinning, and one fail-closed preflight -- see
+docs/OPERATOR_DEPLOYMENT_PREFLIGHT.md
+(scripts/operator_deployment_preflight.py provision).
+
 ## Honest limits
 
 - Pinning proves the binary on disk is the binary that was pinned; it
