@@ -1,7 +1,9 @@
 # Issue-close readiness automation
 
 Code for the 33 open issues has largely merged (speed rounds from #716
-through #827 on `main` @ `51fe43b`, 2026-12-23),
+through #837 on `main` @ `32a27e1`, 2026-12-23 ~20:20 IST; 1 PR open:
+#833 paper/data, exact-head CI red 12/13 with `python (core)` failing —
+owned by its team, not merged),
 but **0/33 are close-ready**: every issue still has acceptance items that
 only external evidence can satisfy — a genuine independent second host, an
 independent reviewer, a vendor licence, an owner signoff, or a real
