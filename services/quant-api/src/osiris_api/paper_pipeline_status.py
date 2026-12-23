@@ -2,6 +2,19 @@
 
 Evaluation-only helpers retain their in-process view. Completed pipeline runs
 are durable; their account balances are refreshed from the execution ledger.
+
+The HTTP route exposes paper cash, positions and P&L, so it enforces the
+same server-side RBAC as the dashboard/control-plane reads (#795 gated the
+UI panel; the backend route previously had no auth dependency of its own
+and relied only on the shared ``OSIRIS_API_TOKEN`` middleware, which has
+no notion of roles and let anyone read balances in tokenless
+development): ``research-read`` is required, a ``viewer`` role token gets
+403, anonymous/invalid credentials get 401, and unconfigured RBAC
+(control plane or admin identity) fails closed with 503. ``main.py``
+exempts this exact path from the shared-token middleware so the stronger
+per-role check is the single gate and a role/session credential is never
+mistaken for the shared API token. Paper-only throughout:
+``live_trading_authorized`` stays false and no route submits orders.
 """
 import json
 import math
@@ -12,9 +25,27 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, Request, Response
 
 router = APIRouter()
+
+
+def _require_research_read(request: Request) -> dict:
+    """Control-plane RBAC principal for ``research-read`` (fail closed).
+
+    Imported lazily, mirroring ``advanced_intelligence``: ``control_plane``
+    is mounted by ``main`` after this router, and a module-level import
+    would couple the two routers at import time for no benefit.
+    ``principal`` raises 503 when the control plane / admin identity is
+    not configured, 401 for a missing or invalid credential (including
+    the shared API token, which is not a role), and 403 for a role
+    without the scope (a viewer has only ``read``, never
+    ``research-read``) -- the same contract as ``/admin/paper/status``
+    (``read_research``) and the dashboard reads.
+    """
+    from .control_plane.api import database, principal
+
+    return principal(request, database(), "research-read")
 _lock = Lock()
 _latest = None
 
@@ -233,7 +264,14 @@ def record_paper_workflow(result: dict) -> None:
 
 
 @router.get("/paper/pipeline/status")
-def get_paper_pipeline_status():
+def get_paper_pipeline_status(actor=Depends(_require_research_read),
+                              response: Response = None):
+    # Balances must not be cached by intermediaries or the browser.
+    # ``response`` defaults to None so in-process callers (tests, the
+    # evaluation helpers) can still call this function directly; the
+    # auth dependency only runs through the HTTP route.
+    if response is not None:
+        response.headers["Cache-Control"] = "no-store"
     with _lock:
         fallback = deepcopy(_latest)
         try:

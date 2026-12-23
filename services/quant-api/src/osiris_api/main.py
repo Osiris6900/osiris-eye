@@ -114,7 +114,7 @@ async def require_api_token(request: Request, call_next):
     """Protect API routes when configured; production fails closed without a token."""
     if request.url.path == "/health":
         return await call_next(request)
-    if request.url.path.startswith(
+    if request.url.path == "/paper/pipeline/status" or request.url.path.startswith(
             ("/admin/", "/control-plane/", "/research-lab/gated/",
              "/api/v1/intelligence/dashboard/",
              "/api/v1/intelligence/systems-a/",
@@ -125,7 +125,9 @@ async def require_api_token(request: Request, call_next):
         # so viewer is denied; dashboard sentiment #363 requires the
         # control-plane research-read/research scopes (systems-a routes
         # likewise require research-read), so viewer is
-        # denied there too); exempt them here so their 401/403/503
+        # denied there too; the paper pipeline status route likewise
+        # requires research-read for its paper balances, viewer denied);
+        # exempt them here so their 401/403/503
         # semantics are not masked by the single-token check, and so a
         # role token is never mistaken for the shared API token.  The
         # original /research-lab/* routes and the satellite simulation

@@ -186,17 +186,27 @@ def test_delayed_latest_candle_uses_fresh_contiguous_prior_window(account):
     assert result["reconciliation"]["passed"] is True
 
 
-def test_http_success_uses_same_ledger_for_fill_and_status(account, monkeypatch):
+def test_http_success_uses_same_ledger_for_fill_and_status(account, tmp_path, monkeypatch):
     monkeypatch.setenv("OSIRIS_API_TOKEN", "pipeline-test-token")
     current = datetime.now(timezone.utc)
     client = TestClient(app)
     headers = {"Authorization": "Bearer pipeline-test-token"}
+    status_headers = {"Authorization": "Bearer fixture-analyst-token-acceptance"}
     with patch.object(CoinbasePublicMarketDataAdapter, "fetch_bars", return_value=bars(now=current)):
         response = client.post("/paper/pipeline/run", headers=headers, json={"quantity": "2", "fee": "1"})
         assert response.status_code == 200, response.text
         filled = response.json()
         assert filled["order"]["status"] == "filled"
-        status = client.get("/paper/pipeline/status", headers=headers).json()
+        # Status balances require the research-read role; the shared API
+        # token that authorizes the run POST is not a role. Configure
+        # RBAC only now: a fresh control DB also switches the paper
+        # broker-snapshot check to fail-closed, which is not what this
+        # fill test is exercising.
+        monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+        monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps(
+            {"analyst": "fixture-analyst-token-acceptance"}))
+        assert client.get("/paper/pipeline/status", headers=headers).status_code == 401
+        status = client.get("/paper/pipeline/status", headers=status_headers).json()
         assert status["order"] == "filled"
         assert status["cash"] == filled["account"]["cash"] == "779"
         assert status["positions"] == filled["account"]["positions"]
@@ -205,7 +215,7 @@ def test_http_success_uses_same_ledger_for_fill_and_status(account, monkeypatch)
         replay = client.post("/paper/pipeline/run", headers=headers, json={"quantity": "2", "fee": "1"})
     assert replay.json()["replayed"] is True
     assert replay.json()["account"]["fill_count"] == 1
-    assert client.get("/paper/pipeline/status", headers=headers).json()["risk"] == "halted"
+    assert client.get("/paper/pipeline/status", headers=status_headers).json()["risk"] == "halted"
 
 
 def test_concurrent_control_change_does_not_hide_a_fill_behind_a_blocked_receipt(account):
