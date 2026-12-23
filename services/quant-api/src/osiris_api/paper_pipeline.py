@@ -25,7 +25,7 @@ from . import paper_execution as execution
 from .keyless_connection import provenance as keyless_provenance
 from .market_gateway import MarketDataGateway, MarketDataUnavailable, parse_market_time
 from .paper_pipeline_status import record_pipeline_run
-from .paper_execution_realism import assumption_floor_check
+from .paper_execution_realism import assumption_floor_check, profile_for
 from .paper_workflow import evaluate_paper_workflow
 from .public_market_data import CoinbasePublicMarketDataAdapter, KrakenPublicMarketDataAdapter
 from .research_lab.paper_lineage import attach_lineage
@@ -108,12 +108,15 @@ def _account_result(result: dict) -> dict:
 
 
 def run_paper_pipeline(
-    *, symbol: str = "BTC-USD", quantity: Any = "0.001", fee: Any = "0",
+    *, symbol: str = "BTC-USD", quantity: Any = "0.001", fee: Any = None,
     lookback: int = 3, threshold_bps: Any = "0", strategy_id: str = "momentum-v1",
-    slippage_bps: Any = "0", provider: str = "coinbase", now: datetime | None = None,
+    slippage_bps: Any = None, provider: str = "coinbase", now: datetime | None = None,
 ) -> dict[str, Any]:
     """Execute a bounded, public-data paper cycle against a configured account.
 
+    Unspecified fee/slippage default to the #370 conservative crypto floor
+    (uncalibrated, never zero); an explicit caller value is honoured as an
+    explicit scenario and still flagged when below that floor.
     ``now`` is a library-only deterministic test clock. HTTP always uses UTC wall
     time. Strategy is diagnostic momentum, not a validated profitable model.
     Account cash and all supported symbols use USD. Shorts are refused by the OMS.
@@ -130,9 +133,12 @@ def run_paper_pipeline(
         raise ValueError("invalid_strategy_id")
     if isinstance(lookback, bool) or not isinstance(lookback, int) or not 1 <= lookback <= 60:
         raise ValueError("invalid_strategy_lookback")
-    qty, cost = _decimal(quantity, positive=True), _decimal(fee, positive=False)
+    qty = _decimal(quantity, positive=True)
+    cost = None if fee is None else _decimal(fee, positive=False)
     threshold = _decimal(threshold_bps, positive=False)
-    slippage = _decimal(slippage_bps, positive=False)
+    slippage = (Decimal(profile_for("crypto")["half_spread_floor_bps"])
+                if slippage_bps is None
+                else _decimal(slippage_bps, positive=False))
     if threshold > 10000:
         raise ValueError("invalid_strategy_threshold")
     if slippage > 1000:
@@ -186,6 +192,11 @@ def run_paper_pipeline(
     execution_price = (
         format(Decimal(price) * slip_multiplier, "f") if slippage else price
     )
+    if cost is None:
+        cost = Decimal(assumption_floor_check(
+            asset_class="crypto", fee="0",
+            notional=str(qty * Decimal(execution_price)),
+            slippage_bps=str(slippage))["fee_floor"])
     context = execution.execution_context(
         symbol=symbol, price=execution_price, side=side if side != "HOLD" else "BUY",
         now=decision_time.isoformat(),
@@ -273,6 +284,12 @@ def run_paper_pipeline(
             "feed_provenance": keyless_provenance(f"{provider}-public"),
             "execution_price": execution_price,
             "slippage_bps": str(slippage.normalize()),
+            "fee": str(cost.normalize()),
+            "fee_source": ("conservative_floor_default" if fee is None
+                           else "caller_explicit"),
+            "slippage_source": ("conservative_floor_default"
+                                if slippage_bps is None
+                                else "caller_explicit"),
             "fill_assumption": (
                 "adverse_fixed_bps_from_closed_candle"
                 if slippage else "closed_candle_close_no_slippage"
@@ -304,11 +321,11 @@ class PipelineRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     symbol: str = "BTC-USD"
     quantity: str = "0.001"
-    fee: str = "0"
+    fee: str | None = None
     strategy_id: str = "momentum-v1"
     lookback: int = Field(default=3, ge=1, le=60)
     threshold_bps: str = "0"
-    slippage_bps: str = "0"
+    slippage_bps: str | None = None
     provider: str = "coinbase"
 
 

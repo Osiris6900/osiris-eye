@@ -92,10 +92,19 @@ def _fee(profile: dict[str, Any], notional: Fraction) -> Decimal:
     return fee.quantize(_FEE_QUANTUM, rounding=ROUND_UP)
 
 
+def _ms(value: Any, field: str) -> int | None:
+    if value is None:
+        return None
+    if type(value) is not int or not 0 <= value <= 86_400_000:
+        raise ValueError(f"invalid_{field}")
+    return value
+
+
 def evaluate_scenario(
     *, asset_class: Any, side: Any, quantity: Any, reference_price: Any,
     displayed_depth_quantity: Any = None, available_cash: Any = "0",
     held_quantity: Any = "0", allow_partial: bool = False,
+    book_age_ms: Any = None, latency_ms: Any = None,
 ) -> dict[str, Any]:
     """Evaluate one paper order against the conservative profile.
 
@@ -110,6 +119,8 @@ def evaluate_scenario(
         raise ValueError("invalid_side")
     if type(allow_partial) is not bool:
         raise ValueError("invalid_allow_partial")
+    book_age = _ms(book_age_ms, "book_age_ms")
+    latency = _ms(latency_ms, "latency_ms")
     qty = _decimal(quantity, "quantity", positive=True)
     price = _decimal(reference_price, "reference_price", positive=True)
     cash = _decimal(available_cash, "available_cash")
@@ -126,6 +137,10 @@ def evaluate_scenario(
         "live_execution": False,
         "live_trading_authorized": False,
         "broker_order_submitted": False,
+        "book_age_ms": book_age,
+        "latency_ms": latency,
+        "max_book_age_ms": profile["max_book_age_ms"],
+        "min_latency_ms": profile["min_latency_ms"],
     }
 
     def rejected(reason: str) -> dict[str, Any]:
@@ -135,6 +150,10 @@ def evaluate_scenario(
                 "cash_after": format(cash.normalize(), "f"),
                 "position_after": format(held.normalize(), "f")}
 
+    if book_age is not None and book_age > profile["max_book_age_ms"]:
+        return rejected("book_stale_beyond_profile_max_age")
+    if latency is not None and latency < profile["min_latency_ms"]:
+        return rejected("latency_below_profile_minimum")
     if displayed_depth_quantity is None:
         return rejected("displayed_depth_unknown_fail_closed")
     depth = _decimal(displayed_depth_quantity, "displayed_depth_quantity", positive=True)
@@ -273,6 +292,12 @@ def scenario_order_terms(scenario: Any) -> dict[str, Any]:
     # (A fully self-consistent forgery is still caller-supplied data; this
     # catches inconsistent edits and out-of-profile participation.)
     profile = profile_for(scenario.get("asset_class"))
+    book_age = _ms(scenario.get("book_age_ms"), "book_age_ms")
+    latency = _ms(scenario.get("latency_ms"), "latency_ms")
+    if book_age is not None and book_age > profile["max_book_age_ms"]:
+        raise ValueError("scenario_book_stale_beyond_profile_max_age")
+    if latency is not None and latency < profile["min_latency_ms"]:
+        raise ValueError("scenario_latency_below_profile_minimum")
     notional = _decimal(scenario.get("notional"), "notional", positive=True)
     expected_notional = filled * execution
     if abs(notional - expected_notional) > max(

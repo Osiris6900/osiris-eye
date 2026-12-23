@@ -4,8 +4,16 @@ duplicate/conflicting observations with deterministic reject policy.
 Fail-closed policy (any single defect fails the batch; there is no
 percentage tolerance that lets stale/missing observations through):
 
-- values must be finite non-boolean numbers (huge ints are invalid, never
-  an OverflowError);
+- values must be finite non-boolean positive numbers: these are market
+  observations, so a zero/negative price is invalid, never a pass (huge
+  ints are invalid, never an OverflowError);
+- a repeated observation from the same source for the same symbol at the
+  same instant is a duplicate even under a different id (the same value
+  from a *different* source is corroboration);
+- when records carry integer ``seq``, each (source, symbol) stream must be
+  contiguous and time-monotonic: a sequence gap is a missing observation
+  and fails the batch, counted arithmetically so a huge gap cannot force
+  unbounded work;
 - event times must parse with a timezone, be no older than
   ``max_age_seconds`` and no further in the future than the skew allowance;
 - identities are normalized: ``id``/``seq`` are scoped to their source,
@@ -112,7 +120,7 @@ def _identity(record: dict, source: Optional[str],
 def _outlier_indexes(groups: Dict, z: float) -> set:
     flagged = set()
     for entries in groups.values():
-        if len(entries) < 4:
+        if len(entries) < 3:
             continue
         values = [value for _, value in entries]
         centre = median(values)
@@ -152,6 +160,8 @@ def score(records, as_of: str, max_age_seconds: float = 300.0,
     valid_values = 0
     seen = {}
     observed = {}
+    observed_by_source = {}
+    sequences: Dict = {}
     groups: Dict = {}
     reasons: Dict[int, list] = {}
 
@@ -164,7 +174,7 @@ def score(records, as_of: str, max_age_seconds: float = 300.0,
             flag(index, "invalid_record")
             continue
         value = record.get("value")
-        numeric = _finite_number(value)
+        numeric = _finite_number(value) and value > 0
         if numeric:
             valid_values += 1
         else:
@@ -203,6 +213,18 @@ def score(records, as_of: str, max_age_seconds: float = 300.0,
                     flag(index, "conflict")
             else:
                 observed.setdefault(key, float(value))
+        if symbol is not None and source is not None and parsed is not None:
+            obs_key = (source, symbol, parsed.isoformat())
+            if obs_key in observed_by_source:
+                if "duplicate" not in reasons.get(index, []):
+                    duplicates += 1
+                    flag(index, "duplicate")
+            else:
+                observed_by_source[obs_key] = index
+        seq = record.get("seq")
+        if type(seq) is int and abs(seq) <= 2**63:
+            sequences.setdefault((source or "", symbol or ""), []).append(
+                (seq, index, parsed))
         if numeric:
             groups.setdefault((symbol or "", source or ""), []) \
                 .append((index, float(value)))
@@ -224,6 +246,20 @@ def score(records, as_of: str, max_age_seconds: float = 300.0,
     for index in sorted(outlier_indexes):
         flag(index, "outlier")
 
+    missing_sequences = 0
+    sequence_regressions = 0
+    for entries in sequences.values():
+        ordered = sorted(entries)
+        for (prev_seq, _, prev_time), (seq, index, parsed) in zip(
+                ordered, ordered[1:]):
+            if seq > prev_seq + 1:
+                missing_sequences += seq - prev_seq - 1
+                flag(index, "sequence_gap")
+            if prev_time is not None and parsed is not None \
+                    and parsed < prev_time:
+                sequence_regressions += 1
+                flag(index, "sequence_time_regression")
+
     total = len(records)
     completeness = valid_values / total
     freshness = fresh / total
@@ -231,6 +267,7 @@ def score(records, as_of: str, max_age_seconds: float = 300.0,
         missing_provenance == 0 and missing_identity == 0)
     ok = invalid == 0 and stale == 0 and future == 0 \
         and duplicates == 0 and conflicts == 0 \
+        and missing_sequences == 0 and sequence_regressions == 0 \
         and not outlier_indexes and provenance_ok
     rejections = [{"index": index, "reasons": sorted(set(reasons[index]))}
                   for index in sorted(reasons)
@@ -243,6 +280,8 @@ def score(records, as_of: str, max_age_seconds: float = 300.0,
             "duplicates": duplicates, "conflicts": conflicts,
             "missing_provenance": missing_provenance,
             "missing_identity": missing_identity,
+            "missing_sequences": missing_sequences,
+            "sequence_regressions": sequence_regressions,
             "rejections": rejections,
             "records": total, "live_execution": False,
             "live_trading_authorized": False}

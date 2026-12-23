@@ -27,8 +27,12 @@ def test_single_outlier_cannot_mask_itself_in_small_batch():
 
 
 def test_different_symbol_scales_are_not_pooled():
-    recs = [rec(10.0, id=i) for i in range(10)] + [
-        rec(10000.0, id=10 + i, symbol="BBB") for i in range(10)]
+    # Distinct instants: repeated same-source observations at one instant
+    # are duplicates, which is a different defect than outlier pooling.
+    recs = [rec(10.0, id=i, event_time=f"2026-12-19T00:00:{i:02d}Z")
+            for i in range(10)] + [
+        rec(10000.0, id=10 + i, symbol="BBB",
+            event_time=f"2026-12-19T00:00:{i:02d}Z") for i in range(10)]
     assert quality.score(recs, AS_OF)["pass"]
 
 
