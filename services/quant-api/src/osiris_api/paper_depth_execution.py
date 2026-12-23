@@ -178,6 +178,12 @@ def prepare(conn, order, context):
     account = conn.execute("SELECT * FROM paper_exec_meta WHERE id=1").fetchone()
     if bool(account["kill_switch"]):
         raise ValueError("kill_switch_active")
+    # Same degraded-clock halt as submit/fill/authorize, checked before
+    # the snapshot and mark below are admitted: the shared fill risk
+    # decision would reject the fill anyway, but only after this
+    # prepare step had already written both into the ledger.
+    if not ledger._clock_allows_orders():
+        raise ValueError("clock_degraded")
     if context["risk_service_available"] is not True:
         raise ValueError("risk_service_unavailable")
     if order["state"] not in ledger.OPEN_ORDER_STATES:
