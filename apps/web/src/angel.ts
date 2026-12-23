@@ -1,0 +1,125 @@
+import './angel.css';
+
+/**
+ * Angel interface page logic, extracted from the inline <script> that
+ * used to live in angel.html so the page can ship under the same
+ * build-time Content-Security-Policy as index/admin
+ * (`script-src 'self'`, no 'unsafe-inline'). Read-only public trade
+ * tape display: no orders, no credentials, paper-only.
+ */
+export const ANGEL_TRADE_ENDPOINT =
+  'wss://stream.binance.com:9443/ws/btcusdt@trade';
+
+export interface AngelTrade {
+  price: number;
+  quantity: number;
+}
+
+/** Strictly validate one public trade frame; anything else is dropped. */
+export function parseAngelTrade(data: unknown): AngelTrade | null {
+  if (typeof data !== 'string') return null;
+  let frame: unknown;
+  try {
+    frame = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  if (typeof frame !== 'object' || frame === null) return null;
+  const { e, s, p, q } = frame as Record<string, unknown>;
+  if (e !== 'trade' || s !== 'BTCUSDT') return null;
+  const price = Number(p);
+  const quantity = Number(q);
+  if (!Number.isFinite(price) || price <= 0) return null;
+  if (!Number.isFinite(quantity) || quantity < 0) return null;
+  return { price, quantity };
+}
+
+export function formatAngelPrice(price: number): string {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+  }).format(price);
+}
+
+function initAngelPage(): void {
+  const price = document.getElementById('price');
+  const connection = document.getElementById('connection');
+  const dot = document.getElementById('dot');
+  const age = document.getElementById('age');
+  const canvas = document.getElementById('neural');
+  if (!price || !connection || !dot || !age) return;
+
+  let lastTrade = 0;
+  let intensity = 0;
+  let retry = 1500;
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function connect(): void {
+    connection!.textContent = 'Connecting to public trade feed…';
+    const ws = new WebSocket(ANGEL_TRADE_ENDPOINT);
+    ws.onopen = () => {
+      connection!.textContent = 'Connected · public trade feed';
+      dot!.style.background = '#22c55e';
+      retry = 1500;
+    };
+    ws.onmessage = ({ data }: MessageEvent) => {
+      const trade = parseAngelTrade(data);
+      if (!trade) return;
+      price!.textContent = formatAngelPrice(trade.price);
+      lastTrade = Date.now();
+      intensity = Math.min(1, trade.quantity / 2);
+    };
+    ws.onerror = () => ws.close();
+    ws.onclose = () => {
+      dot!.style.background = '#a55';
+      connection!.textContent = 'Disconnected · retrying';
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(connect, retry);
+      retry = Math.min(30000, retry * 2);
+    };
+  }
+  connect();
+
+  setInterval(() => {
+    age.textContent = lastTrade
+      ? ((Date.now() - lastTrade) / 1000).toFixed(1) + 's'
+      : '—';
+    if (lastTrade && Date.now() - lastTrade > 10000) {
+      dot.style.background = '#eab308';
+      connection.textContent = 'Stale trade feed';
+    }
+  }, 1000);
+
+  if (!(canvas instanceof HTMLCanvasElement)) return;
+  const canvasEl: HTMLCanvasElement = canvas;
+  const ctx = canvasEl.getContext('2d');
+  if (!ctx) return;
+  let phase = 0;
+  function draw(): void {
+    ctx!.clearRect(0, 0, canvasEl.width, canvasEl.height);
+    ctx!.strokeStyle = '#00f7ff';
+    ctx!.lineWidth = 2;
+    ctx!.beginPath();
+    const amplitude = 8 + intensity * 44;
+    for (let x = 0; x < canvasEl.width; x++) {
+      const y =
+        canvasEl.height / 2 +
+        Math.sin(x * 0.045 + phase) *
+          amplitude *
+          Math.sin((Math.PI * x) / canvasEl.width);
+      if (x) ctx!.lineTo(x, y);
+      else ctx!.moveTo(x, y);
+    }
+    ctx!.stroke();
+    phase += 0.04;
+    intensity *= 0.985;
+    requestAnimationFrame(draw);
+  }
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) draw();
+}
+
+// Only auto-start on the angel page itself (elements present), so the
+// pure helpers above stay importable from tests without side effects.
+if (typeof document !== 'undefined' && document.getElementById('price')) {
+  initAngelPage();
+}

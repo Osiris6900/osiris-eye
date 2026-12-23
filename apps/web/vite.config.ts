@@ -47,7 +47,9 @@ export default defineConfig({
     // accidentally embedded values) to anyone who can load the page.
     sourcemap: false,
     rollupOptions: {
-      input: ['index.html', 'admin.html'],
+      // angel.html included so it ships under the same CSP meta above;
+      // its script/style live in src/angel.ts + src/angel.css (no inline).
+      input: ['index.html', 'admin.html', 'angel.html'],
     },
   },
   server: {
