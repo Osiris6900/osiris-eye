@@ -163,13 +163,16 @@
       "code_paths": [
         "services/quant-api/src/osiris_api/market_mechanics_microstructure.py",
         "services/quant-api/src/osiris_api/paper_depth_execution.py",
-        "services/quant-api/src/osiris_api/advanced_systems.py"
+        "services/quant-api/src/osiris_api/advanced_systems.py",
+        "services/quant-api/src/osiris_api/research_lab/order_book_analytics.py",
+        "services/quant-api/src/osiris_api/systems_d_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_market_mechanics_microstructure.py",
-        "services/quant-api/tests/test_paper_depth_execution.py"
+        "services/quant-api/tests/test_paper_depth_execution.py",
+        "services/quant-api/tests/test_systems_d_partial_deepen.py"
       ],
-      "notes": "Displayed-depth diagnostics; no full L2/L3 licensed book.",
+      "notes": "Displayed-depth diagnostics; no full L2/L3 licensed book. Deepened (slice D): order_book_analytics.py microprice, top/cumulative imbalance, bps depth bands, walk-the-book VWAP/slippage; displayed depth only, thresholds uncalibrated, still partial.",
       "paper_only": true,
       "next_blocker": "code"
     },
@@ -180,13 +183,16 @@
       "code_paths": [
         "services/quant-api/src/osiris_api/paper_execution_realism.py",
         "services/quant-api/src/osiris_api/advanced_systems.py",
-        "services/quant-api/src/osiris_api/paper_depth_execution.py"
+        "services/quant-api/src/osiris_api/paper_depth_execution.py",
+        "services/quant-api/src/osiris_api/research_lab/execution_schedule.py",
+        "services/quant-api/src/osiris_api/systems_d_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_paper_execution_realism_370.py",
-        "services/quant-api/tests/test_depth_paper_acceptance.py"
+        "services/quant-api/tests/test_depth_paper_acceptance.py",
+        "services/quant-api/tests/test_systems_d_partial_deepen.py"
       ],
-      "notes": "Partial fills/fees/shortfall simulation; broker realism external (#370).",
+      "notes": "Partial fills/fees/shortfall simulation; broker realism external (#370). Deepened (slice D): execution_schedule.py TWAP/VWAP/POV child-slice planner, exact integer allocation, participation-cap breach flags; expected volumes are caller assertions, broker realism unvalidated, still partial.",
       "paper_only": true,
       "next_blocker": "code"
     },
@@ -285,12 +291,15 @@
       "status": "partial",
       "code_paths": [
         "services/quant-api/src/osiris_api/research_lab/liquidity.py",
-        "services/quant-api/src/osiris_api/prod_services/liquidity_service.py"
+        "services/quant-api/src/osiris_api/prod_services/liquidity_service.py",
+        "services/quant-api/src/osiris_api/research_lab/liquidity_score.py",
+        "services/quant-api/src/osiris_api/systems_d_routes.py"
       ],
       "tests": [
-        "services/quant-api/tests/test_liquidity_intelligence_396.py"
+        "services/quant-api/tests/test_liquidity_intelligence_396.py",
+        "services/quant-api/tests/test_systems_d_partial_deepen.py"
       ],
-      "notes": "Diagnostics (#396); live depth/venue liquidity external.",
+      "notes": "Diagnostics (#396); live depth/venue liquidity external. Deepened (slice D): liquidity_score.py median spread/Amihud, depth coverage, days-to-liquidate, component composite; thresholds uncalibrated, no licensed depth feed, still partial.",
       "paper_only": true,
       "next_blocker": "code"
     },
@@ -301,13 +310,16 @@
       "code_paths": [
         "services/quant-api/src/osiris_api/backtesting.py",
         "services/quant-api/src/osiris_api/phase5_backtesting.py",
-        "services/quant-api/src/osiris_api/research_lab/backtest_integrity.py"
+        "services/quant-api/src/osiris_api/research_lab/backtest_integrity.py",
+        "services/quant-api/src/osiris_api/research_lab/walk_forward.py",
+        "services/quant-api/src/osiris_api/systems_d_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_phase5_backtesting.py",
-        "services/quant-api/tests/test_epic_backtest_integrity_413.py"
+        "services/quant-api/tests/test_epic_backtest_integrity_413.py",
+        "services/quant-api/tests/test_systems_d_partial_deepen.py"
       ],
-      "notes": "Point-in-time/cost integrity partial; licensed history external.",
+      "notes": "Point-in-time/cost integrity partial; licensed history external. Deepened (slice D): walk_forward.py expanding/rolling purged+embargoed fold planner, leakage audit, train/test score decay; licensed history/survivorship unchecked, still partial.",
       "paper_only": true,
       "next_blocker": "code"
     },
