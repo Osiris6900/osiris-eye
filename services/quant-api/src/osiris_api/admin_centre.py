@@ -23,6 +23,7 @@ import math
 import os
 import re
 import sqlite3
+import time
 from collections import deque
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -77,6 +78,17 @@ def authorize(role: Any, action: Any, authenticated: bool = False) -> bool:
 # Per-role bearer tokens from the environment
 
 TOKENS_ENV = "OSIRIS_ADMIN_TOKENS"
+PREVIOUS_TOKENS_ENV = "OSIRIS_ADMIN_TOKENS_PREVIOUS"
+PREVIOUS_EXPIRY_ENV = "OSIRIS_ADMIN_TOKENS_PREVIOUS_EXPIRES_AT"
+# Same cap as the shared-token rotation overlap (auth_floor): a
+# forgotten previous credential must not become a permanent second one.
+MAX_ROTATION_OVERLAP_SECONDS = 7 * 24 * 60 * 60
+# Credentials the admin role tokens must never collapse into (#373/#374):
+# the shared API token and its outgoing rotation predecessor. The
+# shared-token middleware already refuses that reuse, but the admin and
+# control-plane routes are exempt from that middleware, so the
+# separation is enforced here where those routes actually authenticate.
+_SHARED_CREDENTIAL_ENVS = ("OSIRIS_API_TOKEN", "OSIRIS_API_TOKEN_PREVIOUS")
 # Aligned with the paper-signal/integration secrets (>= 16 chars): an
 # 8-character bearer token with no rate limiting is brute-forceable.
 _MIN_TOKEN_LENGTH = 16
@@ -90,34 +102,119 @@ class AdminAuth:
     names to token strings, e.g. ``{"viewer": "...", "operator": "..."}``.
     Malformed configuration, unknown roles, short tokens or a token shared
     between roles all fail closed (``configured`` becomes False and every
-    admin endpoint answers 503)."""
+    admin endpoint answers 503). An outgoing map in
+    ``OSIRIS_ADMIN_TOKENS_PREVIOUS`` is honoured only inside its
+    mandatory, capped expiry window (rotation overlap, #374), and a
+    role token equal to the shared API credential is refused
+    outright so role separation cannot collapse (#373)."""
 
-    def __init__(self, tokens: Mapping[str, str], valid: bool) -> None:
+    def __init__(self, tokens: Mapping[str, str], valid: bool,
+                 previous_tokens: Mapping[str, str] | None = None) -> None:
         self._tokens = dict(tokens)
+        self._previous_tokens = dict(previous_tokens or {})
         self._valid = valid
 
+    @staticmethod
+    def _shared_credentials(env: Mapping[str, str]) -> tuple[bytes, ...]:
+        values = []
+        for name in _SHARED_CREDENTIAL_ENVS:
+            value = env.get(name, "")
+            if isinstance(value, str) and value:
+                values.append(value.encode("utf-8"))
+        return tuple(values)
+
+    @staticmethod
+    def _token_ok(role: Any, token: Any) -> bool:
+        return (
+            isinstance(role, str) and role in PERMISSIONS
+            and isinstance(token, str)
+            and len(token) >= _MIN_TOKEN_LENGTH
+            and not is_weak_token(token)
+            and token.lower() != role
+        )
+
     @classmethod
-    def from_environment(cls, env: Mapping[str, str] | None = None) -> "AdminAuth":
+    def _previous_tokens(cls, env: Mapping[str, str],
+                         current: Mapping[str, str],
+                         shared: tuple[bytes, ...],
+                         now: float) -> dict[str, str]:
+        """Outgoing role tokens honoured during a rotation overlap (#374).
+
+        Mirrors the shared-token overlap: any defect -- malformed JSON,
+        unknown or removed role, weak/short token, a token duplicated
+        across roles, reused as a current token, or shared with the
+        shared API credential -- ignores the whole previous map (fail
+        closed) without blocking the current tokens. The expiry is
+        mandatory and capped, so a forgotten previous map cannot become
+        a permanent second credential set. A role dropped from the
+        current map is never resurrected by its previous token.
+        """
+        raw = env.get(PREVIOUS_TOKENS_ENV, "")
+        if not isinstance(raw, str) or not raw.strip():
+            return {}
+        raw_expiry = env.get(PREVIOUS_EXPIRY_ENV, "")
+        if not isinstance(raw_expiry, str) or not raw_expiry.strip():
+            return {}
+        try:
+            expires_at = float(raw_expiry.strip())
+        except (ValueError, OverflowError):
+            return {}
+        if not math.isfinite(expires_at) or expires_at <= now \
+                or expires_at - now > MAX_ROTATION_OVERLAP_SECONDS:
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            return {}
+        if not isinstance(parsed, dict) or not parsed:
+            return {}
+        current_values = {token.encode("utf-8") for token in current.values()}
+        previous: dict[str, str] = {}
+        seen: set[str] = set()
+        for role, token in parsed.items():
+            if role not in current or not cls._token_ok(role, token) \
+                    or token in seen:
+                return {}
+            encoded = token.encode("utf-8")
+            if encoded in current_values or any(
+                    hmac.compare_digest(encoded, other) for other in shared):
+                return {}
+            seen.add(token)
+            previous[role] = token
+        return previous
+
+    @classmethod
+    def from_environment(cls, env: Mapping[str, str] | None = None,
+                         *, now: float | None = None) -> "AdminAuth":
         env = os.environ if env is None else env
         raw = env.get(TOKENS_ENV, "")
-        if not raw.strip():
+        if not isinstance(raw, str) or not raw.strip():
             return cls({}, False)
         try:
             parsed = json.loads(raw)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, ValueError):
             return cls({}, False)
         if not isinstance(parsed, dict) or not parsed:
             return cls({}, False)
+        shared = cls._shared_credentials(env)
         tokens: dict[str, str] = {}
         seen: set[str] = set()
         for role, token in parsed.items():
-            if role not in PERMISSIONS or not isinstance(token, str):
+            if not cls._token_ok(role, token) or token in seen:
                 return cls({}, False)
-            if len(token) < _MIN_TOKEN_LENGTH or token in seen or is_weak_token(token) or token.lower() == role:
+            if any(hmac.compare_digest(token.encode("utf-8"), other)
+                   for other in shared):
+                # Role separation collapsed into the shared credential:
+                # refuse every admin surface rather than honour it.
                 return cls({}, False)
             seen.add(token)
             tokens[role] = token
-        return cls(tokens, True)
+        moment = time.time() if now is None else now
+        if isinstance(moment, bool) or not isinstance(moment, (int, float)) \
+                or not math.isfinite(moment):
+            return cls(tokens, True)  # no trustworthy clock: no overlap
+        previous = cls._previous_tokens(env, tokens, shared, float(moment))
+        return cls(tokens, True, previous)
 
     @property
     def configured(self) -> bool:
@@ -127,9 +224,15 @@ class AdminAuth:
     def roles(self) -> tuple[str, ...]:
         return tuple(sorted(self._tokens))
 
+    @property
+    def previous_roles(self) -> tuple[str, ...]:
+        """Roles with a live rotation-overlap credential (names only)."""
+        return tuple(sorted(self._previous_tokens))
+
     def secrets(self) -> tuple[str, ...]:
         """Configured token values; used only for redaction scans, never returned."""
-        return tuple(self._tokens.values())
+        return tuple(self._tokens.values()) + tuple(
+            self._previous_tokens.values())
 
     def resolve(self, authorization_header: Any) -> str | None:
         if not self.configured or not isinstance(authorization_header, str):
@@ -137,10 +240,12 @@ class AdminAuth:
         if not authorization_header.startswith("Bearer "):
             return None
         supplied = authorization_header[len("Bearer "):].encode("utf-8", errors="ignore")
-        for role, token in self._tokens.items():
+        matched: str | None = None
+        for role, token in (*self._previous_tokens.items(),
+                            *self._tokens.items()):
             if hmac.compare_digest(supplied, token.encode("utf-8")):
-                return role
-        return None
+                matched = role
+        return matched
 
 
 # ---------------------------------------------------------------------------

@@ -7,11 +7,15 @@ import hashlib
 import json
 import os
 import sqlite3
+import time
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 
 from ..admin_centre import AdminAuth
+from ..auth_throttle import (
+    SHARED_AUTH_THROTTLE, credential_presented, request_peer,
+)
 from ..env_policy import is_development_env
 from .agents import ResearchAgents
 from .coordination import Coordinator
@@ -60,17 +64,35 @@ def principal(
     auth = AdminAuth.from_environment()
     if not auth.configured:
         raise HTTPException(503, "admin_identity_not_configured")
-    config_digest = hashlib.sha256(os.getenv("OSIRIS_ADMIN_TOKENS", "").encode()).hexdigest()
+    # Failed role/session guesses count toward the shared per-peer
+    # lockout (#373); a locked peer is refused even with a correct
+    # credential so the lockout cannot serve as a validity oracle.
+    peer = request_peer(request)
     supplied = request.headers.get("authorization", "")
+    presented = credential_presented(supplied)
+    retry_after = SHARED_AUTH_THROTTLE.retry_after(
+        peer, now=time.time()) if presented else None
+    if retry_after is not None:
+        raise HTTPException(
+            429, "authentication_throttled",
+            headers={"Retry-After": str(max(1, int(retry_after + 0.999)))},
+        )
+    config_digest = hashlib.sha256(os.getenv("OSIRIS_ADMIN_TOKENS", "").encode()).hexdigest()
     if supplied.startswith("Session "):
         try:
             actor = identities(db).session(supplied[8:], config_digest)
+            SHARED_AUTH_THROTTLE.record_success(peer)
         except ValueError:
+            SHARED_AUTH_THROTTLE.record_failure(peer, now=time.time())
             raise HTTPException(401, "invalid_session") from None
     else:
         role = auth.resolve(supplied)
         if role is None:
+            if presented:
+                SHARED_AUTH_THROTTLE.record_failure(peer, now=time.time())
             raise HTTPException(401, "authentication_required")
+        # Credential is valid; scope/MFA denials below are not guesses.
+        SHARED_AUTH_THROTTLE.record_success(peer)
         actor = {
             "role": role,
             "actor": hashlib.sha256(("osiris-role:" + role).encode()).hexdigest(),

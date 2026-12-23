@@ -19,6 +19,7 @@ import logging
 import os
 import secrets
 import stat
+import time
 from collections.abc import Mapping
 from urllib.parse import quote, urlsplit
 
@@ -755,7 +756,9 @@ CREDENTIAL_INVENTORY = (
     ("OSIRIS_KEY_RING_FILE", "file", "versioned key ring file", "keys --action rotate + reencrypt"),
     ("OSIRIS_CONTROL_MASTER_KEY", "value", "legacy identity master key (unrotatable)", "migrate to key ring, then rotate"),
     ("OSIRIS_API_TOKEN", "value", "paper API bearer token", "replace env value; old token stops matching"),
+    ("OSIRIS_API_TOKEN_PREVIOUS", "value", "outgoing API token during rotation overlap", "remove after OSIRIS_API_TOKEN_PREVIOUS_EXPIRES_AT"),
     ("OSIRIS_ADMIN_TOKENS", "value", "per-role admin bearer tokens (JSON)", "replace role token in JSON"),
+    ("OSIRIS_ADMIN_TOKENS_PREVIOUS", "value", "outgoing per-role admin tokens during rotation overlap (JSON)", "remove after OSIRIS_ADMIN_TOKENS_PREVIOUS_EXPIRES_AT"),
     ("OSIRIS_PAPER_WRITER_TOKEN", "value", "paper ledger writer fencing token", "replace env value"),
     ("OSIRIS_INTEGRATION_GATE_SECRET", "value", "integration-gate HMAC secret", "replace env value with signers"),
     ("OSIRIS_OBSERVATION_HMAC_KEY", "value", "paper-signal observation HMAC key", "replace env value with signers"),
@@ -778,23 +781,75 @@ CREDENTIAL_INVENTORY = (
 )
 
 
-def credential_inventory(environ: Mapping[str, str] | None = None) -> dict:
+_ROTATION_PREVIOUS_EXPIRY = {
+    "OSIRIS_API_TOKEN_PREVIOUS": "OSIRIS_API_TOKEN_PREVIOUS_EXPIRES_AT",
+    "OSIRIS_ADMIN_TOKENS_PREVIOUS":
+        "OSIRIS_ADMIN_TOKENS_PREVIOUS_EXPIRES_AT",
+}
+# Rotation overlap cap, aligned with auth_floor/admin_centre.
+_MAX_ROTATION_OVERLAP_SECONDS = 7 * 24 * 60 * 60
+# JSON maps whose individual values are distinct credentials.
+_JSON_CREDENTIAL_MAPS = frozenset(
+    {"OSIRIS_ADMIN_TOKENS", "OSIRIS_ADMIN_TOKENS_PREVIOUS"})
+
+
+def _overlap_valid(env: Mapping[str, str], expiry_env: str,
+                   now: float) -> bool:
+    raw = env.get(expiry_env, "")
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    try:
+        expires_at = float(raw.strip())
+    except (ValueError, OverflowError):
+        return False
+    return (expires_at == expires_at  # not NaN
+            and abs(expires_at) != float("inf")
+            and now < expires_at <= now + _MAX_ROTATION_OVERLAP_SECONDS)
+
+
+def credential_inventory(environ: Mapping[str, str] | None = None,
+                         *, now: float | None = None) -> dict:
     """Presence/placeholder/permissions inventory; values are never returned.
 
     ``fail_closed`` is True when any *configured* entry is a placeholder or
     a key file is group/world-writable or world-readable. Unconfigured
     entries are reported, not treated as failures (paper/ghost mode needs
-    no credentials). This is code-side inventory only: it does not attest
+    no credentials). Two further #374 checks: a rotation-overlap
+    previous credential configured without a valid mandatory capped
+    expiry is a problem (it is ignored by the auth paths, and a
+    forgotten one must be visible), and the same secret material reused
+    under two distinct credential names/roles is reported by label
+    only (``reused_credentials``) -- one leaked value must not unlock
+    two surfaces. This is code-side inventory only: it does not attest
     that the operator rotated anything or that the host disk is encrypted.
     """
     env = os.environ if environ is None else environ
+    moment = time.time() if now is None else now
     rows, problems = [], []
+    material_labels: dict[bytes, list[str]] = {}
     for name, kind, purpose, rotation in CREDENTIAL_INVENTORY:
         raw = env.get(name, "")
+        if not isinstance(raw, str):
+            raw = ""
         row = {"name": name, "kind": kind, "purpose": purpose,
                "rotation": rotation, "configured": bool(raw),
                "status": "not_configured"}
         if raw:
+            if kind == "value":
+                if name in _JSON_CREDENTIAL_MAPS:
+                    try:
+                        parsed = json.loads(raw)
+                    except (ValueError, TypeError):
+                        parsed = None
+                    if isinstance(parsed, dict):
+                        for role, value in parsed.items():
+                            if isinstance(value, str) and len(value) >= 8:
+                                material_labels.setdefault(
+                                    value.encode("utf-8"), []).append(
+                                        f"{name}:{role}")
+                elif len(raw) >= 8 and name != "OSIRIS_KEY_RING":
+                    material_labels.setdefault(
+                        raw.encode("utf-8"), []).append(name)
             if name == "OSIRIS_KEY_RING_FILE":
                 # Key custody is env-only: a configured file source is
                 # refused at load (key_file_refused), so inventory must
@@ -807,6 +862,10 @@ def credential_inventory(environ: Mapping[str, str] | None = None) -> dict:
                     problems.append(name)
                 elif len(raw) < 16:
                     row["status"] = "weak_short"
+                    problems.append(name)
+                elif name in _ROTATION_PREVIOUS_EXPIRY and not _overlap_valid(
+                        env, _ROTATION_PREVIOUS_EXPIRY[name], moment):
+                    row["status"] = "rotation_overlap_invalid"
                     problems.append(name)
                 else:
                     row["status"] = "configured"
@@ -827,6 +886,14 @@ def credential_inventory(environ: Mapping[str, str] | None = None) -> dict:
                     else:
                         row["status"] = "configured"
         rows.append(row)
+    reused = sorted(
+        label for labels in material_labels.values() if len(labels) > 1
+        for label in labels)
+    for label in reused:
+        env_name = label.split(":", 1)[0]
+        if env_name not in problems:
+            problems.append(env_name)
     return {"schema": "osiris.credential-inventory.v1", "entries": rows,
-            "problems": problems, "fail_closed": bool(problems),
+            "problems": problems, "reused_credentials": reused,
+            "fail_closed": bool(problems),
             "values_redacted": True, "live_trading_authorized": False}
