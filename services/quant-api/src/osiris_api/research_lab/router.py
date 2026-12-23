@@ -46,6 +46,33 @@ from . import (distributed_training, hardware_parity, institutional,
                marketplace, platform414, research_agent, strategy_capacity)
 
 router = APIRouter(prefix="/research-lab", tags=["research-lab"])
+
+def _require_research_read(request: Request) -> dict:
+    """Control-plane RBAC principal for ``research-read`` (fail closed).
+
+    Mirrors ``paper_pipeline_status._require_research_read``: imported
+    lazily so this router does not couple to the control plane at
+    import time. ``principal`` raises 503 when the control plane /
+    admin identity is not configured, 401 for a missing or invalid
+    credential (including the shared API token, which is not a role),
+    and 403 for a role without the scope (a viewer has only ``read``,
+    never ``research-read``). Rejections carry ``Cache-Control:
+    no-store`` so a denial is never cached by an intermediary.
+    ``main.py`` exempts these exact GET paths from the shared-token
+    middleware so this per-role check is the single gate; POST routes
+    under the same prefixes keep the shared-token contract.
+    Paper-only: no route here submits orders or enables live trading.
+    """
+    from ..control_plane.api import database, principal
+
+    try:
+        return principal(request, database(), "research-read")
+    except HTTPException as exc:
+        headers = dict(exc.headers or {})
+        headers.setdefault("Cache-Control", "no-store")
+        raise HTTPException(exc.status_code, exc.detail,
+                            headers=headers) from None
+
 _tenants = tenancy.TenantGuard()
 
 # --- Durable storage production wiring -----------------------------------
@@ -381,7 +408,7 @@ def r_attr(p: dict[str, Any] = Body(...)):
 
 
 @router.get("/command/snapshot")
-def r_cmd():
+def r_cmd(actor=Depends(_require_research_read)):
     # No live module registry backs this router; the old handler
     # aggregated hardcoded ok/foundation statuses and always reported
     # healthy. Fail closed as unknown; POST aggregates caller checks.

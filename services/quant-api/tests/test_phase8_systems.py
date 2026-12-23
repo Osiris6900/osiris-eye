@@ -9,6 +9,19 @@ from osiris_api.phase8_systems import (
 
 client = TestClient(app)
 
+_ANALYST = {"Authorization": "Bearer fixture-analyst-token-rbac41"}
+
+
+def _analyst_headers(monkeypatch, tmp_path):
+    """research-read role auth for the RBAC-gated GET routes."""
+    import json as _json
+
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", _json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    return _ANALYST
+
+
 
 def test_lineage_and_backtest_integrity_fail_closed():
     row = {"record_id": "r1", "source": "feed", "license_status": "authorized",
@@ -55,8 +68,8 @@ def test_security_and_workflow_gates():
     assert orchestrate_research_workflow(gates)["live_order_routing_enabled"] is False
 
 
-def test_phase8_routes_and_registry():
-    assert client.get("/platform/modules").json()["count"] == 107
+def test_phase8_routes_and_registry(monkeypatch, tmp_path):
+    assert client.get("/platform/modules", headers=_analyst_headers(monkeypatch, tmp_path)).json()["count"] == 107
     row = {"record_id": "r1", "source": "feed", "license_status": "authorized",
            "event_time": "2026-01-01T10:00:00Z", "available_at": "2026-01-01T10:00:01Z"}
     assert client.post("/platform/data/lineage-audit", json={"records": [row]}).status_code == 200

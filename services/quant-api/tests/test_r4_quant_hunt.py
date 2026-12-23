@@ -14,11 +14,25 @@ from osiris_api.prod_services import liquidity_service
 
 client = TestClient(app, raise_server_exceptions=False)
 
+_ANALYST = {"Authorization": "Bearer fixture-analyst-token-rbac41"}
+
+
+def _analyst_headers(monkeypatch, tmp_path):
+    """research-read role auth for the RBAC-gated GET routes."""
+    import json as _json
+
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", _json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    return _ANALYST
+
+
 
 # --- fabricated health -------------------------------------------------
 
-def test_prod_command_health_get_is_unknown_not_fabricated_ok():
-    response = client.get("/prod-services/command/health")
+def test_prod_command_health_get_is_unknown_not_fabricated_ok(monkeypatch, tmp_path):
+    response = client.get("/prod-services/command/health",
+                          headers=_analyst_headers(monkeypatch, tmp_path))
     assert response.status_code == 503
     body = response.json()
     assert body["overall_status"] == "unknown"
@@ -41,8 +55,9 @@ def test_prod_command_health_post_aggregates_caller_supplied_only():
                        json={"services": []}).status_code == 422
 
 
-def test_research_lab_command_snapshot_get_is_unknown():
-    response = client.get("/research-lab/command/snapshot")
+def test_research_lab_command_snapshot_get_is_unknown(monkeypatch, tmp_path):
+    response = client.get("/research-lab/command/snapshot",
+                          headers=_analyst_headers(monkeypatch, tmp_path))
     assert response.status_code == 503
     assert response.json()["overall_status"] == "unknown"
     ok = client.post("/research-lab/command/snapshot",
@@ -87,7 +102,7 @@ def test_next_open_skips_seeded_christmas_holiday():
     assert out["live_trading_authorized"] is False
 
 
-def test_next_open_fails_closed_outside_coverage_and_unknown_venue():
+def test_next_open_fails_closed_outside_coverage_and_unknown_venue(monkeypatch, tmp_path):
     # Coverage end moves as the seeded calendar is refreshed (#623
     # extended XNYS through 2027); derive the out-of-range date from
     # the calendar itself so the fail-closed assertion stays exact.
@@ -97,14 +112,18 @@ def test_next_open_fails_closed_outside_coverage_and_unknown_venue():
         calendar_service.next_open_day_seeded(coverage_end, "XNYS")
     with pytest.raises(ValueError, match="unavailable"):
         calendar_service.next_open_day_seeded(date(2026, 6, 1), "XXXX")
+    headers = _analyst_headers(monkeypatch, tmp_path)
     response = client.get("/prod-services/calendar/next-open",
-                          params={"exchange": "XNYS", "on": "2026-12-24"})
+                          params={"exchange": "XNYS", "on": "2026-12-24"},
+                          headers=headers)
     assert response.status_code == 200
     assert response.json()["next_open"] == "2026-12-28"
     assert client.get("/prod-services/calendar/next-open",
-                      params={"exchange": "XXXX"}).status_code == 503
+                      params={"exchange": "XXXX"},
+                      headers=headers).status_code == 503
     assert client.get("/prod-services/calendar/next-open",
-                      params={"on": "not-a-date"}).status_code == 422
+                      params={"on": "not-a-date"},
+                      headers=headers).status_code == 422
 
 
 def test_holiday_calendar_json_is_packaged():
@@ -335,6 +354,7 @@ def test_short_bearer_tokens_fail_closed(monkeypatch):
     assert ok.configured is True
 
     monkeypatch.setenv("OSIRIS_API_TOKEN", "short")
-    response = client.get("/platform/modules",
-                          headers={"Authorization": "Bearer short"})
+    response = client.post("/research/portfolio/weights",
+                           json={"volatilities": [0.1, 0.2]},
+                           headers={"Authorization": "Bearer short"})
     assert response.status_code == 503

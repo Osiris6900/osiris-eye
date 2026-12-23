@@ -221,7 +221,12 @@ def test_catalog_get_is_read_only_and_versions_match_across_databases(tmp_path, 
     first = InstrumentMasterStore(str(tmp_path / "one.sqlite3"))
     second = InstrumentMasterStore(str(tmp_path / "two.sqlite3"))
     assert first.ensure_seeded() == second.ensure_seeded()
-    response = CLIENT.get("/market-data/instruments/catalog")
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    response = CLIENT.get(
+        "/market-data/instruments/catalog",
+        headers={"Authorization": "Bearer fixture-analyst-token-rbac41"})
     assert response.status_code == 200
     body = response.json()
     assert body["catalog_version"] == first.catalog_version()

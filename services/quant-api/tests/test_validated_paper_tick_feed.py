@@ -209,26 +209,47 @@ def test_reference_engine_module_was_not_replaced_by_the_benchmark():
     assert not hasattr(engine, "ingest_binary")
 
 
-def test_performance_route_fail_closed_without_claiming_live_trading(monkeypatch):
+def test_performance_route_fail_closed_without_claiming_live_trading(
+        monkeypatch, tmp_path):
+    import json
+
     from fastapi.testclient import TestClient
     from osiris_api.main import app
 
+    # Unconfigured RBAC fails closed (503), even in production with no
+    # shared token: the role gate is the single gate for this GET.
     monkeypatch.setenv("OSIRIS_ENV", "production")
     monkeypatch.delenv("OSIRIS_API_TOKEN", raising=False)
+    monkeypatch.delenv("OSIRIS_ADMIN_TOKENS", raising=False)
+    monkeypatch.delenv("OSIRIS_CONTROL_DB", raising=False)
     assert TestClient(app).get("/api/v1/market-data/performance").status_code == 503
 
+    # Configured RBAC: anonymous and the shared API token are 401 (the
+    # shared token is not a role), a viewer is 403, an analyst reads.
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps({
+        "viewer": "fixture-viewer-token-feed",
+        "analyst": "fixture-analyst-token-feed",
+    }))
     monkeypatch.setenv("OSIRIS_API_TOKEN", "paper-token-fixture")
     assert TestClient(app).get("/api/v1/market-data/performance").status_code == 401
-    allowed = TestClient(app).get(
+    assert TestClient(app).get(
         "/api/v1/market-data/performance",
         headers={"authorization": "Bearer paper-token-fixture"},
+    ).status_code == 401
+    assert TestClient(app).get(
+        "/api/v1/market-data/performance",
+        headers={"authorization": "Bearer fixture-viewer-token-feed"},
+    ).status_code == 403
+    allowed = TestClient(app).get(
+        "/api/v1/market-data/performance",
+        headers={"authorization": "Bearer fixture-analyst-token-feed"},
     )
     assert allowed.status_code == 200
     body = allowed.json()
     assert body["status"] == "paper_only"
     assert body["mode"] == "paper_only"
     assert body["live_trading_authorized"] is False
-
 
 def test_tick_websocket_rejects_missing_token_and_bad_symbol(monkeypatch):
     from fastapi.testclient import TestClient

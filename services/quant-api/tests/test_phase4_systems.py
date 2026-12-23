@@ -4,8 +4,21 @@ from osiris_api.data_store import ResearchStore
 
 client = TestClient(app)
 
-def test_phase4_registry_and_market_data_contracts():
-    assert client.get("/platform/modules").json()["count"] == 107
+_ANALYST = {"Authorization": "Bearer fixture-analyst-token-rbac41"}
+
+
+def _analyst_headers(monkeypatch, tmp_path):
+    """research-read role auth for the RBAC-gated GET routes."""
+    import json as _json
+
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", _json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    return _ANALYST
+
+
+def test_phase4_registry_and_market_data_contracts(monkeypatch, tmp_path):
+    assert client.get("/platform/modules", headers=_analyst_headers(monkeypatch, tmp_path)).json()["count"] == 107
     records = [{"symbol": "abc", "record_key": "abc-1", "event_time": "2026-11-02T10:00:00Z",
                 "available_at": "2026-11-02T10:00:01Z", "bid": 99, "ask": 100, "close": 99.5}]
     audit = client.post("/platform/data/market-batch-audit", json={

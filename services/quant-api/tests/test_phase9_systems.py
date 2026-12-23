@@ -10,6 +10,19 @@ from osiris_api.phase9_systems import (
 
 client = TestClient(app)
 
+_ANALYST = {"Authorization": "Bearer fixture-analyst-token-rbac41"}
+
+
+def _analyst_headers(monkeypatch, tmp_path):
+    """research-read role auth for the RBAC-gated GET routes."""
+    import json as _json
+
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", _json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    return _ANALYST
+
+
 
 def test_global_coverage_counterparty_and_actions():
     coverage = audit_global_instruments([{"instrument_id":"ESZ6","asset_class":"future",
@@ -42,10 +55,10 @@ def test_capacity_derivatives_graph_and_dr():
     assert dr["status"] == "pass" and dr["production_failover_executed"] is False
 
 
-def test_benchmark_metrics_and_routes():
+def test_benchmark_metrics_and_routes(monkeypatch, tmp_path):
     result = benchmark_performance([.1,.0], [.05,.0])
     assert result["active_total_return"] == pytest.approx(.05)
-    assert client.get("/platform/modules").json()["count"] == 107
+    assert client.get("/platform/modules", headers=_analyst_headers(monkeypatch, tmp_path)).json()["count"] == 107
     payloads = [
         ("/platform/instruments/global-coverage", {"instruments":[]}),
         ("/risk/counterparties/concentration", {"exposures":[],"nav":100}),

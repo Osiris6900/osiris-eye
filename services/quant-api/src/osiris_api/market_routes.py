@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from .ibkr_adapter import IBKRPaperMarketDataAdapter, IBKRConfigurationError
 from .market_gateway import MarketDataGateway, MarketDataUnavailable
@@ -24,6 +24,33 @@ from .public_market_data import (
 )
 
 router = APIRouter(tags=["market-data"])
+
+def _require_research_read(request: Request) -> dict:
+    """Control-plane RBAC principal for ``research-read`` (fail closed).
+
+    Mirrors ``paper_pipeline_status._require_research_read``: imported
+    lazily so this router does not couple to the control plane at
+    import time. ``principal`` raises 503 when the control plane /
+    admin identity is not configured, 401 for a missing or invalid
+    credential (including the shared API token, which is not a role),
+    and 403 for a role without the scope (a viewer has only ``read``,
+    never ``research-read``). Rejections carry ``Cache-Control:
+    no-store`` so a denial is never cached by an intermediary.
+    ``main.py`` exempts these exact GET paths from the shared-token
+    middleware so this per-role check is the single gate; POST routes
+    under the same prefixes keep the shared-token contract.
+    Paper-only: no route here submits orders or enables live trading.
+    """
+    from .control_plane.api import database, principal
+
+    try:
+        return principal(request, database(), "research-read")
+    except HTTPException as exc:
+        headers = dict(exc.headers or {})
+        headers.setdefault("Cache-Control", "no-store")
+        raise HTTPException(exc.status_code, exc.detail,
+                            headers=headers) from None
+
 market_data_gateway = MarketDataGateway()
 
 # Public feeds are read-only, require no trading credentials, and can be disabled.
@@ -160,7 +187,7 @@ def _router_for_symbol(symbol: str) -> MultiProviderMarketDataRouter:
 
 
 @router.get("/market-data/asset-classes")
-def market_data_asset_classes():
+def market_data_asset_classes(actor=Depends(_require_research_read)):
     return {
         "asset_classes": list(ASSET_CLASSES), "catalog_persisted": False,
         "exchange_connectivity_verified": False, "live_execution": False,
@@ -179,7 +206,7 @@ def market_data_instruments_audit(payload: dict[str, Any]):
 
 
 @router.get("/market-data/global-coverage")
-def market_data_global_coverage():
+def market_data_global_coverage(actor=Depends(_require_research_read)):
     providers = market_data_gateway.providers()["providers"]
     return {
         "asset_classes": list(ASSET_CLASSES),
@@ -209,7 +236,7 @@ def market_data_global_coverage():
 
 
 @router.get("/market-data/providers")
-def market_data_providers():
+def market_data_providers(actor=Depends(_require_research_read)):
     return market_data_gateway.providers()
 
 
@@ -220,6 +247,7 @@ def market_data_bars(
     start: str = Query(..., min_length=20, max_length=64),
     end: str = Query(..., min_length=20, max_length=64),
     asset_class: str | None = Query(default=None, min_length=1, max_length=32),
+    actor=Depends(_require_research_read),
 ):
     try:
         return market_data_gateway.fetch_bars(provider, symbol, start, end, asset_class=asset_class)
@@ -237,6 +265,7 @@ def market_data_aggregate_bars(
     end: str = Query(..., min_length=20, max_length=64),
     asset_class: str | None = Query(default=None, min_length=1, max_length=32),
     divergence_threshold_bps: float = Query(default=50.0, ge=0, le=10000),
+    actor=Depends(_require_research_read),
 ):
     try:
         aggregator = UniversalMarketDataAggregator(
@@ -253,7 +282,7 @@ def market_data_aggregate_bars(
 
 
 @router.get("/market-data/routing/providers")
-def market_data_routing_providers():
+def market_data_routing_providers(actor=Depends(_require_research_read)):
     configured = _configured_provider_order()
     providers = market_data_gateway.providers()["providers"]
     return {
@@ -275,6 +304,7 @@ def market_data_routed_bars(
     symbol: str = Query(..., min_length=1, max_length=64),
     start: str = Query(..., min_length=20, max_length=64),
     end: str = Query(..., min_length=20, max_length=64),
+    actor=Depends(_require_research_read),
 ):
     try:
         return _router_for_symbol(symbol).fetch_bars(symbol, start, end)
@@ -285,5 +315,5 @@ def market_data_routed_bars(
 
 
 @router.get("/market-data/provider-readiness")
-def market_data_provider_readiness():
+def market_data_provider_readiness(actor=Depends(_require_research_read)):
     return provider_readiness()
