@@ -90,9 +90,11 @@ def evaluate_alt_series(records, *, expected_observations=None) -> Dict:
     if expected_observations is not None and (
             isinstance(expected_observations, bool)
             or not isinstance(expected_observations, int)
-            or expected_observations < len(records)):
+            or not len(records) <= expected_observations
+            <= 10 * MAX_RECORDS):
         raise ValueError(
-            "expected_observations must be an integer >= len(records)")
+            "expected_observations must be an integer in"
+            f" [len(records), {10 * MAX_RECORDS}]")
 
     violations: List[str] = []
     clean_values: List[float] = []
@@ -100,8 +102,12 @@ def evaluate_alt_series(records, *, expected_observations=None) -> Dict:
     ages_hours: List[float] = []
     missing = 0
     for i, record in enumerate(records):
-        if not isinstance(record, dict):
-            violations.append(f"record {i} malformed")
+        if not isinstance(record, dict) or set(record) != {
+                "available_at", "decision_at", "value",
+                "forward_return"}:
+            violations.append(
+                f"record {i} must have exactly available_at/"
+                "decision_at/value/forward_return")
             continue
         available = _parse(record.get("available_at"))
         decision = _parse(record.get("decision_at"))
@@ -139,6 +145,8 @@ def evaluate_alt_series(records, *, expected_observations=None) -> Dict:
             hit_rate = sum(1 for v, r in directional
                            if (v > 0) == (r > 0)) / len(directional)
 
+    if ic is not None and not math.isfinite(ic):
+        ic = None  # overflowed correlation is degenerate, never NaN out
     if violations:
         verdict = "rejected_violations"
     elif n_clean < MIN_CLEAN_FOR_IC:

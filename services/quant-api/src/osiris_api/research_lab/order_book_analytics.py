@@ -93,12 +93,14 @@ def evaluate_order_book(bids, asks, *, trade_quantity=None) -> Dict:
         trade_quantity = _number(trade_quantity, "trade_quantity",
                                  positive=True)
 
-    mid = (best_bid + best_ask) / 2.0
     spread = best_ask - best_bid
+    # Overflow-stable forms: (bid+ask)/2 and the cross-weighted
+    # microprice overflow to inf/NaN for huge-but-finite inputs.
+    mid = best_bid + spread / 2.0
     # Microprice weights each side's price by the opposite side's size:
     # a heavy bid queue pulls fair value toward the ask.
-    microprice = (best_bid * best_ask_qty + best_ask * best_bid_qty) \
-        / (best_bid_qty + best_ask_qty)
+    microprice = best_bid + spread * (
+        best_bid_qty / (best_bid_qty + best_ask_qty))
     bid_depth = sum(q for _, q in bid_levels)
     ask_depth = sum(q for _, q in ask_levels)
     bands = []
@@ -111,6 +113,12 @@ def evaluate_order_book(bids, asks, *, trade_quantity=None) -> Dict:
             "ask_quantity": sum(q for p, q in ask_levels
                                 if p <= mid * (1.0 + fraction)),
         })
+    bid_depth_value = sum(p * q for p, q in bid_levels)
+    ask_depth_value = sum(p * q for p, q in ask_levels)
+    if not all(math.isfinite(v) for v in (
+            mid, spread, microprice, bid_depth, ask_depth,
+            bid_depth_value, ask_depth_value)):
+        raise ValueError("order book result is not finite")
     result: Dict = {
         "system": 9,
         "best_bid": best_bid, "best_ask": best_ask,
@@ -124,8 +132,8 @@ def evaluate_order_book(bids, asks, *, trade_quantity=None) -> Dict:
         "depth_imbalance": (bid_depth - ask_depth) / (bid_depth + ask_depth),
         "bid_levels": len(bid_levels), "ask_levels": len(ask_levels),
         "bid_depth_quantity": bid_depth, "ask_depth_quantity": ask_depth,
-        "bid_depth_value": sum(p * q for p, q in bid_levels),
-        "ask_depth_value": sum(p * q for p, q in ask_levels),
+        "bid_depth_value": bid_depth_value,
+        "ask_depth_value": ask_depth_value,
         "depth_bands": bands,
         "displayed_depth_only": True,
         "licensed_l2_l3_book": False,
@@ -137,6 +145,10 @@ def evaluate_order_book(bids, asks, *, trade_quantity=None) -> Dict:
     if trade_quantity is not None:
         buy = _walk(ask_levels, trade_quantity)
         sell = _walk(bid_levels, trade_quantity)
+        for walk in (buy, sell):
+            if walk["vwap"] is not None \
+                    and not math.isfinite(walk["vwap"]):
+                raise ValueError("walk-the-book result is not finite")
         for walk, sign in ((buy, 1.0), (sell, -1.0)):
             walk["slippage_vs_mid_bps"] = (
                 sign * (walk["vwap"] - mid) / mid * 10_000.0
