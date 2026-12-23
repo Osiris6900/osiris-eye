@@ -1,6 +1,6 @@
 # Systems 1–70 Map (paper-only)
 
-Generated against `main` @ `8b4ac02046916d93ee941c2d655a49795fa2d125`. Machine-readable registry: [`systems_70_registry.json`](systems_70_registry.json). Validator: `services/quant-api/tests/test_systems_70_registry.py`.
+Generated against `main` @ `8b4ac02046916d93ee941c2d655a49795fa2d125`; re-verified 2026-12-23 against `main` @ `51fe43b7f61c20e1afbea84c0c21ea6c95a3d283` (merged through #827) with counts unchanged — systems deepened since the generation point (#801 systems 25/31/46/49, #802 systems 61/63, #804 systems 9/10/16/17, #805 systems 50/51/57/58, #806 systems 14/21/22/48) remain `partial`, no status promoted. Machine-readable registry: [`systems_70_registry.json`](systems_70_registry.json). Validator: `services/quant-api/tests/test_systems_70_registry.py`.
 
 **PAPER-ONLY: `live_trading_authorized=false`.** Status is honest repo evidence only — `implemented` means code+tests exist for paper/research scope, never live-trading, licensed-feed, second-host, or independent-reviewer acceptance. `partial` = foundation/diagnostics or external evidence pending. `gap` = no dedicated module found.
 

@@ -62,9 +62,15 @@ before starting the API (default is a local SQLite file under the API dir).
 
 ## Keyless public data (no API keys, not licensed)
 
-Coinbase/Kraken public candles into a local hash-chained archive.
-Every record carries `licensed=false`, `relay_to_peers_authorized=false`,
-`live_trading_authorized=false` — local research only, never relayed to peers.
+Coinbase/Kraken public candles (the defaults) into a local hash-chained
+archive. 14 keyless sources are registered in total — the defaults plus
+`binance-public`, `stooq-daily`, `bitstamp-public`, `gemini-public`,
+`bybit-public`, `okx-public`, `frankfurter-ecb`, `kucoin-public`,
+`gate-public`, `htx-public`, `bitfinex-public`, and `mexc-public` for
+explicit selection. Every record carries `licensed=false`,
+`relay_to_peers_authorized=false`, `live_trading_authorized=false` —
+own-node local research only, never relayed to peers (owner decision
+2026-12-23: [docs/OWNER_DECISIONS_2026_12_23.md](docs/OWNER_DECISIONS_2026_12_23.md)).
 Details: [docs/KEYLESS_PIPELINE.md](docs/KEYLESS_PIPELINE.md).
 
 ```bash
@@ -145,4 +151,9 @@ cd crates/risk-kernel && cargo test                   # Rust risk kernel (needs 
 - API + data integration: [docs/DATA_API_INTEGRATION.md](docs/DATA_API_INTEGRATION.md)
 - Keyless pipeline: [docs/KEYLESS_PIPELINE.md](docs/KEYLESS_PIPELINE.md)
 - Paper pipeline: [docs/PAPER_PIPELINE_ACCEPTANCE.md](docs/PAPER_PIPELINE_ACCEPTANCE.md)
+- Current status (main through #827; registry 19/51/0, gates
+  3 Implemented / 14 Partial / 3 Remaining, 0/33 issues close-ready):
+  [README.md](README.md#current-status-2026-12-23-main-through-827),
+  [docs/SYSTEMS_70_MAP.md](docs/SYSTEMS_70_MAP.md),
+  [docs/OWNER_DECISIONS_2026_12_23.md](docs/OWNER_DECISIONS_2026_12_23.md)
 - License: AGPL-3.0, see [LICENSE](LICENSE)

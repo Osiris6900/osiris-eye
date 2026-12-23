@@ -60,5 +60,5 @@ rejection-log keys, peer-trust tracking, net-guard connections):
 - Public NAT traversal / DCUtR hole-punching and public relay
   reachability (the public-tunnel relay route remains stopped).
 - Independent reviewer sign-off and vendor feed licences.
-- Gates remain 3 Implemented / 14 Partial / 3 Remaining; 0/37
-  issues close-ready.
+- Gates remain 3 Implemented / 14 Partial / 3 Remaining; 0/33
+  issues close-ready (2026-12-23, main through #827).

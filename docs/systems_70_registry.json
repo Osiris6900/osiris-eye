@@ -1,6 +1,8 @@
 {
   "schema": "osiris-eye.systems-registry/v1",
   "generated_from_main": "8b4ac02046916d93ee941c2d655a49795fa2d125",
+  "reverified_against_main": "51fe43b7f61c20e1afbea84c0c21ea6c95a3d283",
+  "reverified_note": "2026-12-23 docs sync (main through #827): counts unchanged at 19 implemented / 51 partial / 0 gap; systems deepened since generation (#801, #802, #804, #805, #806) remain partial, no status promoted.",
   "paper_only": true,
   "live_trading_authorized": false,
   "total_systems": 70,

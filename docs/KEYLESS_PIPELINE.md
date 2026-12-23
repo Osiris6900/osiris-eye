@@ -7,17 +7,22 @@ Live public ingest → local archive → dashboard, paper-only.
   bounded read-only fetch per provider/symbol through the market gateway's
   public adapters. Default providers are Coinbase and Kraken (the two with
   seeded BTC-USD/ETH-USD mappings); default symbols BTC-USD and ETH-USD.
-  Additional keyless ghost sources are registered for explicit selection
-  (probe, dashboard connections, archive ingest): `bitstamp-public` and
-  `gemini-public` (BTC-USD crypto), `bybit-public` (`BTCUSDT`) and
-  `okx-public` (`BTC-USDT`) — USDT pairs are never conflated with USD —
-  and `frankfurter-ecb` (`EUR-USD`, ECB daily reference rate, not a
-  tradable quote). Expansion sources (live-probed 2026-12-23, explicit
-  selection only): `kucoin-public` and `gate-public` (`BTC-USDT`),
-  `htx-public` and `mexc-public` (`BTCUSDT`), and `bitfinex-public`
-  (`BTC-USD`, a genuine USD pair). Bybit geo-blocks some regions
-  (HTTP 403); that probe
-  fails closed as `keyless_connection_unavailable`, never fake-connected.
+  14 keyless providers are registered in total
+  (`KEYLESS_PROVIDERS` in
+  `services/quant-api/src/osiris_api/keyless_connection.py`): the two
+  defaults above plus, for explicit selection (probe, dashboard
+  connections, archive ingest), `binance-public` (`BTCUSDT`),
+  `stooq-daily` (`SPY.US` daily equity history, not an intraday feed),
+  `bitstamp-public` and `gemini-public` (BTC-USD crypto),
+  `bybit-public` (`BTCUSDT`) and `okx-public` (`BTC-USDT`) — USDT pairs
+  are never conflated with USD — and `frankfurter-ecb` (`EUR-USD`, ECB
+  daily reference rate, not a tradable quote). Expansion sources
+  (live-probed 2026-12-23, explicit selection only): `kucoin-public`
+  and `gate-public` (`BTC-USDT`), `htx-public` and `mexc-public`
+  (`BTCUSDT`), and `bitfinex-public` (`BTC-USD`, a genuine USD pair).
+  Bybit geo-blocks some regions (HTTP 403) and Binance returns HTTP 451
+  in some regions; those probes fail closed as
+  `keyless_connection_unavailable`, never fake-connected.
 - **Archive**: bars append to a local hash-chained JSONL archive
   (`OSIRIS_KEYLESS_ARCHIVE_PATH`, else
   `services/quant-api/data/keyless-archive.jsonl`, mode 0600). Each record
@@ -57,5 +62,10 @@ Live public ingest → local archive → dashboard, paper-only.
 Keyless is **not licensed**: every record and response carries
 `licensed=false`, `vendor_rights_verified=false`,
 `redistribution_authorized=false`, `relay_to_peers_authorized=false` and
-`live_trading_authorized=false`. The archive is local-only research data;
-peer relay/redistribution still requires a vendor licence decision.
+`live_trading_authorized=false`. The archive is local-only research data.
+Per the owner decision of 2026-12-23
+([OWNER_DECISIONS_2026_12_23.md](OWNER_DECISIONS_2026_12_23.md)), the
+network runs on keyless ghost data for the owner's own use with no vendor
+licence purchased, own-node only; peer relay/redistribution would still
+require a real vendor licence and a new decision, and licence-gated
+acceptance items (gate T09) remain unsatisfied.
