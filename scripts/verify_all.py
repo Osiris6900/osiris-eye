@@ -42,6 +42,27 @@ ENGINEERING_CHECKS = [
     ("ci-test-coverage", ["python", "scripts/check_ci_test_coverage.py"], None),
     ("ci-coverage-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_ci_test_coverage.py"], None),
     ("verify-all-planner", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_verify_all.py"], None),
+    # CI-parity: every offline checker ci.yml gates on (and the checker
+    # suites ci.yml runs directly) must also run here, so a local
+    # engineering green cannot hide a CI-only checker failure.
+    # test_verify_all.py ratchets the ci.yml checker half of this.
+    ("secret-scan", ["python", "scripts/scan_committed_secrets.py"], None),
+    ("secret-scan-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_scan_committed_secrets.py"], None),
+    ("action-pinning", ["python", "scripts/check_action_pinning.py"], None),
+    ("action-pinning-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_action_pinning.py"], None),
+    ("workflow-guardrails", ["python", "scripts/check_workflow_guardrails.py"], None),
+    ("workflow-guardrails-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_workflow_guardrails.py"], None),
+    ("reviewer-scope-pack", ["python", "scripts/check_reviewer_scope_pack.py"], None),
+    ("reviewer-scope-pack-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_reviewer_scope_pack.py"], None),
+    ("admin-prototype", ["python", "scripts/check_admin_prototype.py"], None),
+    ("admin-prototype-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_admin_prototype.py"], None),
+    ("integration-ci-targets", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_integration_ci_targets.py"], None),
+    ("ghost-keyless-consistency", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_ghost_keyless_consistency.py"], None),
+    ("integrated-paper-release", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_integrated_paper_release.py"], None),
+    ("market-data-contract", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_market_data_contract.py"], None),
+    ("master-integration", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_master_integration.py"], None),
+    ("operator-permissions", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_operator_permissions.py"], None),
+    ("staging-config", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_staging_config.py"], None),
     ("release-inventory", ["python", "scripts/check_release_gate_status.py"], None),
     ("release-evidence-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_release*.py"], None),
     ("dependency-advisories", ["python", "scripts/scan_dependency_advisories.py", "--check", "docs/P2P_DEPENDENCY_ADVISORIES.json", "--fail-on-vulnerability"], None),
