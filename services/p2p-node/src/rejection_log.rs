@@ -17,7 +17,44 @@
 //! window. The node flushes on the 60s tick and on SIGINT/SIGTERM.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
+
+/// Stored key components are capped at this many bytes; see
+/// [`bounded_component`].
+const MAX_KEY_COMPONENT_BYTES: usize = 256;
+
+/// Unicode format/bidi controls `char::is_control` misses; they reorder
+/// or hide log text. Mirrors the library helper (this module is in the
+/// node binary crate).
+fn is_format_char(ch: char) -> bool {
+    matches!(ch,
+        '\u{00ad}' | '\u{061c}' | '\u{180e}'
+        | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{2069}'
+        | '\u{feff}'
+        | '\u{fff9}'..='\u{fffb}')
+}
+
+/// Bound one stored key component. Oversized values keep a prefix plus a
+/// hash of the full value, so distinct oversized peers/topics stay
+/// distinct entries (plain truncation would merge them and let one
+/// peer's window suppress another's first rejection) while stored state
+/// stays bounded no matter what a caller passes in.
+fn bounded_component(value: &str) -> String {
+    if value.len() <= MAX_KEY_COMPONENT_BYTES {
+        return value.to_owned();
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut hasher);
+    let mut end = 192.min(value.len());
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}#{:016x}", &value[..end], hasher.finish())
+}
 
 pub(crate) const WINDOW: Duration = Duration::from_secs(60);
 pub(crate) const MAX_KEYS: usize = 4096;
@@ -43,7 +80,11 @@ impl RejectionLogThrottle {
         reason: &str,
         now: Instant,
     ) -> Vec<String> {
-        let key = (topic.to_owned(), peer.to_owned(), reason.to_owned());
+        let key = (
+            bounded_component(topic),
+            bounded_component(peer),
+            bounded_component(reason),
+        );
         if let Some(entry) = self.entries.get_mut(&key) {
             if now.saturating_duration_since(entry.last_emit) >= WINDOW {
                 let mut lines = Vec::new();
@@ -132,7 +173,9 @@ impl RejectionLogThrottle {
 pub(crate) fn log_token(value: &str) -> String {
     let token: String = value
         .chars()
-        .filter(|ch| !ch.is_control() && !ch.is_whitespace() && *ch != '=')
+        .filter(|ch| {
+            !ch.is_control() && !ch.is_whitespace() && *ch != '=' && !is_format_char(*ch)
+        })
         .take(256)
         .collect();
     if token.is_empty() {
@@ -502,5 +545,32 @@ mod tests {
             1
         );
         assert_eq!(throttle.entries.len(), 2);
+    }
+
+    #[test]
+    fn oversized_key_components_are_bounded_but_stay_distinct() {
+        let start = Instant::now();
+        let mut throttle = RejectionLogThrottle::default();
+        let peer_a = format!("{}a", "p".repeat(100_000));
+        let peer_b = format!("{}b", "p".repeat(100_000));
+        // Distinct oversized peers each get a visible first line; plain
+        // truncation would have merged them into one suppressed entry.
+        assert_eq!(throttle.rejected("topic", &peer_a, "peer_not_allowed", start).len(), 1);
+        assert_eq!(throttle.rejected("topic", &peer_b, "peer_not_allowed", start).len(), 1);
+        // A repeat of the same oversized peer is still suppressed.
+        assert!(throttle
+            .rejected("topic", &peer_a, "peer_not_allowed", start + Duration::from_secs(1))
+            .is_empty());
+        for key in throttle.entries.keys() {
+            assert!(key.0.len() <= MAX_KEY_COMPONENT_BYTES);
+            assert!(key.1.len() <= MAX_KEY_COMPONENT_BYTES, "stored peer key unbounded");
+            assert!(key.2.len() <= MAX_KEY_COMPONENT_BYTES);
+        }
+    }
+
+    #[test]
+    fn log_token_strips_bidi_and_format_characters() {
+        assert_eq!(log_token("peer\u{202e}evil\u{200b}"), "peerevil");
+        assert_eq!(log_token("\u{feff}\u{2066}"), "invalid");
     }
 }
