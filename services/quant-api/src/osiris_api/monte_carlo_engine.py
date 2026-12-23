@@ -1,0 +1,212 @@
+"""System 22: Monte Carlo & Scenario Simulation (dedicated module).
+
+Three honestly-labelled generators over a paper horizon:
+
+- ``block_bootstrap``: resamples contiguous blocks of caller-
+  supplied returns, preserving short-horizon autocorrelation and
+  fat tails present in that history (and nothing beyond it);
+- ``gaussian``: iid normal returns with caller mu/sigma;
+- ``student_t``: iid scaled Student-t returns (df > 2) for fat
+  tails, with the scale chosen so variance equals sigma^2.
+
+Antithetic variates are available for the parametric generators
+only; requesting them for the bootstrap fails closed rather than
+silently ignoring the flag.  Every run is seed-reproducible and
+reports the Monte Carlo standard error of the mean, terminal
+quantiles, VaR/ES of the terminal loss, ruin probability, and the
+max-drawdown distribution.  A simulation is not a forecast:
+``forecast_or_guarantee`` is always False and the system stays
+partial in the 70-system registry.  Paper-only.
+"""
+from __future__ import annotations
+
+import math
+import random
+from typing import Any
+
+from ._systems_a_common import PAPER_ONLY, finite, integer, mean, series
+
+_MAX_PATH_PERIODS = 2_000_000
+_MODES = ("block_bootstrap", "gaussian", "student_t")
+
+
+def _quantile(sorted_values: list[float], q: float) -> float:
+    pos = q * (len(sorted_values) - 1)
+    lo = math.floor(pos)
+    hi = min(lo + 1, len(sorted_values) - 1)
+    frac = pos - lo
+    return sorted_values[lo] * (1 - frac) + sorted_values[hi] * frac
+
+
+def evaluate_monte_carlo(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be an object")
+    allowed = {"mode", "returns_history", "mu", "sigma", "degrees_of_freedom",
+               "block_length", "periods", "paths", "seed", "antithetic",
+               "drawdown_threshold"}
+    unknown = set(payload) - allowed
+    if unknown:
+        raise ValueError(f"unknown fields: {sorted(unknown)}")
+    mode = payload.get("mode", "block_bootstrap")
+    if mode not in _MODES:
+        raise ValueError(f"mode must be one of {_MODES}")
+    periods = integer(payload.get("periods", 20), "periods", minimum=1)
+    paths = integer(payload.get("paths", 2000), "paths", minimum=100)
+    if periods > 252 or paths > 20_000:
+        raise ValueError("periods must be <= 252 and paths <= 20000")
+    if paths * periods > _MAX_PATH_PERIODS:
+        raise ValueError(f"paths * periods must be <= {_MAX_PATH_PERIODS}")
+    seed = integer(payload.get("seed", 7), "seed")
+    antithetic = payload.get("antithetic", False)
+    if not isinstance(antithetic, bool):
+        raise ValueError("antithetic must be a boolean")
+    if antithetic and mode == "block_bootstrap":
+        raise ValueError("antithetic variates are not defined for "
+                         "block_bootstrap; use a parametric mode")
+    if antithetic and paths % 2:
+        raise ValueError("antithetic requires an even path count")
+    threshold = finite(payload.get("drawdown_threshold", 0.20),
+                       "drawdown_threshold")
+    if not 0.0 < threshold < 1.0:
+        raise ValueError("drawdown_threshold must be in (0, 1)")
+
+    history: list[float] = []
+    mu = sigma = df = 0.0
+    block_length = 1
+    if mode == "block_bootstrap":
+        history = series(payload.get("returns_history"),
+                         "returns_history", min_len=20)
+        if any(r < -1.0 for r in history):
+            raise ValueError("returns_history has a return < -100%")
+        block_length = integer(payload.get("block_length", 5),
+                               "block_length", minimum=1)
+        if block_length > len(history):
+            raise ValueError("block_length must not exceed history length")
+    else:
+        mu = finite(payload.get("mu", 0.0), "mu")
+        sigma = finite(payload.get("sigma"), "sigma")
+        if sigma <= 0:
+            raise ValueError("sigma must be > 0")
+        if mode == "student_t":
+            df = finite(payload.get("degrees_of_freedom", 5.0),
+                        "degrees_of_freedom")
+            if df <= 2.0:
+                raise ValueError("degrees_of_freedom must be > 2 "
+                                 "(finite variance)")
+
+    rng = random.Random(seed)
+
+    def parametric_returns(sign: float,
+                           shocks: list[tuple[float, float]]) -> list[float]:
+        out = []
+        for z, chi in shocks:
+            if mode == "gaussian":
+                out.append(mu + sign * sigma * z)
+            else:
+                # t = z / sqrt(chi2/df); scale so Var = sigma^2.
+                t = sign * z / math.sqrt(chi / df)
+                out.append(mu + sigma * math.sqrt((df - 2.0) / df) * t)
+        return out
+
+    def bootstrap_returns() -> list[float]:
+        out: list[float] = []
+        max_start = len(history) - block_length
+        while len(out) < periods:
+            start = rng.randint(0, max_start)
+            out.extend(history[start:start + block_length])
+        return out[:periods]
+
+    terminal: list[float] = []
+    drawdowns: list[float] = []
+    ruined = 0
+
+    def run_path(returns: list[float]) -> None:
+        nonlocal ruined
+        wealth = peak = 1.0
+        max_dd = 0.0
+        for r in returns:
+            wealth *= max(0.0, 1.0 + r)
+            if wealth == 0.0:
+                max_dd = 1.0
+                break
+            peak = max(peak, wealth)
+            max_dd = max(max_dd, 1.0 - wealth / peak)
+        if wealth == 0.0:
+            ruined += 1
+        terminal.append(wealth - 1.0)
+        drawdowns.append(max_dd)
+
+    if antithetic:
+        for _ in range(paths // 2):
+            shocks = [(rng.gauss(0.0, 1.0),
+                       rng.gammavariate(df / 2.0, 2.0)
+                       if mode == "student_t" else 1.0)
+                      for _ in range(periods)]
+            run_path(parametric_returns(1.0, shocks))
+            run_path(parametric_returns(-1.0, shocks))
+    else:
+        for _ in range(paths):
+            if mode == "block_bootstrap":
+                run_path(bootstrap_returns())
+            else:
+                shocks = [(rng.gauss(0.0, 1.0),
+                           rng.gammavariate(df / 2.0, 2.0)
+                           if mode == "student_t" else 1.0)
+                          for _ in range(periods)]
+                run_path(parametric_returns(1.0, shocks))
+
+    terminal_sorted = sorted(terminal)
+    losses_sorted = sorted(-r for r in terminal)
+    drawdowns_sorted = sorted(drawdowns)
+    mean_terminal = mean(terminal)
+    variance = sum((r - mean_terminal) ** 2 for r in terminal) / (paths - 1)
+
+    def var_es(confidence: float) -> dict[str, float]:
+        var = _quantile(losses_sorted, confidence)
+        tail = [x for x in losses_sorted if x >= var]
+        return {"var": var,
+                "expected_shortfall": max(mean(tail) if tail else var, var)}
+
+    return {
+        "system": 22, **PAPER_ONLY,
+        "mode": mode,
+        "paths": paths,
+        "periods": periods,
+        "seed": seed,
+        "antithetic": antithetic,
+        "block_length": block_length if mode == "block_bootstrap" else None,
+        "history_observations": (len(history)
+                                 if mode == "block_bootstrap" else None),
+        "terminal_return": {
+            "mean": mean_terminal,
+            "mean_standard_error": math.sqrt(variance / paths),
+            "stdev": math.sqrt(variance),
+            "p01": _quantile(terminal_sorted, 0.01),
+            "p05": _quantile(terminal_sorted, 0.05),
+            "p25": _quantile(terminal_sorted, 0.25),
+            "median": _quantile(terminal_sorted, 0.50),
+            "p75": _quantile(terminal_sorted, 0.75),
+            "p95": _quantile(terminal_sorted, 0.95),
+            "p99": _quantile(terminal_sorted, 0.99),
+            "probability_of_loss": (
+                sum(1 for r in terminal if r < 0) / paths),
+        },
+        "terminal_loss_var_es": {"0.9500": var_es(0.95),
+                                 "0.9900": var_es(0.99)},
+        "max_drawdown": {
+            "median": _quantile(drawdowns_sorted, 0.50),
+            "p95": _quantile(drawdowns_sorted, 0.95),
+            "p99": _quantile(drawdowns_sorted, 0.99),
+            "threshold": threshold,
+            "probability_exceeding_threshold": (
+                sum(1 for d in drawdowns if d > threshold) / paths),
+        },
+        "ruin_probability": ruined / paths,
+        "assumption": {
+            "block_bootstrap": "future blocks resemble supplied history",
+            "gaussian": "iid_normal_returns",
+            "student_t": "iid_scaled_student_t_returns",
+        }[mode],
+        "forecast_or_guarantee": False,
+        "calibrated_to_live_market": False,
+    }
