@@ -5,6 +5,7 @@ import { SourceViews } from './SourceViews';
 import { IntelligencePanel } from './IntelligencePanel';
 import { SystemsStatusPanel } from './SystemsStatusPanel';
 import { PaperPipelinePanel } from './PaperPipelinePanel';
+import { ControlPlaneStatusPanel, ExperimentsPanel, IncidentsPanel, JobsPanel, KeylessFreshnessPanel } from './OpsPanels';
 import './dashboardWorkspace.css';
 
 function Panel({ title, children }: { title: string; children: React.ReactNode }) {
@@ -300,6 +301,11 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
         {['Dashboard', 'Global Markets'].includes(page) && <KeylessArchive data={data}/>}
         {page === 'Dashboard' && <Network data={data}/>}
         {page === 'Dashboard' && data.research_access === 'allowed' && <SystemsStatusPanel authorization={authorization}/>}
+        {page === 'Dashboard' && <ControlPlaneStatusPanel authorization={authorization}/>}
+        {['Dashboard', 'Risk Management'].includes(page) && <IncidentsPanel authorization={authorization}/>}
+        {page === 'Dashboard' && data.research_access === 'allowed' && <JobsPanel authorization={authorization}/>}
+        {page === 'Dashboard' && data.research_access === 'allowed' && <ExperimentsPanel authorization={authorization}/>}
+        {['Dashboard', 'Global Markets'].includes(page) && data.research_access === 'allowed' && <KeylessFreshnessPanel authorization={authorization}/>}
         {['Dashboard', 'AI Signals', 'Paper Trading'].includes(page) && <Signals data={data}/>}
       </div>
       {page === 'Paper Trading' && data.research_access === 'allowed' &&
