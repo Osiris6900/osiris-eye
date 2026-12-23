@@ -1074,15 +1074,18 @@
         "services/quant-api/src/osiris_api/control_plane/deployment.py",
         "services/quant-api/src/osiris_api/model_rollback.py",
         "services/quant-api/src/osiris_api/dedicated_systems_routes.py",
-        "services/quant-api/src/osiris_api/dedicated_systems_pipeline.py"
+        "services/quant-api/src/osiris_api/dedicated_systems_pipeline.py",
+        "services/quant-api/src/osiris_api/deployment_rollout_engine.py",
+        "services/quant-api/src/osiris_api/systems_g_61_63_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_model_release_gate.py",
         "services/quant-api/tests/test_deployment_control_384.py",
         "services/quant-api/tests/test_dedicated_systems_b.py",
-        "services/quant-api/tests/test_dedicated_systems_pipeline.py"
+        "services/quant-api/tests/test_dedicated_systems_pipeline.py",
+        "services/quant-api/tests/test_systems_g_61_63_deepen.py"
       ],
-      "notes": "Explicit rollback module (model_rollback.py): shadow compare gate, paper activation, auto-rollback on sustained error/degradation/latency breach, manual rollback, hash-chained audit. Paper-only, production never authorized; partial. Production-wired into unified pipeline dedicated-systems gate (38/58/61 fail-closed pre-trade, 49/56/63 advisory) + dashboard health recording; still partial.",
+      "notes": "Explicit rollback module (model_rollback.py): shadow compare gate, paper activation, auto-rollback on sustained error/degradation/latency breach, manual rollback, hash-chained audit. Paper-only, production never authorized; partial. Production-wired into unified pipeline dedicated-systems gate (38/58/61 fail-closed pre-trade, 49/56/63 advisory) + dashboard health recording; still partial. Deepened (batch G): staged paper-canary rollout engine (Wilson error bound, artifact manifest digest check, schema/migration rollback-possibility gate, non-executable operator-gated rollback plan) + RBAC route; deployed=false always, still partial.",
       "paper_only": true,
       "next_blocker": "code"
     },
@@ -1115,15 +1118,18 @@
         "services/p2p-node/src/net_guard.rs",
         "services/quant-api/src/osiris_api/venue_intelligence.py",
         "services/quant-api/src/osiris_api/dedicated_systems_routes.py",
-        "services/quant-api/src/osiris_api/dedicated_systems_pipeline.py"
+        "services/quant-api/src/osiris_api/dedicated_systems_pipeline.py",
+        "services/quant-api/src/osiris_api/venue_path_engine.py",
+        "services/quant-api/src/osiris_api/systems_g_61_63_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_market_connectivity.py",
         "services/quant-api/tests/test_p2p_local_peer_metrics.py",
         "services/quant-api/tests/test_dedicated_systems_b.py",
-        "services/quant-api/tests/test_dedicated_systems_pipeline.py"
+        "services/quant-api/tests/test_dedicated_systems_pipeline.py",
+        "services/quant-api/tests/test_systems_g_61_63_deepen.py"
       ],
-      "notes": "Dedicated venue-intelligence module (venue_intelligence.py): latency p50/p95, maker/taker fees, depth-aware slippage, fill-quality scoring, fail-closed eligibility, effective-cost ranking; routed=false always. Partial. Production-wired into unified pipeline dedicated-systems gate (38/58/61 fail-closed pre-trade, 49/56/63 advisory) + dashboard health recording; still partial.",
+      "notes": "Dedicated venue-intelligence module (venue_intelligence.py): latency p50/p95, maker/taker fees, depth-aware slippage, fill-quality scoring, fail-closed eligibility, effective-cost ranking; routed=false always. Partial. Production-wired into unified pipeline dedicated-systems gate (38/58/61 fail-closed pre-trade, 49/56/63 advisory) + dashboard health recording; still partial. Deepened (batch G): network-path engine (Dijkstra effective latency with queueing/loss, saturated-edge exclusion, path reliability), venue history EWMA/trend/stability, circuit breaker, capped paper split allocation + RBAC route; routed=false always, still partial.",
       "paper_only": true,
       "next_blocker": "code"
     },
