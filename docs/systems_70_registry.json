@@ -884,13 +884,17 @@
       "code_paths": [
         "services/quant-api/src/osiris_api/admin_centre.py",
         "services/quant-api/src/osiris_api/control_plane/command_centre.py",
-        "apps/web/src/AdminCentre.tsx"
+        "apps/web/src/AdminCentre.tsx",
+        "services/quant-api/src/osiris_api/command_centre_ops.py",
+        "services/quant-api/src/osiris_api/systems_f_routes.py",
+        "services/quant-api/src/osiris_api/_systems_f_common.py"
       ],
       "tests": [
         "services/quant-api/tests/test_command_centre_399.py",
-        "services/quant-api/tests/test_admin_centre_180.py"
+        "services/quant-api/tests/test_admin_centre_180.py",
+        "services/quant-api/tests/test_systems_f_50_51_57_58.py"
       ],
-      "notes": "Operator centre (#399); external ops acceptance partial.",
+      "notes": "Operator centre (#399); external ops acceptance partial. Deepened (command_centre_ops.py): deterministic incident triage/escalation over caller-supplied snapshot - SLA/ack breach, escalation level, severity-weighted score, duplicate grouping, recommended actions never executed; RBAC route. External ops acceptance still partial.",
       "paper_only": true,
       "next_blocker": "code"
     },
@@ -902,13 +906,17 @@
         "services/quant-api/src/osiris_api/operator_health_gate.py",
         "services/quant-api/src/osiris_api/control_plane/observability.py",
         "services/quant-api/src/osiris_api/p2p_local_health.py",
-        "services/quant-api/src/osiris_api/delivery_metrics.py"
+        "services/quant-api/src/osiris_api/delivery_metrics.py",
+        "services/quant-api/src/osiris_api/sre_slo_engine.py",
+        "services/quant-api/src/osiris_api/systems_f_routes.py",
+        "services/quant-api/src/osiris_api/_systems_f_common.py"
       ],
       "tests": [
         "services/quant-api/tests/test_operator_health_gate.py",
-        "services/quant-api/tests/test_delivery_metrics.py"
+        "services/quant-api/tests/test_delivery_metrics.py",
+        "services/quant-api/tests/test_systems_f_50_51_57_58.py"
       ],
-      "notes": "Health/metrics present; production SLO evidence partial.",
+      "notes": "Health/metrics present; production SLO evidence partial. Deepened (sre_slo_engine.py): SLO/error-budget/burn-rate engine with multi-window burn alert levels, nearest-rank latency percentiles, MTTR/MTBF; zero-event windows unknown, never healthy; RBAC route. Production SLO evidence still partial.",
       "paper_only": true,
       "next_blocker": "code"
     },
@@ -1005,13 +1013,17 @@
       "status": "partial",
       "code_paths": [
         "services/quant-api/src/osiris_api/research_lab/causal.py",
-        "services/quant-api/src/osiris_api/research_lab/adversarial.py"
+        "services/quant-api/src/osiris_api/research_lab/adversarial.py",
+        "services/quant-api/src/osiris_api/causal_adversarial_engine.py",
+        "services/quant-api/src/osiris_api/systems_f_routes.py",
+        "services/quant-api/src/osiris_api/_systems_f_common.py"
       ],
       "tests": [
         "services/quant-api/tests/test_epic_causal_415.py",
-        "services/quant-api/tests/test_epic_adversarial_415.py"
+        "services/quant-api/tests/test_epic_adversarial_415.py",
+        "services/quant-api/tests/test_systems_f_50_51_57_58.py"
       ],
-      "notes": "Research diagnostics; validated causal claims not made.",
+      "notes": "Research diagnostics; validated causal claims not made. Deepened (causal_adversarial_engine.py): stratified ATE+SE/CI, Hajek IPW with overlap/ESS diagnostics, E-value sensitivity, L-infinity adversarial margin for linear scores; RBAC route. Diagnostic only, validated causal claims still not made.",
       "paper_only": true,
       "next_blocker": "code"
     },
@@ -1024,14 +1036,18 @@
         "services/quant-api/src/osiris_api/research_lab/hardware_parity.py",
         "services/quant-api/src/osiris_api/formal_verification.py",
         "services/quant-api/src/osiris_api/dedicated_systems_routes.py",
-        "services/quant-api/src/osiris_api/dedicated_systems_pipeline.py"
+        "services/quant-api/src/osiris_api/dedicated_systems_pipeline.py",
+        "services/quant-api/src/osiris_api/invariant_spec_engine.py",
+        "services/quant-api/src/osiris_api/systems_f_routes.py",
+        "services/quant-api/src/osiris_api/_systems_f_common.py"
       ],
       "tests": [
         "services/quant-api/tests/test_epic_invariants_415.py",
         "services/quant-api/tests/test_dedicated_systems_b.py",
-        "services/quant-api/tests/test_dedicated_systems_pipeline.py"
+        "services/quant-api/tests/test_dedicated_systems_pipeline.py",
+        "services/quant-api/tests/test_systems_f_50_51_57_58.py"
       ],
-      "notes": "Stronger verification (formal_verification.py): bounded model checking with transition invariants + counterexample paths for risk/kill-switch machine, property checks over real check_order/pretrade_gate/kill-switch composition. Bounded, not unbounded proof/certification; partial. Production-wired into unified pipeline dedicated-systems gate (38/58/61 fail-closed pre-trade, 49/56/63 advisory) + dashboard health recording; still partial.",
+      "notes": "Stronger verification (formal_verification.py): bounded model checking with transition invariants + counterexample paths for risk/kill-switch machine, property checks over real check_order/pretrade_gate/kill-switch composition. Bounded, not unbounded proof/certification; partial. Production-wired into unified pipeline dedicated-systems gate (38/58/61 fail-closed pre-trade, 49/56/63 advisory) + dashboard health recording; still partial. Deepened (invariant_spec_engine.py): temporal invariant specs over concrete traces (always/never/eventually_within/response_within/monotonic) with counterexample indices and vacuity reported inconclusive, not pass; RBAC route. Bounded trace checking, not unbounded proof/certification; partial.",
       "paper_only": true,
       "next_blocker": "code"
     },
