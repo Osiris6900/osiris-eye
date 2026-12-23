@@ -2,7 +2,7 @@ from typing import Any
 import hmac
 import os
 
-from fastapi import Body, FastAPI, HTTPException, Query, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -114,10 +114,80 @@ async def platform_observability(request: Request, call_next):
     return response
 
 
+# Exact GET paths whose handlers enforce control-plane role RBAC
+# themselves (``research-read``, plus ``security`` for the durable
+# audit verify). The shared-token middleware exempts only these exact
+# paths and only for GET, so POST routes under the same prefixes keep
+# the shared-token contract untouched and a role/session credential is
+# never mistaken for the shared API token. Paper-only throughout;
+# keyless feed labels (licensed=false) are unchanged by this gate.
+_RBAC_GET_PATHS = frozenset({
+    "/market-data/asset-classes",
+    "/market-data/global-coverage",
+    "/market-data/providers",
+    "/market-data/bars",
+    "/market-data/aggregate/bars",
+    "/market-data/routing/providers",
+    "/market-data/routing/bars",
+    "/market-data/provider-readiness",
+    "/market-data/instruments",
+    "/market-data/instruments/catalog",
+    "/market-data/instruments/provider-mappings/resolve",
+    "/market-data/calendars/sessions",
+    "/market-data/calendars/status",
+    "/platform/modules",
+    "/platform/command-center",
+    "/platform/audit/durable-verify",
+    "/data/observations",
+    "/data/market/as-of",
+    "/research-lab/command/snapshot",
+    "/prod-services/command/health",
+    "/prod-services/calendar/next-open",
+    "/api/v1/market-data/performance",
+})
+
+
+def _require_scope(request: Request, scope: str) -> dict:
+    """Control-plane RBAC principal for ``scope`` (fail closed).
+
+    Mirrors ``paper_pipeline_status._require_research_read``: imported
+    lazily so ``main`` does not couple to the control plane at import
+    time. ``principal`` raises 503 when the control plane / admin
+    identity is not configured, 401 for a missing or invalid
+    credential (including the shared API token, which is not a role),
+    and 403 for a role without the scope (a viewer has only ``read``;
+    the ``security`` scope additionally requires an MFA session, so a
+    bare role token is denied there too). Rejections carry
+    ``Cache-Control: no-store``.
+    """
+    from .control_plane.api import database, principal
+
+    try:
+        return principal(request, database(), scope)
+    except HTTPException as exc:
+        headers = dict(exc.headers or {})
+        headers.setdefault("Cache-Control", "no-store")
+        raise HTTPException(exc.status_code, exc.detail,
+                            headers=headers) from None
+
+
+def _require_research_read(request: Request) -> dict:
+    return _require_scope(request, "research-read")
+
+
+def _require_security(request: Request) -> dict:
+    return _require_scope(request, "security")
+
+
 @app.middleware("http")
 async def require_api_token(request: Request, call_next):
     """Protect API routes when configured; production fails closed without a token."""
     if request.url.path == "/health":
+        return await call_next(request)
+    if request.method == "GET" and request.url.path in _RBAC_GET_PATHS:
+        # Exact-path, GET-only exemption: these handlers enforce
+        # fail-closed per-role RBAC (see _RBAC_GET_PATHS); POSTs to
+        # the same paths stay on the shared-token contract below.
         return await call_next(request)
     if request.url.path == "/paper/pipeline/status" or request.url.path.startswith(
             ("/admin/", "/control-plane/", "/research-lab/gated/",
@@ -276,7 +346,7 @@ def health():
 
 
 @app.get("/platform/modules")
-def platform_modules():
+def platform_modules(actor=Depends(_require_research_read)):
     return {"count": len(MODULES), "modules": MODULES,
             "execution_enabled": False}
 
@@ -437,7 +507,7 @@ def phase9_benchmark_performance(p: dict[str, Any] = Body(...)):
 
 
 @app.get("/platform/command-center")
-def command_center():
+def command_center(actor=Depends(_require_research_read)):
     return command_center_snapshot(MODULES)
 
 
@@ -473,7 +543,7 @@ def put_observation(observation: ObservationIn):
 
 @app.get("/data/observations")
 def list_observations(dataset: str = Query(..., min_length=1, max_length=100),
-                      limit: int = Query(100, ge=1, le=1000)):
+                      limit: int = Query(100, ge=1, le=1000), actor=Depends(_require_research_read)):
     return {"dataset": dataset, "records": guarded(store.list, dataset, limit)}
 
 
@@ -692,7 +762,8 @@ def api_market_batch_ingest(p: dict[str, Any] = Body(...)):
 
 @app.get("/data/market/as-of")
 def api_market_as_of(dataset: str = Query(..., min_length=1, max_length=100),
-                     as_of: str = Query(...), limit: int = Query(100, ge=1, le=1000)):
+                     as_of: str = Query(...), limit: int = Query(100, ge=1, le=1000),
+                     actor=Depends(_require_research_read)):
     return {"dataset": dataset, "as_of": as_of, "records": guarded(store.list_as_of, dataset, as_of, limit)}
 
 @app.post("/platform/data/instrument-master-audit")
@@ -860,7 +931,7 @@ def api_phase16_audit_append(p: dict[str, Any] = Body(...)):
 
 
 @app.get("/platform/audit/durable-verify")
-def api_phase16_audit_verify():
+def api_phase16_audit_verify(actor=Depends(_require_security)):
     return durable_audit_store.verify()
 
 

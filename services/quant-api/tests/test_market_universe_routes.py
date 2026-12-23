@@ -5,9 +5,23 @@ from osiris_api.main import app
 
 client = TestClient(app)
 
+_ANALYST = {"Authorization": "Bearer fixture-analyst-token-rbac41"}
 
-def test_market_asset_class_endpoint_exposes_global_taxonomy():
-    response = client.get("/market-data/asset-classes")
+
+def _analyst_headers(monkeypatch, tmp_path):
+    """research-read role auth for the RBAC-gated GET routes."""
+    import json as _json
+
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", _json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    return _ANALYST
+
+
+
+def test_market_asset_class_endpoint_exposes_global_taxonomy(monkeypatch, tmp_path):
+    response = client.get("/market-data/asset-classes",
+                          headers=_analyst_headers(monkeypatch, tmp_path))
     assert response.status_code == 200
     payload = response.json()
     ids = {item["id"] for item in payload["asset_classes"]}

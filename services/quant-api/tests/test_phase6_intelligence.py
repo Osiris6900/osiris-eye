@@ -9,6 +9,19 @@ from osiris_api.phase6_intelligence import (
 
 client = TestClient(app)
 
+_ANALYST = {"Authorization": "Bearer fixture-analyst-token-rbac41"}
+
+
+def _analyst_headers(monkeypatch, tmp_path):
+    """research-read role auth for the RBAC-gated GET routes."""
+    import json as _json
+
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", _json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    return _ANALYST
+
+
 
 def test_walk_forward_uses_chronological_non_overlapping_test_windows():
     result = walk_forward_validation([0.01] * 12, 6, 2)
@@ -43,8 +56,8 @@ def test_macro_and_strategy_triage_are_transparent():
     assert ranked["validated_alpha"] is False
 
 
-def test_phase6_api_contracts_and_validation():
-    assert client.get("/platform/modules").json()["count"] == 107
+def test_phase6_api_contracts_and_validation(monkeypatch, tmp_path):
+    assert client.get("/platform/modules", headers=_analyst_headers(monkeypatch, tmp_path)).json()["count"] == 107
     assert client.post("/research/validation/walk-forward",
                        json={"returns": [0.01] * 10, "train_size": 5, "test_size": 2}).status_code == 200
     risk_response = client.post("/research/portfolio/advanced-risk",

@@ -10,6 +10,19 @@ from osiris_api.phase10_systems import (
 
 client = TestClient(app)
 
+_ANALYST = {"Authorization": "Bearer fixture-analyst-token-rbac41"}
+
+
+def _analyst_headers(monkeypatch, tmp_path):
+    """research-read role auth for the RBAC-gated GET routes."""
+    import json as _json
+
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", _json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    return _ANALYST
+
+
 
 def test_portfolio_risk_and_vendor_fail_closed():
     risk = monitor_portfolio_risk([{"asset": "A", "market_value": 60},
@@ -56,8 +69,8 @@ def test_tca_stress_and_approval_board():
     assert approval["live_deployment_authorized"] is False
 
 
-def test_phase10_routes_and_registry():
-    assert client.get("/platform/modules").json()["count"] == 107
+def test_phase10_routes_and_registry(monkeypatch, tmp_path):
+    assert client.get("/platform/modules", headers=_analyst_headers(monkeypatch, tmp_path)).json()["count"] == 107
     paths = [
         ("/risk/portfolio/real-time-monitor", {"positions": [], "nav": 100}),
         ("/platform/data/vendor-failover-audit", {"feeds": []}),
