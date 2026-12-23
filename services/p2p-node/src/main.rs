@@ -26,6 +26,9 @@ use osiris_p2p_node::delivery_receipt::{
 use osiris_p2p_node::metrics_publish::publish_snapshot;
 use osiris_p2p_node::shadow_advisory::{decode_shadow_advisory, encode_shadow_advisory, AdvisoryDedup, AdvisoryPublishGate, SHADOW_ADVISORY_TOPIC};
 use osiris_p2p_node::convergence::ConvergenceGate;
+use osiris_p2p_node::partition::{
+    NatRelayAction, NatStatus, NatStatusTracker, RelayReservationTracker,
+};
 use osiris_p2p_node::verified_receipt_bridge::VerifiedReceiptBridge;
 use std::{collections::{HashMap, HashSet}, env, error::Error, fs::{self, OpenOptions}, io::{BufRead, BufReader as StdBufReader, Write}, net::SocketAddr, path::PathBuf, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
@@ -2673,6 +2676,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     let mut relay_listeners: HashMap<PeerId, libp2p::core::transport::ListenerId> = HashMap::new();
     let mut active_relay_reservations: HashSet<PeerId> = HashSet::new();
+    // NAT/relay policy: flap-damped autonat verdict plus reservation
+    // liveness (a reservation with no acceptance/renewal confirmation
+    // for 75 minutes is presumed dead and re-requested, not advertised).
+    let mut nat_tracker = NatStatusTracker::new(2);
+    let mut nat_private_stable = false;
+    let mut reservation_tracker = RelayReservationTracker::new(64, 75 * 60 * 1000)
+        .map_err(|reason| -> Box<dyn Error> { reason.into() })?;
     // Unsupported reservation answers cool down for 30 minutes. While that
     // peer stays connected the tick must not redial or repeat listen_on.
     // A disconnected relay is still dialed so a restart can recover.
@@ -3054,6 +3064,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or_default();
+    // Kept for reachability-aware renewal: a partitioned minority
+    // leader must stop renewing instead of fencing itself in forever.
+    let convergence_voter_ids = convergence_voters.clone();
     let mut convergence_gate = match ConvergenceGate::new(
         peer_id.to_string(),
         convergence_cluster,
@@ -3201,8 +3214,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         .duration_since(UNIX_EPOCH)
                         .map(|duration| duration.as_millis() as u64)
                         .unwrap_or_default();
-                    if let Err(reason) = gate.renew(now_ms) {
-                        emit!("convergence_gate_renew_failed reason={reason} scope=same-host");
+                    // Live reachability view: self plus currently
+                    // connected configured voters. A minority partition
+                    // stops renewing after the grace window and the
+                    // lease fences commits (split-brain prevention).
+                    let reachable_voters: Vec<String> = convergence_voter_ids
+                        .iter()
+                        .filter(|voter| {
+                            voter.as_str() == peer_id.to_string()
+                                || voter
+                                    .parse::<PeerId>()
+                                    .map(|voter_peer| swarm.is_connected(&voter_peer))
+                                    .unwrap_or(false)
+                        })
+                        .cloned()
+                        .collect();
+                    if let Err(reason) = gate.renew_with_reachability(now_ms, &reachable_voters) {
+                        emit!("convergence_gate_renew_failed reason={reason} reachable_voters={} scope=same-host independent_hosts_verified=false live_trading_authorized=false", reachable_voters.len());
                     }
                 }
                 for (recipient, message_id) in pending_receipts.expire(Instant::now()) {
@@ -3306,6 +3334,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 relay_reservation_refused.retain(|_, refused_at| {
                     reconnect_now.saturating_duration_since(*refused_at) < RELAY_RESERVATION_COOLDOWN
                 });
+                // Reservations with no acceptance/renewal confirmation
+                // inside the liveness window are presumed dead even if
+                // the relay connection is still up: drop the listener
+                // so the maintain logic below re-requests a fresh one
+                // instead of advertising a dead circuit.
+                let reservation_now_ms = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|duration| duration.as_millis() as u64)
+                    .unwrap_or_default();
+                for stale_peer in reservation_tracker.expire_stale(reservation_now_ms) {
+                    if let Ok(stale_peer_id) = stale_peer.parse::<PeerId>() {
+                        active_relay_reservations.remove(&stale_peer_id);
+                        if let Some(listener) = relay_listeners.remove(&stale_peer_id) {
+                            let _ = swarm.remove_listener(listener);
+                        }
+                        emit!("relay_reservation_stale relay_peer={stale_peer_id} action=re_request scope=same-host");
+                    }
+                }
                 let relay_dial_candidates: Vec<PeerId> = relay_addresses.iter().filter_map(|(relay_peer, _)| {
                     let dial = relay_maintain_action(RelayLinkView {
                         allowed: admits(relay_peer, &trusted_peers, &revoked_peers, &peer_trust),
@@ -3369,9 +3415,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         }
                     }
                 }
-                // No configured relay: ask up to two already-connected,
-                // policy-allowed bootstrap peers for a reservation instead.
-                if auto_relay_enabled && relay_addresses.is_empty() {
+                // No configured relay, or stably behind NAT with every
+                // configured reservation down: ask up to two
+                // already-connected, policy-allowed bootstrap peers for
+                // a reservation instead (NAT fallback).
+                if auto_relay_enabled
+                    && (relay_addresses.is_empty()
+                        || (nat_private_stable && active_relay_reservations.is_empty()))
+                {
                     let mut auto_relay_requests = 0usize;
                     for (bootstrap_peer, address) in &bootstrap_peers {
                         if auto_relay_requests >= 2 { break; }
@@ -3493,6 +3544,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         .map(|(peer, _)| *peer) {
                         relay_listeners.remove(&relay_peer);
                         active_relay_reservations.remove(&relay_peer);
+                        reservation_tracker.forget(&relay_peer.to_string());
                         // A peer that cannot serve reservations must not be
                         // re-dialed every reconnect tick: each attempt opens a
                         // fresh connection, and the churn can starve the
@@ -3588,6 +3640,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         let outcome = peer_trust.note_disconnect(peer_id);
                         record_trust(&mut peer_trust, &mut swarm, &peer_cache, &revoked_peers, peer_id, outcome);
                         active_relay_reservations.remove(&peer_id);
+                        reservation_tracker.forget(&peer_id.to_string());
                         if let Some(listener) = relay_listeners.remove(&peer_id) {
                             let _ = swarm.remove_listener(listener);
                         }
@@ -4257,6 +4310,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         || relay_listeners.contains_key(&relay_peer_id))
                         && admits(&relay_peer_id, &trusted_peers, &revoked_peers, &peer_trust) {
                         active_relay_reservations.insert(relay_peer_id);
+                        let confirmed_ms = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|duration| duration.as_millis() as u64)
+                            .unwrap_or_default();
+                        let _ = reservation_tracker.confirm(&relay_peer_id.to_string(), confirmed_ms);
                         emit!("relay_reservation_accepted=true relay_peer={relay_peer_id} renewal={renewal} active_reservations={}", active_relay_reservations.len());
                     }
                 }
@@ -4268,6 +4326,25 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 }
                 SwarmEvent::Behaviour(BehaviourEvent::Autonat(autonat::Event::StatusChanged { old, new })) => {
                     emit!("autonat_status old={old:?} new={new:?}");
+                    // NAT/relay policy: a stable private verdict with no
+                    // live reservation must obtain one (configured relay
+                    // maintain loop, or bootstrap fallback on the
+                    // reconnect tick); public keeps any reservation as
+                    // fallback. Same-host policy only, not host evidence.
+                    let status = match new {
+                        autonat::NatStatus::Public(_) => NatStatus::Public,
+                        autonat::NatStatus::Private => NatStatus::Private,
+                        autonat::NatStatus::Unknown => NatStatus::Unknown,
+                    };
+                    let action = nat_tracker.observe(status, active_relay_reservations.len());
+                    nat_private_stable = nat_tracker.stable_status() == NatStatus::Private;
+                    let action_label = match action {
+                        NatRelayAction::EnsureRelayReservation => "ensure_relay_reservation",
+                        NatRelayAction::HoldRelayFallback => "hold_relay_fallback",
+                        NatRelayAction::DirectPreferred => "direct_preferred",
+                        NatRelayAction::ProbeNat => "probe_nat",
+                    };
+                    emit!("nat_relay_policy action={action_label} stable_status={:?} active_reservations={} scope=same-host independent_hosts_verified=false live_trading_authorized=false", nat_tracker.stable_status(), active_relay_reservations.len());
                 }
                 SwarmEvent::Behaviour(BehaviourEvent::Autonat(event)) => {
                     emit!("autonat_event={event:?}");
