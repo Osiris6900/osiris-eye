@@ -40,7 +40,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from encrypted_backup import (  # noqa: E402
-    BackupError, MAGIC, load_key, verify_file,
+    BackupError, MAGIC, MAX_BACKUP_BYTES, load_key, verify_file,
 )
 
 SCHEMA = "osiris.encrypted-backup.retention.v1"
@@ -74,6 +74,12 @@ def _scan(directory: Path, key: bytes) -> tuple[list[dict], list[dict]]:
             kept.append({"name": path.name, "reason": "not_a_backup"})
             continue
         info = path.stat()
+        if info.st_size > MAX_BACKUP_BYTES:
+            # Never load an oversized file to verify it, and never
+            # delete what was not verified: keep and report it.
+            kept.append({"name": path.name,
+                         "reason": "unverified:backup_too_large_refusing"})
+            continue
         try:
             result = verify_file(path, key, expect_sqlite=False)
         except BackupError as exc:
@@ -108,14 +114,18 @@ def plan_retention(directory: Path, key: bytes, *, keep_last: int,
     if now.tzinfo is None:
         raise RetentionError("now_must_be_timezone_aware")
     verified, kept_unverified = _scan(directory, key)
-    newest_ids = {row["backup_id"] for row in verified[-keep_last:]}
+    # Keep-last is by row, not by backup_id: two files can carry the
+    # same backup_id (a copy, or a key-rotated twin), and keying on
+    # the id kept every duplicate forever, defeating retention.
+    newest_rows = set(range(max(0, len(verified) - keep_last),
+                            len(verified)))
     keep: list[dict] = []
     delete: list[dict] = []
-    for row in verified:
+    for index, row in enumerate(verified):
         age_days = (now - row["created_at"]).total_seconds() / 86400.0
         # A future-dated backup (clock skew/forgery that still
         # verifies) is kept: age arithmetic must not condemn it.
-        if row["backup_id"] in newest_ids or age_days <= max_age_days:
+        if index in newest_rows or age_days <= max_age_days:
             keep.append(row)
         else:
             delete.append(row)
@@ -133,6 +143,22 @@ def _public(row: dict) -> dict:
 def apply_retention(plan: dict) -> list[str]:
     """Delete planned files, re-checking identity before each unlink."""
     deleted: list[str] = []
+    try:
+        return _apply_retention(plan, deleted)
+    finally:
+        if deleted:
+            # Make the deletions durable, not just visible: a crash
+            # must not resurrect pruned backups (or lose the record
+            # that retention ran) on the recovery path.
+            directory = plan["delete"][0]["path"].parent
+            fd = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+
+def _apply_retention(plan: dict, deleted: list[str]) -> list[str]:
     for row in plan["delete"]:
         path: Path = row["path"]
         try:

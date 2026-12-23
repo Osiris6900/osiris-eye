@@ -413,9 +413,15 @@ class VerifyEncryptedDrArtifactsTests(unittest.TestCase):
             "restored_plaintext_sha256": info["plaintext_sha256"],
             "fills_at_backup": 1, "fills_before_failure": 2,
             "fills_restored": 1,
+            "backup_completed_at_utc": "2026-12-23T00:00:00+00:00",
+            "failure_injected_at_utc": "2026-12-23T00:00:00.020000+00:00",
             "rto_measured_s_local_only": 0.05,
             "rpo_measured_events_local_only": 1,
             "rpo_measured_time_s_local_only": 0.02,
+            "rto_target_s_declared": None,
+            "rpo_target_events_declared": None,
+            "rto_target_met_local_only": None,
+            "rpo_target_met_local_only": None,
             "rto_slo_certified": False, "rpo_slo_certified": False,
             "t18_release_gate_accepted": False,
         }
@@ -474,6 +480,147 @@ class VerifyEncryptedDrArtifactsTests(unittest.TestCase):
         self.report["rto_measured_s_local_only"] = float("nan")
         self._write()
         self.assertTrue(any("rto" in e for e in verify(self.root)))
+
+    def test_extra_promoted_claim_field_rejected(self):
+        # Subset checking let an added promotion claim through.
+        self.report["independent_drill_passed"] = True
+        self._write()
+        self.assertIn("invalid_report_fields", verify(self.root))
+        del self.report["independent_drill_passed"]
+        del self.report["cipher"]  # missing field is also invalid
+        self._write()
+        self.assertIn("invalid_report_fields", verify(self.root))
+
+    def test_target_met_must_agree_with_measured(self):
+        self.report["rto_target_s_declared"] = 0.01  # measured 0.05
+        self.report["rto_target_met_local_only"] = True
+        self._write()
+        self.assertIn("invalid_rto_target_met_local_only",
+                      verify(self.root))
+        self.report["rto_target_met_local_only"] = False
+        self.report["rpo_target_met_local_only"] = True  # no target
+        self._write()
+        self.assertIn("invalid_rpo_target_met_local_only",
+                      verify(self.root))
+
+    def test_rpo_time_must_agree_with_timestamps(self):
+        self.report["rpo_measured_time_s_local_only"] = 999.0
+        self._write()
+        self.assertIn("rpo_time_timestamp_mismatch", verify(self.root))
+        self.report["rpo_measured_time_s_local_only"] = 0.02
+        self.report["failure_injected_at_utc"] = \
+            "2026-12-22T23:59:59+00:00"
+        self._write()
+        self.assertIn("failure_before_backup_completed",
+                      verify(self.root))
+
+    def test_malformed_digest_and_key_id_rejected(self):
+        self.report["backup_plaintext_sha256"] = "not-a-hash"
+        self.report["restored_plaintext_sha256"] = "not-a-hash"
+        self.report["key_id"] = "xyz"
+        self._write()
+        errors = verify(self.root)
+        self.assertIn("invalid_backup_plaintext_sha256", errors)
+        self.assertIn("invalid_key_id", errors)
+
+
+class KeyRotationAndRestoreGuardTests(unittest.TestCase):
+    """#379 rotation preserves identity; future/wrong-source refused."""
+
+    NEW_KEY = bytes(range(32, 64))
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.db = self.root / "ledger.sqlite3"
+        make_sqlite(self.db)
+        self.enc = self.root / "ledger.sqlite3.enc"
+        self.info = backup_file(self.db, self.enc, KEY)
+
+    def test_rotation_preserves_identity_and_age(self):
+        from encrypted_backup import rotate_backup_file
+        rotated = self.root / "rotated.enc"
+        result = rotate_backup_file(self.enc, rotated, KEY, self.NEW_KEY)
+        self.assertTrue(result["identity_preserved"])
+        self.assertFalse(result["independent_hosts_verified"])
+        self.assertFalse(result["live_trading_authorized"])
+        self.assertEqual(result["backup_id"], self.info["backup_id"])
+        self.assertNotEqual(result["old_key_id"], result["new_key_id"])
+        # Old key no longer opens the rotated backup; new key does,
+        # with the original created_at (age not refreshed).
+        with self.assertRaises(BackupError):
+            verify_file(rotated, KEY)
+        info = verify_file(rotated, self.NEW_KEY)
+        self.assertEqual(info["backup_id"], self.info["backup_id"])
+        self.assertEqual(info["source_name"], "ledger.sqlite3")
+        original = verify_file(self.enc, KEY)
+        self.assertEqual(info["backup_created_at_utc"],
+                         original["backup_created_at_utc"])
+        self.assertEqual(info["plaintext_sha256"],
+                         self.info["plaintext_sha256"])
+        # Source untouched; restore under the new key works once, and
+        # the original backup is then a duplicate (same backup_id):
+        # rotation did not re-arm the restore guard.
+        self.assertTrue(verify_file(self.enc, KEY)["verified"])
+        restore_file(rotated, self.root / "restored.sqlite3", self.NEW_KEY)
+        with self.assertRaisesRegex(BackupError, "duplicate_restore"):
+            restore_file(self.enc, self.root / "second.sqlite3", KEY)
+
+    def test_rotation_refuses_same_weak_wrong_and_overwrite(self):
+        from encrypted_backup import rotate_backup_file
+        with self.assertRaisesRegex(BackupError, "same_key"):
+            rotate_backup_file(self.enc, self.root / "a.enc", KEY, KEY)
+        with self.assertRaisesRegex(BackupError, "weak"):
+            rotate_backup_file(self.enc, self.root / "b.enc",
+                               KEY, bytes(32))
+        with self.assertRaises(BackupError):
+            rotate_backup_file(self.enc, self.root / "c.enc",
+                               os.urandom(32), self.NEW_KEY)
+        with self.assertRaisesRegex(BackupError, "destination_exists"):
+            rotate_backup_file(self.enc, self.enc, KEY, self.NEW_KEY)
+        for name in ("a.enc", "b.enc", "c.enc"):
+            self.assertFalse((self.root / name).exists(), name)
+
+    def test_future_dated_backup_refused_no_receipt_poison(self):
+        from datetime import datetime, timedelta, timezone
+        future = encrypt_backup(
+            self.db.read_bytes(), KEY, "ledger.sqlite3",
+            created_at_utc=(datetime.now(timezone.utc)
+                            + timedelta(days=365)).isoformat())
+        bad = self.root / "future.enc"
+        bad.write_bytes(future)
+        dest = self.root / "future-restored.sqlite3"
+        with self.assertRaisesRegex(BackupError, "created_in_future"):
+            restore_file(bad, dest, KEY)
+        self.assertFalse(dest.exists())
+        self.assertEqual(list(self.root.glob(RECEIPT_PREFIX + "*.json")),
+                         [])
+        # The genuine backup still restores afterwards (not "stale").
+        restore_file(self.enc, self.root / "ok.sqlite3", KEY)
+
+    def test_expect_source_name_guard(self):
+        with self.assertRaisesRegex(BackupError, "source_name_mismatch"):
+            restore_file(self.enc, self.root / "x.sqlite3", KEY,
+                         expect_source_name="research_lab.sqlite3")
+        self.assertFalse((self.root / "x.sqlite3").exists())
+        with self.assertRaisesRegex(BackupError, "source_name_mismatch"):
+            verify_file(self.enc, KEY,
+                        expect_source_name="research_lab.sqlite3")
+        restore_file(self.enc, self.root / "y.sqlite3", KEY,
+                     expect_source_name="ledger.sqlite3")
+
+    def test_oversized_backup_refused_before_decrypt(self):
+        from encrypted_backup import MAX_BACKUP_BYTES
+        big = self.root / "big.enc"
+        with big.open("wb") as handle:  # sparse, no real 1 GiB write
+            handle.write(MAGIC)
+            handle.truncate(MAX_BACKUP_BYTES + 1)
+        with self.assertRaisesRegex(BackupError, "backup_too_large"):
+            verify_file(big, KEY)
+        with self.assertRaisesRegex(BackupError, "backup_too_large"):
+            restore_file(big, self.root / "big.sqlite3", KEY)
+        self.assertFalse((self.root / "big.sqlite3").exists())
 
 
 class ShellHarnessTests(unittest.TestCase):
@@ -583,6 +730,20 @@ class BackupRetentionFreshnessTests(unittest.TestCase):
         ok = freshness(self.root, KEY, rpo_max_age_seconds=86400,
                        now=self.now)
         self.assertTrue(ok["fresh"])
+
+    def test_duplicate_backup_id_copies_are_prunable(self):
+        # Keep-last keyed on backup_id kept every duplicate forever.
+        from backup_retention import apply_retention, plan_retention
+        original = self._backup("a-dup.enc", 90)
+        (self.root / "b-dup.enc").write_bytes(original.read_bytes())
+        plan = plan_retention(self.root, KEY, keep_last=1,
+                              max_age_days=30, now=self.now)
+        # Exactly one copy (the keep-last row) survives; keying
+        # keep-last on backup_id kept both duplicates forever.
+        self.assertEqual({r["name"] for r in plan["delete"]},
+                         {"a-dup.enc"})
+        apply_retention(plan)
+        self.assertTrue((self.root / "b-dup.enc").exists())
 
     def test_freshness_no_verified_backup_fails_closed(self):
         from backup_retention import freshness
