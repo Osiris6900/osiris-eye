@@ -118,6 +118,7 @@ async def require_api_token(request: Request, call_next):
             ("/admin/", "/control-plane/", "/research-lab/gated/",
              "/api/v1/intelligence/dashboard/",
              "/api/v1/intelligence/systems-a/",
+             "/api/v1/intelligence/systems-f/",
              "/api/v1/intelligence/sentiment/")):
         # These routers enforce their own fail-closed per-role RBAC
         # (admin #180; research-lab gated routes require read_research,
@@ -1001,6 +1002,8 @@ from .systems_e_routes import router as systems_e_router
 app.include_router(systems_e_router)
 from .systems_d_routes import router as systems_d_router
 app.include_router(systems_d_router)
+from .systems_f_routes import router as systems_f_router
+app.include_router(systems_f_router)
 
 
 # Paper-only market tick ingestion; no external feed connection or order execution.
