@@ -76,25 +76,31 @@ _PENDING_REASON = (
     "offline suite verified passing 2026-12-22; workflow wiring "
     "pending .github/workflows push permission"
 )
+_VERIFY_ALL_REASON = (
+    "offline suite exercised by the verify_all.py engineering profile; "
+    "direct workflow step pending .github/workflows push permission"
+)
 PENDING_WORKFLOW_WIRING = {
     "scripts/test_check_second_host_matrix_evidence.py": (
         "executed transitively in ci.yml python job via "
-        "test_p2p_multihost_classification.py; direct workflow step "
+        "test_p2p_multihost_classification.py and by the verify_all.py "
+        "engineering profile; direct workflow step "
         "pending .github/workflows push permission, see "
         "docs/CI_WORKFLOW_WIRING_PENDING.md"
     ),
     "scripts/test_encrypted_backup_dr.py": (
         "executed transitively in ci.yml python job via "
         "run_paper_service_dr_exercise.py (with the encrypted DR drill + "
-        "artifact verifier); direct workflow step pending "
+        "artifact verifier) and by the verify_all.py engineering "
+        "profile; direct workflow step pending "
         ".github/workflows push permission, see "
         "docs/CI_WORKFLOW_WIRING_PENDING.md"
     ),
-    "scripts/test_generate_release_sbom.py": _PENDING_REASON,
-    "scripts/test_reproducible_release_build.py": _PENDING_REASON,
-    "scripts/test_token_rotation.py": _PENDING_REASON,
-    "scripts/test_check_second_host_evidence.py": _PENDING_REASON,
-    "scripts/test_host_auto_evidence.py": _PENDING_REASON,
+    "scripts/test_generate_release_sbom.py": _VERIFY_ALL_REASON,
+    "scripts/test_reproducible_release_build.py": _VERIFY_ALL_REASON,
+    "scripts/test_token_rotation.py": _VERIFY_ALL_REASON,
+    "scripts/test_check_second_host_evidence.py": _VERIFY_ALL_REASON,
+    "scripts/test_host_auto_evidence.py": _VERIFY_ALL_REASON,
     "scripts/test_network_bootstrap.py": (
         "offline suite verified passing 2026-12-22 and exercised by the "
         "verify_all.py engineering profile (network-bootstrap check); "
@@ -107,15 +113,15 @@ PENDING_WORKFLOW_WIRING = {
         "direct workflow step pending .github/workflows push permission, "
         "see docs/CI_WORKFLOW_WIRING_PENDING.md"
     ),
-    "scripts/test_master_integration_preflight.py": _PENDING_REASON,
-    "scripts/test_verify_paper_service_dr_artifacts.py": _PENDING_REASON,
+    "scripts/test_master_integration_preflight.py": _VERIFY_ALL_REASON,
+    "scripts/test_verify_paper_service_dr_artifacts.py": _VERIFY_ALL_REASON,
     "scripts/test_p2p_sustained_relay_receipts.py": (
         "same-host multi-process harness executed transitively in "
         "ci.yml rust job via test_p2p_core_relay_e2ee.py; direct "
         "workflow step pending .github/workflows push permission, see "
         "docs/CI_WORKFLOW_WIRING_PENDING.md"
     ),
-    "scripts/test_paper_demo.py": _PENDING_REASON,
+    "scripts/test_paper_demo.py": _VERIFY_ALL_REASON,
     "scripts/test_p2p_outbound_queue.py": (
         "real-process definitely-unsent recovery exercise verified passing "
         "locally 2026-12-23 and exercised by the verify_all.py engineering "
@@ -135,6 +141,12 @@ PENDING_WORKFLOW_WIRING = {
         "verify_all.py engineering profile (gate-ghost-keyless check); "
         "direct workflow step pending .github/workflows push permission, "
         "see docs/GATE_GHOST_KEYLESS.md"
+    ),
+    "scripts/test_refresh_exchange_calendar.py": (
+        "CLI suite for the previously unwired "
+        "refresh_exchange_calendar.py entrypoint, exercised by the "
+        "verify_all.py engineering profile; direct workflow step "
+        "pending .github/workflows push permission"
     ),
 }
 

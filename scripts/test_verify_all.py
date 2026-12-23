@@ -26,12 +26,40 @@ class VerifyAllTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(SCRIPT), "--profile", "engineering"],
                                 cwd=ROOT, capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        for name in ("rust-native", "native-process", "peer-receipts", "outbound-recovery", "browser", "recovery-intakes", "local-paper-service-dr"):
+        for name in ("rust-native", "native-process", "peer-receipts", "outbound-recovery", "browser", "recovery-intakes", "local-paper-service-dr", "second-host-evidence", "encrypted-backup-dr", "paper-demo", "exchange-calendar-refresh"):
             self.assertIn("PLAN " + name + ":", result.stdout)
         self.assertNotIn("PLAN release-strict:", result.stdout)
         for name in ("dependency-advisories", "python-lock", "license-provenance"):
             self.assertIn("PLAN " + name + ":", result.stdout)
         self.assertIn("--junitxml", result.stdout)
+
+    def test_every_pending_suite_is_wired_or_explicitly_excluded(self):
+        # Ratchet: a suite registered PENDING_WORKFLOW_WIRING (no direct
+        # ci.yml step yet) must not also be unwired in verify_all. It is
+        # either an engineering-profile command or a named exclusion with
+        # a reason in PENDING_SUITE_EXCLUSIONS -- never silently neither,
+        # and never both (a stale exclusion would hide real wiring).
+        module = load_module()
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import check_ci_test_coverage as coverage
+        wired = {
+            Path(part).name
+            for _name, command, _cwd in module.ENGINEERING_CHECKS
+            for part in command if Path(part).name.startswith("test_")
+        }
+        for rel in sorted(coverage.PENDING_WORKFLOW_WIRING):
+            name = Path(rel).name
+            with self.subTest(suite=rel):
+                self.assertNotEqual(
+                    name in wired, rel in module.PENDING_SUITE_EXCLUSIONS,
+                    f"{rel} must be exactly one of verify_all-wired or "
+                    "explicitly excluded")
+        for rel, reason in module.PENDING_SUITE_EXCLUSIONS.items():
+            with self.subTest(exclusion=rel):
+                self.assertIn(rel, coverage.PENDING_WORKFLOW_WIRING)
+                self.assertTrue(reason.strip())
+        names = [name for name, _c, _cwd in module.ENGINEERING_CHECKS]
+        self.assertEqual(len(names), len(set(names)), "duplicate check name")
 
     def test_both_profiles_exercise_release_evidence_contracts(self):
         module = load_module()
