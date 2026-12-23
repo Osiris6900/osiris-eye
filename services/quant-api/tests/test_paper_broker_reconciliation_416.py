@@ -12,6 +12,9 @@ from osiris_api.control_plane.broker import validate_broker_snapshot
 from osiris_api.control_plane.database import Database, digest
 from osiris_api.control_plane.vendors import HttpJson
 from osiris_api.main import app
+
+# Paper execution GETs require research-read RBAC; viewer is denied.
+ANALYST = {"Authorization": "Bearer " + "fixture-analyst-token-rbac41"}
 from osiris_api.paper_execution import (
     BROKER_BOOK_SCHEMA,
     LIVE_EXECUTION_ENABLED,
@@ -467,7 +470,14 @@ def test_routes_reject_caller_numbers_and_empty_body_uses_the_book(db, tmp_path,
     assert ran.status_code == 200
     assert ran.json()["status"] == "clean"
     assert ran.json()["new_risk_allowed"] is True
-    replay = client.get("/paper/execution/broker-reconcile")
+    # The history GET requires research-read RBAC; configure it only
+    # now so the POST reconciliations above keep their unconfigured
+    # control-store contract.
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control-rbac.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    Database(str(tmp_path / "control-rbac.sqlite3"))
+    replay = client.get("/paper/execution/broker-reconcile", headers=ANALYST)
     assert replay.status_code == 200
     assert replay.json()[0]["payload"]["status"] == "clean"
     assert replay.json()[0]["payload"]["live_trading_authorized"] is False

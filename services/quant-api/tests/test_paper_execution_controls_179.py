@@ -1,10 +1,14 @@
 """End-to-end paper execution failures. Live broker routing stays disabled."""
+import json
 import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 
 from osiris_api.main import app
+
+# Paper execution GETs require research-read RBAC; viewer is denied.
+ANALYST = {"Authorization": "Bearer " + "fixture-analyst-token-rbac41"}
 from osiris_api.paper_execution import (
     initialize_paper_account,
     reconcile,
@@ -27,6 +31,14 @@ STALE = "2026-11-08T14:00:00+00:00"
 def db(tmp_path, monkeypatch):
     path = tmp_path / "paper-exec.sqlite3"
     monkeypatch.setenv("OSIRIS_PAPER_EXECUTION_DB", str(path))
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control-rbac.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    # The configured control store must exist before paper risk is
+    # admitted (broker-reservation inventory gate fails closed on a
+    # missing file); creating it seeds the empty inventory.
+    from osiris_api.control_plane.database import Database
+    Database(str(tmp_path / "control-rbac.sqlite3"))
     monkeypatch.delenv("OSIRIS_ENABLE_LIVE_EXECUTION", raising=False)
     return path
 
@@ -341,10 +353,10 @@ def test_http_routes_stay_paper_only(db):
         "quantity": "1", "price": "10", "observed_at": FRESH,
     })
     assert blocked.json()["reason"] == "kill_switch_active"
-    snap = client.get("/paper/execution/snapshot")
+    snap = client.get("/paper/execution/snapshot", headers=ANALYST)
     assert snap.json()["fill_count"] == 1
     assert snap.json()["live_execution"] is False
-    assert client.get("/paper/execution/reconcile").json()["passed"] is True
+    assert client.get("/paper/execution/reconcile", headers=ANALYST).json()["passed"] is True
 
 
 def test_direct_execution_gate_matches_fail_closed_defaults():

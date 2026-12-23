@@ -1,11 +1,35 @@
-"""Authenticated operator endpoints for the first Hybrid P2P identity milestone."""
+"""Operator endpoints for the first Hybrid P2P identity milestone.
+
+The status/nodes GETs expose peer identity registry state, so they
+require the control-plane ``operations`` scope: an MFA session for
+operator/security_admin. A role token alone gets 403
+``mfa_session_required`` (via ``principal``), anonymous/shared-token
+401, unconfigured RBAC 503. ``main.py`` exempts these exact GET paths
+from the shared-token middleware so this check is the single gate;
+the challenge/enroll POSTs keep the shared-token contract.
+Paper-only: ``live_execution`` stays false.
+"""
 from typing import Any
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from .p2p_identity import CHALLENGE_TTL_SECONDS, P2PIdentityRegistry
 
 router = APIRouter(prefix="/p2p", tags=["hybrid-p2p"])
 identity_registry = P2PIdentityRegistry()
+
+def _require_operations(request: Request) -> dict:
+    """Control-plane RBAC principal for ``operations`` (fail closed).
+
+    Lazy import mirrors ``paper_pipeline_status``. ``principal`` raises
+    503 when RBAC is unconfigured, 401 for a missing/invalid credential
+    (including the shared API token), 403 ``mfa_session_required`` for
+    a role token without an MFA session, and 403 ``permission_denied``
+    for a session role without ``operations``.
+    """
+    from .control_plane.api import database, principal
+
+    return principal(request, database(), "operations")
+
 
 _CAPACITY_ERRORS = frozenset({"challenge_capacity_exceeded", "node_registry_capacity_exceeded"})
 _ENROLLMENT_ERRORS = frozenset({
@@ -33,11 +57,11 @@ class EnrollmentRequest(BaseModel):
     challenge_id: str = Field(min_length=20, max_length=128)
 
 @router.get("/status")
-def p2p_status() -> dict[str, Any]:
+def p2p_status(actor=Depends(_require_operations)) -> dict[str, Any]:
     return identity_registry.status()
 
 @router.get("/nodes")
-def p2p_nodes() -> dict[str, Any]:
+def p2p_nodes(actor=Depends(_require_operations)) -> dict[str, Any]:
     return {"nodes": identity_registry.list_nodes(), "live_execution": False}
 
 @router.post("/challenge")

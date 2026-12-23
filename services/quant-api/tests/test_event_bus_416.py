@@ -6,12 +6,17 @@ no replay. The tests below are the contract those gaps failed.
 """
 from __future__ import annotations
 
+import json
+
 import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 
 from osiris_api.main import app
+
+# Paper execution GETs require research-read RBAC; viewer is denied.
+ANALYST = {"Authorization": "Bearer " + "fixture-analyst-token-rbac41"}
 from osiris_api.paper_event_bus import (
     PaperEventBus,
     dedupe_events,
@@ -37,6 +42,14 @@ FRESH = "2026-11-08T15:59:30+00:00"
 def db(tmp_path, monkeypatch):
     path = tmp_path / "paper-event-bus.sqlite3"
     monkeypatch.setenv("OSIRIS_PAPER_EXECUTION_DB", str(path))
+    monkeypatch.setenv("OSIRIS_CONTROL_DB", str(tmp_path / "control-rbac.sqlite3"))
+    monkeypatch.setenv("OSIRIS_ADMIN_TOKENS", json.dumps(
+        {"analyst": "fixture-analyst-token-rbac41"}))
+    # The configured control store must exist before paper risk is
+    # admitted (broker-reservation inventory gate fails closed on a
+    # missing file); creating it seeds the empty inventory.
+    from osiris_api.control_plane.database import Database
+    Database(str(tmp_path / "control-rbac.sqlite3"))
     monkeypatch.delenv("OSIRIS_ENABLE_LIVE_EXECUTION", raising=False)
     monkeypatch.delenv("OSIRIS_API_TOKEN", raising=False)
     return path
@@ -275,20 +288,21 @@ def test_http_event_bus_view_is_paper_only(db):
     _init()
     _working("http-1", quantity="4")
     client = TestClient(app)
-    view = client.get("/paper/execution/event-bus")
+    view = client.get("/paper/execution/event-bus", headers=ANALYST)
     assert view.status_code == 200
     body = view.json()
     assert body["live_trading_authorized"] is False
     assert body["live_execution"] is False
     assert body["broker_order_submitted"] is False
-    orders = client.get("/paper/execution/events/paper.orders", params={"consumer": "http-desk", "limit": 10})
+    orders = client.get("/paper/execution/events/paper.orders", headers=ANALYST,
+                        params={"consumer": "http-desk", "limit": 10})
     assert orders.status_code == 200
     assert [event["event_type"] for event in orders.json()["events"]] == ["order_decided"]
     ack = client.post("/paper/execution/events/paper.orders/ack", json={"consumer_id": "http-desk", "seq": 1})
     assert ack.status_code == 200
     assert ack.json()["lag"] == 0
     replay = client.get(
-        "/paper/execution/events/paper.orders/replay",
+        "/paper/execution/events/paper.orders/replay", headers=ANALYST,
         params={"consumer": "http-desk", "from_seq": 0, "limit": 10},
     )
     assert [event["seq"] for event in replay.json()["events"]] == [1]

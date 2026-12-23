@@ -23,7 +23,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from .decimal_safety import bounded_decimal, validate_decimal_bounds
 from .instrument_master import assess_order
@@ -148,6 +148,27 @@ _ORDER_TRANSITIONS = {
 
 router = APIRouter()
 _lock = Lock()
+
+
+def _require_research_read(request: Request) -> dict:
+    """Control-plane RBAC principal for ``research-read`` (fail closed).
+
+    Mirrors ``paper_pipeline_status`` (#809): these GETs expose paper
+    cash, positions, P&L and reconciliation state, so the shared
+    ``OSIRIS_API_TOKEN`` (no notion of roles) must not unlock them.
+    Imported lazily to avoid coupling routers at import time.
+    ``principal`` raises 503 when RBAC is unconfigured, 401 for a
+    missing/invalid credential (including the shared API token), and
+    403 for a role without the scope (viewer has only ``read``).
+    ``main.py`` exempts these exact GET paths from the shared-token
+    middleware so this stronger check is the single gate. Paper-only:
+    no route here submits orders or authorizes live trading.
+    """
+    from .control_plane.api import database, principal
+
+    return principal(request, database(), "research-read")
+
+
 _PROVENANCE_EVENTS = frozenset({
     "order_decided", "fill_recorded", "fill_rejected", "mark_to_market",
 })
@@ -4734,35 +4755,35 @@ def _guard(fn, *args, **kwargs):
 
 
 @router.get("/paper/execution/surveillance")
-def api_paper_surveillance():
+def api_paper_surveillance(actor=Depends(_require_research_read)):
     """Review the paper journal. Query parameters are not events and are ignored."""
     from .paper_surveillance import review_paper_journal
     return review_paper_journal()
 
 
 @router.get("/paper/execution/asset-exposure")
-def api_paper_asset_exposure(as_of: str):
+def api_paper_asset_exposure(as_of: str, actor=Depends(_require_research_read)):
     """Classify paper holdings by master asset class. Correlations are not estimated."""
     from .paper_asset_exposure import paper_asset_exposure
     return _guard(paper_asset_exposure, as_of)
 
 
 @router.get("/paper/execution/counterparties")
-def api_paper_counterparties(as_of: str):
+def api_paper_counterparties(as_of: str, actor=Depends(_require_research_read)):
     """Venue exposure from the paper book. Caller exposures are ignored."""
     from .paper_counterparty import paper_counterparty_exposure
     return _guard(paper_counterparty_exposure, as_of)
 
 
 @router.get("/paper/execution/routes")
-def api_paper_routes():
+def api_paper_routes(actor=Depends(_require_research_read)):
     """Paper execution records. This route does not send an order."""
     from .paper_routes import paper_route_records
     return paper_route_records()
 
 
 @router.get("/paper/execution/attribution")
-def api_paper_attribution(as_of: str):
+def api_paper_attribution(as_of: str, actor=Depends(_require_research_read)):
     """Symbol/strategy P&L, fees, slippage, price movement from the paper book (#395).
 
     Caller-supplied strategy/slippage/P&L are ignored; only tags and arrival
@@ -4783,14 +4804,14 @@ def api_paper_stress(p: dict = Body(...)):
 
 
 @router.get("/paper/execution/collateral")
-def api_paper_collateral(as_of: str):
+def api_paper_collateral(as_of: str, actor=Depends(_require_research_read)):
     """Cash collateral from the paper book. Other query fields are ignored."""
     from .paper_collateral import paper_collateral
     return _guard(paper_collateral, as_of)
 
 
 @router.get("/paper/execution/capital")
-def api_paper_capital(as_of: str):
+def api_paper_capital(as_of: str, actor=Depends(_require_research_read)):
     """Book equity and stored limits. Caller strategy budgets are ignored."""
     from .paper_capital import paper_capital_usage
     return _guard(paper_capital_usage, as_of)
@@ -4806,7 +4827,7 @@ def api_corporate_actions(p: dict = Body(...)):
 
 
 @router.get("/paper/execution/strategy-pnl")
-def api_paper_strategy_pnl():
+def api_paper_strategy_pnl(actor=Depends(_require_research_read)):
     """Realized P&L by the stored strategy tag. Caller totals are ignored."""
     from .paper_strategy_pnl import paper_strategy_pnl
     return paper_strategy_pnl()
@@ -4885,12 +4906,12 @@ def api_broker_reconcile(p: dict | None = Body(default=None)):
 
 
 @router.get("/paper/execution/broker-reconcile")
-def api_broker_reconciliation_history():
+def api_broker_reconciliation_history(actor=Depends(_require_research_read)):
     return _guard(broker_reconciliation_history)
 
 
 @router.get("/paper/execution/reconciliation-report")
-def api_reconciliation_report():
+def api_reconciliation_report(actor=Depends(_require_research_read)):
     return _guard(reconciliation_report)
 
 
@@ -4973,17 +4994,17 @@ def api_kill_switch(request: Request, p: dict = Body(...)):
 
 
 @router.get("/paper/execution/snapshot")
-def api_snapshot():
+def api_snapshot(actor=Depends(_require_research_read)):
     return _guard(snapshot)
 
 
 @router.get("/paper/execution/market-data-quality")
-def api_market_data_quality():
+def api_market_data_quality(actor=Depends(_require_research_read)):
     return _guard(market_data_quality)
 
 
 @router.get("/paper/execution/reconcile")
-def api_reconcile():
+def api_reconcile(actor=Depends(_require_research_read)):
     return _guard(reconcile)
 
 
@@ -5019,17 +5040,19 @@ def ack_bus_events(stream: str, consumer_id: Any, seq: Any) -> dict[str, Any]:
 
 
 @router.get("/paper/execution/event-bus")
-def api_event_bus():
+def api_event_bus(actor=Depends(_require_research_read)):
     return _guard(event_bus_status)
 
 
 @router.get("/paper/execution/events/{stream}")
-def api_bus_pull(stream: str, consumer: str, limit: int = 100):
+def api_bus_pull(stream: str, consumer: str, limit: int = 100,
+                 actor=Depends(_require_research_read)):
     return _guard(pull_bus_events, stream, consumer, limit)
 
 
 @router.get("/paper/execution/events/{stream}/replay")
-def api_bus_replay(stream: str, consumer: str, from_seq: int = 0, limit: int = 100):
+def api_bus_replay(stream: str, consumer: str, from_seq: int = 0, limit: int = 100,
+                   actor=Depends(_require_research_read)):
     return _guard(replay_bus_events, stream, consumer, from_seq, limit)
 
 
