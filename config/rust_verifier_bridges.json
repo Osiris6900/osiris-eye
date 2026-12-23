@@ -102,6 +102,16 @@
             "python_module": "services/quant-api/src/osiris_api/rust_kill_switch.py",
             "required_env": "OSIRIS_RUST_KILL_SWITCH_REQUIRED",
             "sha256_env": "OSIRIS_RUST_KILL_SWITCH_SHA256"
+        },
+        {
+            "bin_env": "OSIRIS_RUST_RISK_PRIMITIVES_BIN",
+            "binary": "risk-primitives-verify",
+            "cargo_manifest": "crates/risk-kernel/Cargo.toml",
+            "extra_env": [],
+            "name": "risk_primitives",
+            "python_module": "services/quant-api/src/osiris_api/rust_risk_primitives.py",
+            "required_env": "OSIRIS_RUST_RISK_PRIMITIVES_REQUIRED",
+            "sha256_env": "OSIRIS_RUST_RISK_PRIMITIVES_SHA256"
         }
     ],
     "live_trading_authorized": false,

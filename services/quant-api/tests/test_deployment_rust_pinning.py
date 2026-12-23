@@ -58,7 +58,7 @@ def test_registry_covers_every_bridge_module_env():
     registered = {b["required_env"] for b in REGISTRY["bridges"]}
     assert found == registered, (found ^ registered)
     assert REGISTRY["live_trading_authorized"] is False
-    assert len(REGISTRY["bridges"]) == 10
+    assert len(REGISTRY["bridges"]) == 11
 
 
 def test_pin_then_check_roundtrip(tmp_path, monkeypatch):
