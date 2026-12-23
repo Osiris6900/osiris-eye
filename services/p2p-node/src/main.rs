@@ -24,6 +24,7 @@ use osiris_p2p_node::delivery_receipt::{
     create_receipt, AdmissionPolicy, DeliveryReceipt, PendingReceipts, MAX_RECEIPT_BYTES, RECEIPT_TOPIC,
 };
 use osiris_p2p_node::metrics_publish::publish_snapshot;
+use osiris_p2p_node::shadow_advisory::{decode_shadow_advisory, encode_shadow_advisory, AdvisoryDedup, AdvisoryPublishGate, SHADOW_ADVISORY_TOPIC};
 use osiris_p2p_node::convergence::ConvergenceGate;
 use osiris_p2p_node::verified_receipt_bridge::VerifiedReceiptBridge;
 use std::{collections::{HashMap, HashSet}, env, error::Error, fs::{self, OpenOptions}, io::{BufRead, BufReader as StdBufReader, Write}, net::SocketAddr, path::PathBuf, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
@@ -340,6 +341,17 @@ fn gossip_forwarding_disposition(
                     && records.len() <= REVOCATION_SYNC_PAGE_SIZE
                     && records_verify(&records) => Accept,
                 _ => Reject,
+            }
+        }
+        SHADOW_ADVISORY_TOPIC => {
+            // Advisory only: amplify solely frames bound to the
+            // authenticated publisher, fresh, and paper-only (checked in
+            // decode). Anything else is rejected so honest nodes never
+            // relay spoofed, replayed, or live-claiming advisories.
+            if decode_shadow_advisory(data, &source, now_secs).is_ok() {
+                Accept
+            } else {
+                Reject
             }
         }
         TOPIC_NAME => {
@@ -1306,6 +1318,21 @@ mod tests {
         assert_eq!(disposition(super::KEY_BINDING_TOPIC_NAME, b"{}", true, false), Reject);
         assert_eq!(disposition(super::ENCRYPTED_TOPIC_NAME, b"{}", true, false), Reject);
         assert_eq!(disposition(super::RECEIPT_TOPIC, b"{}", true, false), Reject);
+        assert_eq!(disposition(super::SHADOW_ADVISORY_TOPIC, b"{}", true, false), Reject);
+        // A fresh, publisher-bound, paper-only advisory is forwarded;
+        // the same frame from another source (spoof/replay) is not.
+        let alert = osiris_p2p_node::spec_events::Alert::new(
+            osiris_p2p_node::spec_events::Severity::Warning,
+            "BTCUSDT", "paper-only alert: gap", vec!["oracle".into()], false,
+        );
+        let advisory = super::encode_shadow_advisory(&alert, &source.to_string(), now).unwrap();
+        assert_eq!(disposition(super::SHADOW_ADVISORY_TOPIC, &advisory, true, false), Accept);
+        assert_eq!(disposition(super::SHADOW_ADVISORY_TOPIC, &advisory, false, false), Ignore);
+        assert_eq!(
+            super::gossip_forwarding_disposition(
+                super::SHADOW_ADVISORY_TOPIC, &advisory, &PeerId::random(), true, false, None, now, None),
+            Reject
+        );
     }
 
     #[test]
@@ -2484,6 +2511,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if delivery_receipts_enabled && !e2ee_enabled {
         return Err("OSIRIS_DELIVERY_RECEIPTS requires OSIRIS_E2EE_ENABLED=1".into());
     }
+    // Opt-in ShadowNetwork advisory gossip (paper-only): default off, so
+    // node behaviour/network use is unchanged unless explicitly enabled.
+    // Enabling subscribes to the advisory topic and, when the spec
+    // pipeline is also enabled, publishes its alerts (rate-bounded).
+    let shadow_gossip_enabled = parse_flag(
+        optional_env("OSIRIS_SHADOW_GOSSIP_ADVISORY")?.as_deref(),
+        "OSIRIS_SHADOW_GOSSIP_ADVISORY", false,
+    )?;
     // Opt-in durable prepublication queue: only definitely-unsent attempts
     // are ever retried; accepted or ambiguous sends are completed or held.
     let outbound_queue_path = env::var_os("OSIRIS_P2P_OUTBOUND_DB").map(PathBuf::from);
@@ -2511,12 +2546,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let key_binding_topic = gossipsub::IdentTopic::new(KEY_BINDING_TOPIC_NAME);
     let encrypted_topic = gossipsub::IdentTopic::new(ENCRYPTED_TOPIC_NAME);
     let receipt_topic = gossipsub::IdentTopic::new(RECEIPT_TOPIC);
+    let shadow_advisory_topic = gossipsub::IdentTopic::new(SHADOW_ADVISORY_TOPIC);
     // Conservative peer scoring, validated fail-closed before subscribing:
     // invalid-message/behaviour/IP-colocation penalties active, positive
     // accrual capped below the PX-accept threshold. See net_guard.
     let (score_params, score_thresholds) = net_guard::peer_score_config(&[
         topic.hash(), revocation_topic.hash(), key_binding_topic.hash(),
-        encrypted_topic.hash(), receipt_topic.hash(),
+        encrypted_topic.hash(), receipt_topic.hash(), shadow_advisory_topic.hash(),
     ])?;
     gossipsub.with_peer_score(score_params, score_thresholds)
         .map_err(|error| format!("gossipsub peer scoring rejected: {error}"))?;
@@ -2595,6 +2631,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     behaviour.gossipsub.subscribe(&encrypted_topic)?;
     if delivery_receipts_enabled {
         behaviour.gossipsub.subscribe(&receipt_topic)?;
+    }
+    if shadow_gossip_enabled {
+        behaviour.gossipsub.subscribe(&shadow_advisory_topic)?;
     }
 
     // Both direct and relayed circuits use the same authenticated transport and
@@ -2912,22 +2951,42 @@ async fn main() -> Result<(), Box<dyn Error>> {
         optional_env("OSIRIS_SPEC_PIPELINE")?.as_deref(), "OSIRIS_SPEC_PIPELINE", false)?;
     let world_weaver_enabled = parse_flag(
         optional_env("OSIRIS_WORLD_WEAVER")?.as_deref(), "OSIRIS_WORLD_WEAVER", false)?;
+    // Bounded bridge from the pipeline's ShadowNetwork broadcast into the
+    // swarm loop (the swarm is not shareable with the logging task).
+    // try_send drops rather than wedging the pipeline when full.
+    let mut shadow_alert_rx: Option<mpsc::Receiver<osiris_p2p_node::spec_events::Alert>> = None;
+    let mut advisory_publish_gate = AdvisoryPublishGate::new(Instant::now());
+    let mut advisory_dedup = AdvisoryDedup::default();
     if spec_pipeline_enabled || world_weaver_enabled {
         use osiris_p2p_node::spec_pipeline::{run_ghost_feed, spawn_pipeline, PipelineConfig, CHANNEL_CAPACITY};
         use osiris_p2p_node::world_weaver::{run_world_weaver, Scenario, WorldWeaver};
         let (ingress_tx, ingress_rx) = mpsc::channel(CHANNEL_CAPACITY);
         let pipeline = spawn_pipeline(ingress_rx, PipelineConfig::default());
         let mut shadow_rx = pipeline.subscribe();
+        let advisory_tx = if shadow_gossip_enabled {
+            let (tx, rx) = mpsc::channel(64);
+            shadow_alert_rx = Some(rx);
+            Some(tx)
+        } else {
+            None
+        };
         // Keep the handle alive for the node's lifetime; alerts are
         // advisory/paper-only and are logged, never turned into orders.
         tokio::spawn(async move {
             let _pipeline = pipeline;
             loop {
                 match shadow_rx.recv().await {
-                    Ok(alert) => emit!(
-                        "spec_pipeline_alert severity={:?} symbol={} synthetic={} paper_only={} live_trading_authorized={} contributors={} message={}",
-                        alert.severity, alert.symbol, alert.synthetic, alert.paper_only,
-                        alert.live_trading_authorized, alert.contributors.join(","), alert.message),
+                    Ok(alert) => {
+                        emit!(
+                            "spec_pipeline_alert severity={:?} symbol={} synthetic={} paper_only={} live_trading_authorized={} contributors={} message={}",
+                            alert.severity, alert.symbol, alert.synthetic, alert.paper_only,
+                            alert.live_trading_authorized, alert.contributors.join(","), alert.message);
+                        if let Some(tx) = &advisory_tx {
+                            // Bounded: a full bridge drops the advisory
+                            // instead of blocking alert logging/pipeline.
+                            let _ = tx.try_send(alert);
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                         eprintln!("spec_pipeline_shadow_lagged skipped={skipped}");
                     }
@@ -2948,6 +3007,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     emit!("OSIRIS EYE P2P node starting");
     emit!("peer_id={peer_id}");
     emit!("topic={TOPIC_NAME}");
+    emit!("shadow_gossip_advisory_enabled={shadow_gossip_enabled} shadow_advisory_topic={SHADOW_ADVISORY_TOPIC} paper_only=true live_trading_authorized=false");
     emit!("e2ee_enabled={e2ee_enabled} key_binding_topic={KEY_BINDING_TOPIC_NAME} encrypted_topic={ENCRYPTED_TOPIC_NAME}");
     emit!("transport_key_epoch={transport_key_epoch} transport_key_file_configured=true");
     let binding_bytes = serde_json::to_vec(&local_key_binding)?;
@@ -3040,6 +3100,34 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
             _ = rejection_log_tick.tick() => {
                 emit_diagnostic_lines(rejection_log_throttle.flush_elapsed(Instant::now()));
+            }
+            alert = async {
+                match shadow_alert_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if shadow_alert_rx.is_some() => {
+                if let Some(alert) = alert {
+                    // Advisory publication only: rate-bounded, paper-only
+                    // envelope bound to this peer; never an order.
+                    if !advisory_publish_gate.allow(Instant::now()) {
+                        emit!("shadow_advisory_publish_dropped reason=rate_limited symbol={}", alert.symbol);
+                    } else {
+                        let issued_at = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|duration| duration.as_secs())
+                            .unwrap_or_default();
+                        match encode_shadow_advisory(&alert, &peer_id.to_string(), issued_at) {
+                            Ok(bytes) => match swarm.behaviour_mut().gossipsub.publish(shadow_advisory_topic.clone(), bytes) {
+                                Ok(_) => emit!(
+                                    "shadow_advisory_published symbol={} severity={:?} synthetic={} paper_only=true live_trading_authorized=false",
+                                    alert.symbol, alert.severity, alert.synthetic),
+                                Err(error) => emit!("shadow_advisory_publish_dropped reason=publish_failed error={error}"),
+                            },
+                            Err(reason) => emit!("shadow_advisory_publish_dropped reason={reason}"),
+                        }
+                    }
+                }
             }
             _ = outbound_tick.tick(), if outbound_queue.is_some() => {
                 let Some(queue) = outbound_queue.as_mut() else { continue; };
@@ -3600,6 +3688,33 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         &message_id, &propagation_source, disposition,
                     );
 
+                    if message.topic.as_str() == SHADOW_ADVISORY_TOPIC {
+                        // Advisory only: validated, deduplicated, logged.
+                        // Never turned into an order or any other action.
+                        if !shadow_gossip_enabled {
+                            continue;
+                        }
+                        let source_allowed = message.source.is_some()
+                            && admits(&authenticated_source, &trusted_peers, &revoked_peers, &peer_trust);
+                        if !source_allowed {
+                            emit!("shadow_advisory_rejected peer={authenticated_source} reason=publisher_not_allowed");
+                            continue;
+                        }
+                        match decode_shadow_advisory(&message.data, &authenticated_source.to_string(), disposition_now) {
+                            Ok(advisory) => {
+                                if advisory_dedup.first_seen(&message.data, advisory.expires_at, disposition_now) {
+                                    emit!(
+                                        "shadow_advisory_received publisher={} severity={:?} symbol={} synthetic={} paper_only={} live_trading_authorized={} contributors={} message={}",
+                                        advisory.publisher_peer_id, advisory.alert.severity,
+                                        advisory.alert.symbol, advisory.alert.synthetic,
+                                        advisory.alert.paper_only, advisory.alert.live_trading_authorized,
+                                        advisory.alert.contributors.join(","), advisory.alert.message);
+                                }
+                            }
+                            Err(reason) => emit!("shadow_advisory_rejected peer={authenticated_source} reason={reason}"),
+                        }
+                        continue;
+                    }
                     if message.topic.as_str() == RECEIPT_TOPIC {
                         if !delivery_receipts_enabled {
                             continue;

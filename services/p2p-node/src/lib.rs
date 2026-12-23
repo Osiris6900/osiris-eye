@@ -11,6 +11,7 @@
 pub mod header_hygiene;
 pub mod keyless_archive;
 pub mod seraphim_monitor;
+pub mod shadow_advisory;
 pub mod spec_events;
 pub mod spec_pipeline;
 pub mod world_weaver;

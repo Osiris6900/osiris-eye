@@ -73,7 +73,14 @@ impl MarketEvent {
         if !self.paper_only || self.live_trading_authorized {
             return Err("paper_only_invariant_violated".into());
         }
-        if self.symbol.is_empty() || self.symbol.len() > 32 || self.venue.is_empty() {
+        // Bounded, log-safe labels: an unbounded or control-character venue
+        // would flow into alert messages and node logs (log injection).
+        let label_ok = |label: &str, max: usize| {
+            !label.is_empty()
+                && label.len() <= max
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/' | b'.'))
+        };
+        if !label_ok(&self.symbol, 32) || !label_ok(&self.venue, 64) {
             return Err("invalid_symbol_or_venue".into());
         }
         if !self.price.is_finite() || self.price <= 0.0 {
@@ -94,6 +101,7 @@ impl MarketEvent {
 /// A DivineArbiter decision, broadcast on the ShadowNetwork channel.
 /// Alerts are advisory/paper only; they contain no order instruction.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Alert {
     pub source: Source,
     pub severity: Severity,
@@ -130,8 +138,32 @@ impl Alert {
         if !self.paper_only || self.live_trading_authorized {
             return Err("paper_only_invariant_violated".into());
         }
-        if self.symbol.is_empty() || self.message.is_empty() || self.message.len() > 512 {
+        if self.source != Source::DivineArbiter {
+            return Err("invalid_alert_source".into());
+        }
+        if self.symbol.is_empty()
+            || self.symbol.len() > 32
+            || !self.symbol.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/' | b'.'))
+            || self.message.is_empty()
+            || self.message.len() > 512
+            || self.message.chars().any(char::is_control)
+        {
             return Err("invalid_alert".into());
+        }
+        // Only the two detector stages may contribute, at most once each;
+        // an unbounded contributor list is a frame-size/log amplification
+        // vector on the advisory gossip topic.
+        if self.contributors.is_empty()
+            || self.contributors.len() > 2
+            || !self.contributors.iter().all(|c| matches!(c.as_str(), "oracle" | "web_weaver"))
+            || (self.contributors.len() == 2 && self.contributors[0] == self.contributors[1])
+        {
+            return Err("invalid_alert_contributors".into());
+        }
+        // Synthetic alerts must say so in the human-readable message too,
+        // so a log reader cannot mistake simulation for a real observation.
+        if self.synthetic && !self.message.contains("SYNTHETIC") {
+            return Err("synthetic_labelling_mismatch".into());
         }
         Ok(())
     }
@@ -151,7 +183,16 @@ pub struct Signal {
 
 impl Signal {
     pub fn validate(&self) -> Result<(), String> {
-        if !self.magnitude_pct.is_finite() || self.symbol.is_empty() {
+        if !matches!(self.source, Source::Oracle | Source::WebWeaver) {
+            return Err("invalid_signal_source".into());
+        }
+        if !self.magnitude_pct.is_finite()
+            || self.symbol.is_empty()
+            || self.symbol.len() > 32
+            || self.detail.is_empty()
+            || self.detail.len() > 256
+            || self.detail.chars().any(char::is_control)
+        {
             return Err("invalid_signal".into());
         }
         if self.synthetic != (self.source == Source::WorldWeaver) && self.synthetic {
@@ -174,7 +215,7 @@ mod tests {
         let e = MarketEvent::new(Source::Ghost, "binance-global", "BTCUSDT", 1.0, 1.0, 1, false)
             .unwrap();
         assert!(e.paper_only && !e.live_trading_authorized && !e.synthetic);
-        let a = Alert::new(Severity::Warning, "BTCUSDT", "x", vec![], false);
+        let a = Alert::new(Severity::Warning, "BTCUSDT", "x", vec!["oracle".into()], false);
         assert!(a.paper_only && !a.live_trading_authorized);
         a.validate().unwrap();
     }
@@ -190,5 +231,22 @@ mod tests {
             .is_err());
         assert!(MarketEvent::new(Source::Ghost, "v", "BTCUSDT", f64::NAN, 1.0, 1, false).is_err());
         assert!(MarketEvent::new(Source::Ghost, "v", "BTCUSDT", -1.0, 1.0, 1, false).is_err());
+    }
+
+    #[test]
+    fn rejects_unbounded_or_log_injecting_labels_and_alerts() {
+        assert!(MarketEvent::new(Source::Ghost, "venue\nforged=1", "BTCUSDT", 1.0, 1.0, 1, false).is_err());
+        assert!(MarketEvent::new(Source::Ghost, &"v".repeat(65), "BTCUSDT", 1.0, 1.0, 1, false).is_err());
+        let mut a = Alert::new(Severity::Warning, "BTCUSDT", "ok", vec!["oracle".into()], false);
+        a.message = "ok\nforged=1".into();
+        assert!(a.validate().is_err());
+        a.message = "ok".into();
+        a.contributors = vec!["oracle".into(), "oracle".into()];
+        assert!(a.validate().is_err());
+        a.contributors = vec!["ghost".into()];
+        assert!(a.validate().is_err());
+        // Synthetic alert without the SYNTHETIC label fails closed.
+        let s = Alert::new(Severity::Warning, "BTCUSDT", "plain", vec!["oracle".into()], true);
+        assert!(s.validate().is_err());
     }
 }

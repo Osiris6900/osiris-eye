@@ -28,7 +28,8 @@ WorldWeaver (SYNTHETIC sim) ───┴─ mpsc ─ fan-out ─┬─ Oracle (c
   `tokio::spawn` over bounded mpsc channels; alerts fan out on a bounded
   broadcast channel (lagging subscribers drop, never block the pipeline).
   ShadowNetwork here is in-process advisory broadcast — it does not place
-  orders and does not by itself publish to the libp2p gossip mesh.
+  orders. Publishing those advisories to the libp2p gossip mesh is a
+  separate opt-in (below), off by default.
 - WorldWeaver: `src/world_weaver.rs` + `world_weaver` binary.
   Deterministic seeded reality simulation (`trend|shock|liquidity_drought`)
   for paper testing. Output is synthetic, never real market data.
@@ -49,7 +50,24 @@ WorldWeaver (SYNTHETIC sim) ───┴─ mpsc ─ fan-out ─┬─ Oracle (c
 ```sh
 OSIRIS_SPEC_PIPELINE=1   # public Ghost feed → pipeline → logged alerts
 OSIRIS_WORLD_WEAVER=1    # additionally feed labelled synthetic events
+OSIRIS_SHADOW_GOSSIP_ADVISORY=1  # additionally gossip advisories (below)
 ```
+
+## Shadow advisory gossip (opt-in, bounded, paper-only)
+
+With `OSIRIS_SHADOW_GOSSIP_ADVISORY=1` the node subscribes to
+`osiris/shadow-advisories/1` and, when the spec pipeline/world weaver is
+also enabled, publishes its alerts there (`src/shadow_advisory.rs`).
+Both sides must opt in. Bounds: frame ≤ 2048 bytes, exact schema with
+unknown fields rejected, `publisher_peer_id` bound to the
+gossipsub-authenticated source, 120 s freshness window (replays expire),
+publish rate ≤ 30/minute, bounded receiver dedup cache, and the embedded
+alert must validate paper-only (`live_trading_authorized=false`,
+synthetic labelling, bounded contributors). Forwarding disposition
+rejects anything else, so honest nodes never amplify spoofed or
+live-claiming advisories. Receivers only log `shadow_advisory_received`;
+an advisory is never turned into an order. Detector state
+(Oracle/WebWeaver/DivineArbiter) is likewise capped per symbol count.
 
 Alerts are logged as `spec_pipeline_alert ... paper_only=true
 live_trading_authorized=false`. Nothing in this pipeline can submit orders.
