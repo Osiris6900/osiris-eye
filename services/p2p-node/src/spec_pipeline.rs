@@ -23,6 +23,12 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 pub const CHANNEL_CAPACITY: usize = 1024;
 pub const SHADOW_CAPACITY: usize = 256;
+/// Hard cap on per-symbol/per-venue detector state. Symbols are bounded
+/// labels, but the *number* of distinct symbols was not: a feed (or a
+/// future ingress) minting fresh symbols grew these maps without bound.
+/// At capacity, new keys are dropped (existing keys keep updating), so
+/// memory stays bounded and established symbols keep working.
+pub const MAX_TRACKED_KEYS: usize = 256;
 
 #[derive(Clone, Copy, Debug)]
 pub struct PipelineConfig {
@@ -133,7 +139,10 @@ impl Oracle {
                 }
             }
         }
-        self.last.insert((event.symbol.clone(), event.venue.clone()), event.price);
+        let key = (event.symbol.clone(), event.venue.clone());
+        if self.last.len() < MAX_TRACKED_KEYS || self.last.contains_key(&key) {
+            self.last.insert(key, event.price);
+        }
         signal
     }
 }
@@ -149,6 +158,9 @@ pub struct WebWeaver {
 
 impl WebWeaver {
     pub fn observe(&mut self, event: &MarketEvent, large_qty: f64) -> Option<Signal> {
+        if self.last_qty.len() >= MAX_TRACKED_KEYS && !self.last_qty.contains_key(&event.symbol) {
+            return None;
+        }
         let previous = self.last_qty.insert(event.symbol.clone(), event.quantity);
         let previous = previous?;
         if previous >= large_qty && event.quantity < previous * 0.1 {
@@ -187,6 +199,18 @@ impl DivineArbiter {
 
     pub fn observe(&mut self, signal: Signal, now: Instant) -> Option<Alert> {
         signal.validate().ok()?;
+        if self.recent.len() >= MAX_TRACKED_KEYS && !self.recent.contains_key(&signal.symbol) {
+            // Prune fully-expired symbols first; only drop the new symbol
+            // if the cap is genuinely full of live state.
+            let window = Duration::from_secs(60);
+            self.recent.retain(|_, entries| {
+                entries.iter().any(|(_, at)| now.duration_since(*at) <= window)
+            });
+            self.last_alert.retain(|symbol, _| self.recent.contains_key(symbol));
+            if self.recent.len() >= MAX_TRACKED_KEYS {
+                return None;
+            }
+        }
         let window = Duration::from_secs(60);
         let entry = self.recent.entry(signal.symbol.clone()).or_default();
         entry.retain(|(_, at)| now.duration_since(*at) <= window);
@@ -429,4 +453,35 @@ mod tests {
         }
         pipeline.abort();
     }
+
+    #[test]
+    fn detector_state_is_bounded_by_symbol_count() {
+        let mut oracle = Oracle::default();
+        let mut weaver = WebWeaver::default();
+        for i in 0..(MAX_TRACKED_KEYS + 50) {
+            let e = MarketEvent::new(
+                Source::Ghost, "binance-global", format!("SYM{i}"), 100.0, 1.0, 1, false,
+            ).unwrap();
+            oracle.observe(&e, 0.05);
+            weaver.observe(&e, 50.0);
+        }
+        assert!(oracle.last.len() <= MAX_TRACKED_KEYS);
+        assert!(weaver.last_qty.len() <= MAX_TRACKED_KEYS);
+
+        let mut arbiter = DivineArbiter::new(PipelineConfig::default());
+        let now = Instant::now();
+        for i in 0..(MAX_TRACKED_KEYS + 50) {
+            arbiter.observe(Signal {
+                source: Source::WebWeaver,
+                symbol: format!("SYM{i}"),
+                magnitude_pct: 99.0,
+                detail: "wall vanished".into(),
+                synthetic: false,
+                event_ms: 1,
+            }, now);
+        }
+        assert!(arbiter.recent.len() <= MAX_TRACKED_KEYS);
+        assert!(arbiter.last_alert.len() <= MAX_TRACKED_KEYS);
+    }
+
 }
