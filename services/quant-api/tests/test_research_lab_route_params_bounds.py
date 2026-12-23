@@ -133,7 +133,7 @@ def test_primitives_reject_huge_ints_without_crashing():
 
 def test_compliance_deep_or_oversized_evidence_flags_not_crashes(client):
     deep = 1
-    for _ in range(2000):
+    for _ in range(200):  # >32 bound, below JSON codec recursion limits
         deep = [deep]
     response = client.post("/research-lab/compliance/review", json={
         "events": [{"type": "order", "ts": 1, "x": deep}],
