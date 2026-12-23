@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Exercise Circuit Relay v2 with three independent OS processes on localhost.
 
-This validates relay reservations and relayed peer-to-peer delivery on one host.
-It does not validate public Internet reachability, NAT traversal, or production hosting.
+This validates relay reservations, relay-restart recovery (the receiver
+re-reserves without restarting) and relayed peer-to-peer delivery on one
+host. It does not validate public Internet reachability, NAT traversal,
+independent-host evidence, or production hosting.
 """
 import os
 import queue
@@ -52,6 +54,20 @@ class Process:
             except queue.Empty:
                 pass
         raise TimeoutError(f"{self.name} did not emit {needle}; logs={self.history}")
+
+    def wait_for_count(self, needle, count, timeout=25):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if sum(needle in line for line in self.history) >= count:
+                return
+            if self.proc.poll() is not None:
+                raise RuntimeError(
+                    f"{self.name} exited {self.proc.returncode}; expected {count}x {needle}; logs={self.history}"
+                )
+            time.sleep(0.2)
+        raise TimeoutError(
+            f"{self.name} did not emit {count}x {needle}; logs={self.history}"
+        )
 
 
 def stop_all():
@@ -113,6 +129,21 @@ def main():
             receiver.wait_for("relay_reservation_accepted=true", timeout=25)
             receiver.wait_for("relay_reserved_address=", timeout=10)
             print("RELAY_CLIENT_IDENTITY_PERSISTENCE=PASS", flush=True)
+
+            # Relay restart recovery: kill the relay and bring it back
+            # with the same identity/port. The receiver process is NOT
+            # restarted; it must notice the drop, redial with backoff
+            # and obtain a fresh reservation on its own. Before the
+            # recovery loop existed it hung forever with no reservation.
+            relay_proc.proc.terminate()
+            relay_proc.proc.wait(timeout=5)
+            receiver.wait_for("relay_reconnect_scheduled", timeout=15)
+            relay_proc = Process("relay-restart", [str(RELAY)], relay_env)
+            relay_proc.wait_for("relay_listening=", timeout=20)
+            # Second acceptance in this receiver process: identity
+            # restart, then relay-restart recovery without a restart.
+            receiver.wait_for_count("relay_reservation_accepted=true", 2, timeout=30)
+            print("RELAY_RESTART_RECOVERY=PASS", flush=True)
 
             sender_env = base_env | {
                 "OSIRIS_RELAY_CLIENT_ROLE": "sender",

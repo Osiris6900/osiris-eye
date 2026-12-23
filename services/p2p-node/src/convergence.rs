@@ -267,12 +267,23 @@ impl ReceiptSyncGuard {
             }
         }
         let mut plan = SyncPlan::default();
-        let mut seen: HashSet<(String, String)> = HashSet::new();
+        // Track the digest first seen per key *within this page*: the
+        // same key carrying two different digests in one page is
+        // equivocation, not a duplicate. Skipping repeats sight-unseen
+        // (the previous behaviour) let a forked copy hide behind the
+        // first entry and escape poisoning.
+        let mut seen: HashMap<(String, String), String> = HashMap::new();
         for (recipient, message_id, digest) in remote {
             let key = (recipient.clone(), message_id.clone());
-            if !seen.insert(key.clone()) {
+            if let Some(first_digest) = seen.get(&key) {
+                if first_digest != digest && !self.equivocated.contains(&key) {
+                    self.equivocated.insert(key.clone());
+                    plan.request_missing.retain(|missing| missing != &key);
+                    plan.equivocated.push(key);
+                }
                 continue;
             }
+            seen.insert(key.clone(), digest.clone());
             if self.equivocated.contains(&key) {
                 plan.equivocated.push(key);
                 continue;
@@ -666,6 +677,36 @@ mod tests {
             .collect();
         assert_eq!(local.reconcile_page(&huge), Err("sync_page_too_large"));
         assert_eq!(local.len(), 2);
+    }
+
+    #[test]
+    fn reconcile_poisons_intra_page_equivocation() {
+        // Same key, two digests inside ONE page: the fork must not hide
+        // behind the first entry. Locally missing key is poisoned and
+        // never requested; locally held key is poisoned too.
+        let mut local = ReceiptSyncGuard::new(16);
+        local.record("peer-a", "held", &fingerprint('a')).unwrap();
+        let remote = vec![
+            ("peer-a".to_owned(), "missing".to_owned(), fingerprint('b')),
+            ("peer-a".to_owned(), "missing".to_owned(), fingerprint('c')),
+            ("peer-a".to_owned(), "held".to_owned(), fingerprint('a')),
+            ("peer-a".to_owned(), "held".to_owned(), fingerprint('d')),
+            // Exact repeat is still just a duplicate.
+            ("peer-a".to_owned(), "other".to_owned(), fingerprint('e')),
+            ("peer-a".to_owned(), "other".to_owned(), fingerprint('e')),
+        ];
+        let plan = local.reconcile_page(&remote).unwrap();
+        assert_eq!(plan.request_missing, vec![("peer-a".to_owned(), "other".to_owned())]);
+        assert_eq!(
+            plan.equivocated,
+            vec![
+                ("peer-a".to_owned(), "held".to_owned()),
+                ("peer-a".to_owned(), "missing".to_owned()),
+            ]
+        );
+        assert_eq!(local.record("peer-a", "missing", &fingerprint('b')), Err("receipt_equivocation"));
+        assert_eq!(local.record("peer-a", "held", &fingerprint('a')), Err("receipt_equivocation"));
+        assert!(local.digest_page(0, 100).is_empty());
     }
 
     #[test]

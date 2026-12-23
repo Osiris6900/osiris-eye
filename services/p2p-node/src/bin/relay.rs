@@ -7,6 +7,9 @@ use libp2p::{
     tcp, yamux, Multiaddr, PeerId, SwarmBuilder,
 };
 use osiris_p2p_node::identity_file::{read_private_file, write_new_private_file};
+use osiris_p2p_node::nat_traversal::{
+    acceptable_external_address, acceptable_listen_external_address,
+};
 
 const PROTOCOL_VERSION: &str = "/osiris-eye/relay/1.0.0";
 
@@ -23,42 +26,7 @@ struct RelayBehaviour {
 /// multicast IPs) would let a peer redirect reservation clients or
 /// point them at internal services.
 fn acceptable_observed_address(address: &Multiaddr) -> bool {
-    use libp2p::multiaddr::Protocol;
-    let protocols: Vec<_> = address.iter().collect();
-    // Loopback/link-local/CGNAT/reserved observed
-    // addresses are never this relay's reachable external address:
-    // advertising one redirects reservation clients at internal
-    // services (e.g. a metadata endpoint) and burns one of the few
-    // observed-address slots. Public and RFC1918/ULA LAN addresses
-    // stay acceptable so a LAN relay still advertises usefully; the
-    // Noise handshake binds the dial to this relay's PeerId either way.
-    let host_ok = match protocols.first() {
-        Some(Protocol::Ip4(ip)) => {
-            let [a, b, c, _] = ip.octets();
-            !(ip.is_unspecified()
-                || ip.is_multicast()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || a == 0
-                || (a == 100 && (64..128).contains(&b)) // CGNAT
-                || (a == 192 && b == 0 && c == 0)
-                || (a == 198 && (b == 18 || b == 19))
-                || a >= 240)
-        }
-        Some(Protocol::Ip6(ip)) => {
-            let seg = ip.segments();
-            !(ip.is_unspecified()
-                || ip.is_multicast()
-                || ip.is_loopback()
-                || (seg[0] & 0xffc0) == 0xfe80 // link-local
-                || (seg[0] & 0xffc0) == 0xfec0 // site-local (deprecated)
-                || ip.to_ipv4().is_some()) // v4-mapped/compatible forms
-        }
-        _ => false,
-    };
-    host_ok
-        && protocols.len() == 2
-        && matches!(protocols.get(1), Some(Protocol::Tcp(port)) if *port != 0)
+    acceptable_external_address(address)
 }
 
 fn load_or_create_identity() -> Result<identity::Keypair, Box<dyn Error>> {
@@ -76,12 +44,30 @@ fn load_or_create_identity() -> Result<identity::Keypair, Box<dyn Error>> {
     Ok(key)
 }
 
+/// Operator limits are bounded: an absurd reservation/circuit cap
+/// (typo'd extra zeros) must fail closed at startup instead of
+/// silently turning the relay into an unbounded resource.
+const MAX_RELAY_RESERVATIONS: usize = 10_000;
+const MAX_RELAY_CIRCUITS: usize = 1_000;
+
 fn env_usize(name: &str, default: usize) -> Result<usize, Box<dyn Error>> {
-    match env::var(name) {
-        Ok(value) => Ok(value.parse()?),
-        Err(env::VarError::NotPresent) => Ok(default),
-        Err(error) => Err(error.into()),
+    env_usize_bounded(name, default, usize::MAX)
+}
+
+fn env_usize_bounded(
+    name: &str,
+    default: usize,
+    maximum: usize,
+) -> Result<usize, Box<dyn Error>> {
+    let value = match env::var(name) {
+        Ok(value) => value.parse()?,
+        Err(env::VarError::NotPresent) => default,
+        Err(error) => return Err(error.into()),
+    };
+    if value > maximum {
+        return Err(format!("{name}={value} exceeds maximum {maximum}").into());
     }
+    Ok(value)
 }
 
 /// Translate an exact operator limit to libp2p-relay 0.22 (locked)'s raw configuration.
@@ -95,7 +81,7 @@ fn libp2p_per_peer_limit(requested: usize) -> Result<usize, &'static str> {
 }
 
 fn env_per_peer_limit(name: &str, default: usize) -> Result<usize, Box<dyn Error>> {
-    let requested = env_usize(name, default)?;
+    let requested = env_usize_bounded(name, default, MAX_RELAY_RESERVATIONS)?;
     libp2p_per_peer_limit(requested)
         .map_err(|error| format!("{name}: {error} (requested {requested})").into())
 }
@@ -172,10 +158,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // Conservative local defaults. The libp2p relay protocol also applies
     // built-in per-peer and per-IP reservation/circuit rate limiters.
     let mut relay_config = relay::Config::default();
-    relay_config.max_reservations = env_usize("OSIRIS_RELAY_MAX_RESERVATIONS", 64)?;
+    relay_config.max_reservations =
+        env_usize_bounded("OSIRIS_RELAY_MAX_RESERVATIONS", 64, MAX_RELAY_RESERVATIONS)?;
     relay_config.max_reservations_per_peer =
         env_per_peer_limit("OSIRIS_RELAY_MAX_RESERVATIONS_PER_PEER", 2)?;
-    relay_config.max_circuits = env_usize("OSIRIS_RELAY_MAX_CIRCUITS", 8)?;
+    relay_config.max_circuits =
+        env_usize_bounded("OSIRIS_RELAY_MAX_CIRCUITS", 8, MAX_RELAY_CIRCUITS)?;
     relay_config.max_circuits_per_peer =
         env_per_peer_limit("OSIRIS_RELAY_MAX_CIRCUITS_PER_PEER", 2)?;
     relay_config.reservation_duration = Duration::from_secs(30 * 60);
@@ -212,6 +200,27 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let listen: Multiaddr = env::var("OSIRIS_RELAY_LISTEN_ADDR")
         .unwrap_or_else(|_| "/ip4/0.0.0.0/tcp/4001".to_owned())
         .parse()?;
+    {
+        // Plain IP/TCP only: a DNS/circuit/UDP listen address either
+        // fails cryptically in the transport or advertises an
+        // endpoint reservation clients cannot dial. Port 0 stays
+        // valid here (OS-assigned); only the advertised external
+        // address must carry the real bound port.
+        let protocols: Vec<_> = listen.iter().collect();
+        let valid = protocols.len() == 2
+            && matches!(
+                protocols.first(),
+                Some(libp2p::multiaddr::Protocol::Ip4(_))
+                    | Some(libp2p::multiaddr::Protocol::Ip6(_))
+            )
+            && matches!(protocols.get(1), Some(libp2p::multiaddr::Protocol::Tcp(_)));
+        if !valid {
+            return Err(
+                "OSIRIS_RELAY_LISTEN_ADDR must be /ip4/<ip>/tcp/<port> or /ip6/<ip>/tcp/<port>"
+                    .into(),
+            );
+        }
+    }
     swarm.listen_on(listen)?;
 
     println!("OSIRIS EYE Circuit Relay v2 server starting");
@@ -232,8 +241,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
             SwarmEvent::NewListenAddr { address, .. } => {
                 // Relay reservations include the relay's externally reachable
                 // addresses. A localhost test relay has no identify-observed
-                // address yet, so explicitly advertise its bound listen address.
-                swarm.add_external_address(address.clone());
+                // address yet, so explicitly advertise its bound listen
+                // address -- but never the unspecified address: with the
+                // default /ip4/0.0.0.0 bind that would hand reservation
+                // clients a circuit endpoint dialing nowhere/themselves.
+                if acceptable_listen_external_address(&address) {
+                    swarm.add_external_address(address.clone());
+                } else {
+                    println!("relay_listen_address_not_advertised={address} reason=unspecified_or_invalid");
+                }
                 println!("relay_listening={address}/p2p/{peer_id}");
             }
             SwarmEvent::ConnectionEstablished { peer_id, .. } => {

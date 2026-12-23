@@ -10,6 +10,10 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Mapping
 
+from .peer_telemetry_window import flags_from_peer_metrics_window
+
+__all__ = ["flags_from_peer_metrics", "flags_from_peer_metrics_window"]
+
 # Latest verified-receipt admission latency at or above this value raises a
 # warning. It is not a production service-level objective.
 RECEIPT_LATENCY_ALERT_MS = 5_000

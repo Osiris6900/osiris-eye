@@ -47,27 +47,33 @@ def configured_token_acceptable(token: Any) -> bool:
 def shared_token_misconfiguration(env: Mapping[str, str]) -> bool:
     """True when the shared API token is reused as an admin token.
 
-    Malformed admin-token JSON is not judged here (AdminAuth already
-    fails closed on it); only an exact reuse is reported.
+    Checks both the current admin map and the rotation-overlap
+    previous map: an outgoing admin credential equal to the shared
+    token collapses role separation just as surely. Malformed
+    admin-token JSON is not judged here (AdminAuth already fails
+    closed on it); only an exact reuse is reported.
     """
     api_token = env.get("OSIRIS_API_TOKEN", "")
     if not isinstance(api_token, str) or not api_token:
         return False
-    raw = env.get("OSIRIS_ADMIN_TOKENS", "")
-    if not isinstance(raw, str) or not raw.strip():
-        return False
-    try:
-        parsed = json.loads(raw)
-    except (json.JSONDecodeError, ValueError):
-        return False
-    if not isinstance(parsed, dict):
-        return False
     supplied = api_token.encode("utf-8")
-    return any(
-        isinstance(token, str)
-        and hmac.compare_digest(supplied, token.encode("utf-8"))
-        for token in parsed.values()
-    )
+    for name in ("OSIRIS_ADMIN_TOKENS", "OSIRIS_ADMIN_TOKENS_PREVIOUS"):
+        raw = env.get(name, "")
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            parsed = json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        if any(
+            isinstance(token, str)
+            and hmac.compare_digest(supplied, token.encode("utf-8"))
+            for token in parsed.values()
+        ):
+            return True
+    return False
 
 
 def verify_session_record(

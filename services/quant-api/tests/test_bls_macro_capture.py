@@ -387,7 +387,11 @@ def test_http_transport_uses_only_fixed_post_and_refuses_redirects(monkeypatch):
             requests.append((request.full_url, request.method, request.data, timeout))
             raise HTTPError(request.full_url, 302, "redirect", {}, BytesIO(b"refused"))
 
-    def opener(handler):
+    def opener(*handlers):
+        # Proxy environment must be ignored as well as redirects refused:
+        # an env proxy could reroute the fixed BLS origin elsewhere.
+        proxy, handler = handlers
+        assert proxy.proxies == {}
         assert (
             handler.redirect_request(None, None, 302, "redirect", {}, "https://other.example")
             is None

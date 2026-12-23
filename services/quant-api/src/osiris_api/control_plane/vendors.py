@@ -7,7 +7,7 @@ import math
 from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from ..market_gateway import normalize_bar, parse_market_time
 from .secrets import is_placeholder_secret
@@ -52,7 +52,7 @@ class HttpJson:
             headers={"Content-Type": "application/json", **(headers or {})},
         )
         try:
-            with build_opener(NoRedirect()).open(request, timeout=10) as response:
+            with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=10) as response:
                 raw = response.read(2_097_153)
                 if len(raw) > 2_097_152:
                     raise ValueError("response_too_large")

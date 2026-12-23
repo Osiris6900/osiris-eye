@@ -42,7 +42,11 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+# Redirect/proxy-refusing opener: bytes must come from the exact
+# reviewed https origin they are labelled as (see safe_http).
+from .safe_http import open_https_get as urlopen
 
 from .data_store import ResearchStore
 from .p2p_ingestion import IngestionRejection, ingest_p2p_observation

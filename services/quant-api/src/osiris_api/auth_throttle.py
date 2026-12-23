@@ -1,13 +1,17 @@
-"""Failed-authentication throttling for the shared API token (#373).
+"""Failed-authentication throttling for every credential surface (#373).
 
 The shared-token middleware previously accepted unlimited guesses:
 TOTP had escalating lockout (``control_plane.identity``) but the
 bearer token itself could be probed forever, and every probe cost a
-full request. This limiter counts *failed* token attempts per client
-peer and, past a threshold inside a sliding window, refuses further
-shared-token attempts from that peer for a lockout period -- including
-attempts presenting the correct token, so the lockout cannot be used
-as a validity oracle. A successful authentication clears the peer's
+full request. The admin role tokens and control-plane session tokens
+had the same hole on the routes exempt from the shared-token
+middleware. One shared limiter therefore counts *failed* credential
+attempts per client peer across all three surfaces (guessing cannot
+be spread across surfaces to stay under the threshold) and, past a
+threshold inside a sliding window, refuses further credential
+attempts from that peer for a lockout period -- including attempts
+presenting a correct credential, so the lockout cannot be used as a
+validity oracle. A successful authentication clears the peer's
 failure history.
 
 Fail-closed properties (paper-only; nothing here authorizes live
@@ -159,3 +163,38 @@ class FailedAuthThrottle:
         """Clear all state (tests / operator restart semantics)."""
         with self._lock:
             self._peers.clear()
+
+
+# The one process-wide limiter shared by the shared-token middleware,
+# the admin router, and the control-plane principal check, so failed
+# guesses count together no matter which credential surface they hit.
+SHARED_AUTH_THROTTLE = FailedAuthThrottle()
+
+
+def credential_presented(authorization_header: Any) -> bool:
+    """True when a credential was actually presented (right or wrong).
+
+    A request with no credential is not a guess: dashboards poll
+    RBAC endpoints before login, and counting those would lock the
+    peer out before a legitimate credential is ever presented.
+    Only presented-but-wrong credentials feed the lockout, and the
+    lockout gate applies only to presented credentials.
+    """
+    if not isinstance(authorization_header, str):
+        return False
+    value = authorization_header.strip()
+    # A scheme with no credential after it ("Bearer ", as dashboards
+    # send before login) presents nothing to guess with.
+    if value.lower() in {"bearer", "session", "basic"}:
+        return False
+    scheme, separator, rest = value.partition(" ")
+    if separator and scheme.lower() in {"bearer", "session", "basic"}:
+        return bool(rest.strip())
+    return bool(value)
+
+
+def request_peer(request: Any) -> str | None:
+    """Transport peer host for ``request``; forwarding headers ignored."""
+    client = getattr(request, "client", None)
+    host = getattr(client, "host", None)
+    return host if isinstance(host, str) and host.strip() else None

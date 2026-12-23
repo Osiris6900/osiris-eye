@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .data_store import ResearchStore
 from .feed_admission import admit_feed
@@ -88,7 +88,7 @@ def _http_post(body: bytes, timeout: float) -> tuple[int, bytes]:
         },
     )
     try:
-        with build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
+        with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=timeout) as response:
             return response.status, response.read(MAX_RESPONSE_BYTES + 1)
     except HTTPError as error:
         # Preserve bounded refused/redirect response bytes without following it.
