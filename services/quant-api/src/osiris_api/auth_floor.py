@@ -129,3 +129,47 @@ def verify_session_record(
             return deny("session_revoked")
     return {"valid": True, "reason": None, "actor": actor, "role": role,
             "live_trading_authorized": False}
+
+
+# --- Token rotation overlap (#374) -------------------------------------
+# Rotating OSIRIS_API_TOKEN used to invalidate every client instantly,
+# which discourages rotation. An operator may configure the outgoing
+# token as OSIRIS_API_TOKEN_PREVIOUS with a hard expiry epoch in
+# OSIRIS_API_TOKEN_PREVIOUS_EXPIRES_AT; it is honoured only inside
+# that window and only when it clears the same strength floor, differs
+# from the current token, and is not shared with an admin role token.
+# Any malformed/expired/weak previous-token configuration is ignored
+# (fail closed): it never extends access and never blocks the current
+# token. The overlap is capped so a forgotten previous token cannot
+# become a permanent second credential.
+MAX_ROTATION_OVERLAP_SECONDS = 7 * 24 * 60 * 60
+
+
+def previous_token_acceptable(env: Mapping[str, str], *, now: float) -> str | None:
+    """Return the previous token iff rotation overlap is valid now."""
+    if isinstance(now, bool) or not isinstance(now, (int, float)) \
+            or not math.isfinite(now) or now < 0:
+        return None
+    previous = env.get("OSIRIS_API_TOKEN_PREVIOUS", "")
+    if not configured_token_acceptable(previous):
+        return None
+    current = env.get("OSIRIS_API_TOKEN", "")
+    if isinstance(current, str) and current and hmac.compare_digest(
+            previous.encode("utf-8"), current.encode("utf-8")):
+        return None  # same secret twice is not a rotation
+    raw_expiry = env.get("OSIRIS_API_TOKEN_PREVIOUS_EXPIRES_AT", "")
+    if not isinstance(raw_expiry, str) or not raw_expiry.strip():
+        return None  # no expiry configured: never honour indefinitely
+    try:
+        expires_at = float(raw_expiry.strip())
+    except (ValueError, OverflowError):
+        return None
+    if not math.isfinite(expires_at) or expires_at <= now:
+        return None
+    if expires_at - now > MAX_ROTATION_OVERLAP_SECONDS:
+        return None  # overlap window implausibly long: misconfiguration
+    probe = dict(env)
+    probe["OSIRIS_API_TOKEN"] = previous
+    if shared_token_misconfiguration(probe):
+        return None
+    return previous
