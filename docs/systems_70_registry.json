@@ -442,13 +442,16 @@
       "code_paths": [
         "services/quant-api/src/osiris_api/market_mechanics_flows.py",
         "services/quant-api/src/osiris_api/research_lab/derivatives.py",
-        "apps/web/src/MarketMechanics.tsx"
+        "apps/web/src/MarketMechanics.tsx",
+        "services/quant-api/src/osiris_api/options_chain_intelligence.py",
+        "services/quant-api/src/osiris_api/systems_e_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_epic_derivatives_414.py",
-        "services/quant-api/tests/test_market_mechanics_flows.py"
+        "services/quant-api/tests/test_market_mechanics_flows.py",
+        "services/quant-api/tests/test_systems_e_partial_deepen.py"
       ],
-      "notes": "Caller-data diagnostics (GEX/max-pain etc.); no options chain feed.",
+      "notes": "Caller-data diagnostics (GEX/max-pain etc.); no options chain feed. Deepened (slice E): options_chain_intelligence.py chain-level GEX/delta/vega exposure under labelled assumed dealer sign convention, max pain per expiry, ATM IV term structure + IV skew regression, put/call ratios, OI concentration, IV rank/percentile; RBAC-gated endpoint. No chain feed, dealer positioning unobserved, thresholds uncalibrated, still partial.",
       "paper_only": true,
       "next_blocker": "code"
     },
@@ -552,13 +555,16 @@
       "code_paths": [
         "services/quant-api/src/osiris_api/control_plane/shadow.py",
         "services/quant-api/src/osiris_api/prod_services/shadow_service.py",
-        "services/quant-api/src/osiris_api/research_lab/shadow.py"
+        "services/quant-api/src/osiris_api/research_lab/shadow.py",
+        "services/quant-api/src/osiris_api/shadow_divergence.py",
+        "services/quant-api/src/osiris_api/systems_e_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_shadow_engine_r5_394.py",
-        "services/quant-api/tests/test_shadow_engine.py"
+        "services/quant-api/tests/test_shadow_engine.py",
+        "services/quant-api/tests/test_systems_e_partial_deepen.py"
       ],
-      "notes": "Shadow comparison (#394); live shadow feed external.",
+      "notes": "Shadow comparison (#394); live shadow feed external. Deepened (slice E): shadow_divergence.py paired shadow-vs-reference fill scoring (side-aware slippage/fee/total-cost bps, PnL divergence, bias verdicts incl. unverified-optimism flag, per-symbol/side breakdowns); RBAC-gated endpoint. Reference fills unverified, fill realism uncalibrated, still partial.",
       "paper_only": true,
       "next_blocker": "code"
     },
@@ -809,13 +815,16 @@
       "code_paths": [
         "services/quant-api/src/osiris_api/ultra_fast_engine.py",
         "services/quant-api/src/osiris_api/adapters/ultra_fast_feed.py",
-        "crates/native-feed/src/main.rs"
+        "crates/native-feed/src/main.rs",
+        "services/quant-api/src/osiris_api/feed_latency_diagnostics.py",
+        "services/quant-api/src/osiris_api/systems_e_routes.py"
       ],
       "tests": [
         "tests/test_ultra_fast_feed.py",
-        "crates/native-feed/tests/cli.rs"
+        "crates/native-feed/tests/cli.rs",
+        "services/quant-api/tests/test_systems_e_partial_deepen.py"
       ],
-      "notes": "Benchmark/engine present; production latency proof partial.",
+      "notes": "Benchmark/engine present; production latency proof partial. Deepened (slice E): feed_latency_diagnostics.py latency percentiles/stale share, per-symbol sequence gap/duplicate/out-of-order integrity, inter-arrival jitter, fail-closed SLO verdict; RBAC-gated endpoint. Caller timestamps, clock sync unverified, production latency unproven, still partial.",
       "paper_only": true,
       "next_blocker": "code"
     },
@@ -865,15 +874,18 @@
         "services/quant-api/src/osiris_api/event_market_impact.py",
         "services/quant-api/src/osiris_api/knowledge_graph.py",
         "services/quant-api/src/osiris_api/dedicated_systems_routes.py",
-        "services/quant-api/src/osiris_api/dedicated_systems_pipeline.py"
+        "services/quant-api/src/osiris_api/dedicated_systems_pipeline.py",
+        "services/quant-api/src/osiris_api/event_graph_temporal.py",
+        "services/quant-api/src/osiris_api/systems_e_routes.py"
       ],
       "tests": [
         "services/quant-api/tests/test_event_correlation.py",
         "services/quant-api/tests/test_aligned_event_impact.py",
         "services/quant-api/tests/test_dedicated_systems_b.py",
-        "services/quant-api/tests/test_dedicated_systems_pipeline.py"
+        "services/quant-api/tests/test_dedicated_systems_pipeline.py",
+        "services/quant-api/tests/test_systems_e_partial_deepen.py"
       ],
-      "notes": "Dedicated knowledge-graph store + relationship engine (knowledge_graph.py): typed weighted provenance edges, strongest-path/reachability/correlation candidates, integrity report; RBAC-gated endpoint. Caller-supplied data only; partial. Production-wired into unified pipeline dedicated-systems gate (38/58/61 fail-closed pre-trade, 49/56/63 advisory) + dashboard health recording; still partial.",
+      "notes": "Dedicated knowledge-graph store + relationship engine (knowledge_graph.py): typed weighted provenance edges, strongest-path/reachability/correlation candidates, integrity report; RBAC-gated endpoint. Caller-supplied data only; partial. Production-wired into unified pipeline dedicated-systems gate (38/58/61 fail-closed pre-trade, 49/56/63 advisory) + dashboard health recording; still partial. Deepened (slice E): event_graph_temporal.py half-life decayed edge weights, support/contradiction + weight-disagreement conflicts, causes-backwards-in-time violations, corroboration and decayed degree; RBAC-gated endpoint. Sources unverified, decay uncalibrated, no causal claim, still partial.",
       "paper_only": true,
       "next_blocker": "code"
     },

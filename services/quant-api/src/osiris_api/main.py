@@ -995,6 +995,8 @@ from .admin_routes import router as admin_router
 app.include_router(admin_router)
 from .systems_a_routes import router as systems_a_router
 app.include_router(systems_a_router)
+from .systems_e_routes import router as systems_e_router
+app.include_router(systems_e_router)
 
 
 # Paper-only market tick ingestion; no external feed connection or order execution.
