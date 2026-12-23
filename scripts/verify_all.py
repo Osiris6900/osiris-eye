@@ -35,6 +35,12 @@ CHECKS = [
 # This profile exercises local implementations. It never substitutes for the
 # default strict release profile, vendor rights or independent-host acceptance.
 ENGINEERING_CHECKS = [
+    # Self-enforcing disposition ratchet: verify_all must fail locally, not
+    # only in CI, if a test suite is neither workflow-covered, pending with
+    # a verify_all disposition, nor explicitly excluded below.
+    ("ci-test-coverage", ["python", "scripts/check_ci_test_coverage.py"], None),
+    ("ci-coverage-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_ci_test_coverage.py"], None),
+    ("verify-all-planner", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_verify_all.py"], None),
     ("release-inventory", ["python", "scripts/check_release_gate_status.py"], None),
     ("release-evidence-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_release*.py"], None),
     ("dependency-advisories", ["python", "scripts/scan_dependency_advisories.py", "--check", "docs/P2P_DEPENDENCY_ADVISORIES.json", "--fail-on-vulnerability"], None),
@@ -98,6 +104,35 @@ PENDING_SUITE_EXCLUSIONS = {
         "engineering profile builds debug binaries only"
     ),
 }
+# TEST_ALLOWLIST suites (check_ci_test_coverage) that genuinely cannot run
+# in verify_all either: each needs genuinely independent SSH hosts, which a
+# single-host verification must never fake. Named here so every non-CI
+# suite has exactly one disposition; test_verify_all.py ratchets this too.
+ALLOWLISTED_SUITE_EXCLUSIONS = {
+    "scripts/test_p2p_cross_host_ssh.py": (
+        "requires a second SSH-reachable host with the release binary; "
+        "syntax-checked in ci.yml only"
+    ),
+    "scripts/test_p2p_cross_host_e2ee_ssh.py": (
+        "requires two SSH-reachable hosts; manual-dispatch workflow only, "
+        "cannot gate a merge or a local verify_all run"
+    ),
+    "scripts/test_p2p_three_host_e2ee_ssh.py": (
+        "requires three SSH-reachable hosts; manual-dispatch workflow "
+        "only, cannot gate a merge or a local verify_all run"
+    ),
+}
+# Shrink-only ceilings, enforced by test_verify_all.py (which the
+# engineering profile now runs as verify-all-planner). Lower a ceiling in
+# the same change that wires a suite directly into a workflow or into
+# ENGINEERING_CHECKS; never raise one to register a new pending/excluded
+# suite -- wire the new suite into a gating workflow step (or an existing
+# discover/pytest selection) instead. Counts at introduction, 2026-12-23:
+# 17 PENDING_WORKFLOW_WIRING (16 verify_all-wired + 1 excluded above) and
+# 3 TEST_ALLOWLIST (all excluded above).
+PENDING_WORKFLOW_WIRING_CEILING = 17
+PENDING_SUITE_EXCLUSIONS_CEILING = 1
+ALLOWLISTED_SUITE_EXCLUSIONS_CEILING = 3
 WORKSTREAM_CHECKS = {
     "W01": ["python-tests", "vendor-intake"], "W02": ["python-tests", "rust-risk", "market-paper", "receipt-paper"],
     "W03": ["python-tests", "frontend-tests", "frontend-build", "browser"],

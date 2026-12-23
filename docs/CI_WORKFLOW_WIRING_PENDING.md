@@ -20,13 +20,62 @@ two-machine DR drill worksheet
 (`docs/external-packets/322-379-dr-drill-worksheet.md`) stays blank until
 run on genuinely independent hosts.
 
+## Full pending-suite disposition (2026-12-23)
+
+All 17 `PENDING_WORKFLOW_WIRING` suites have exactly one disposition:
+16 run in the `verify_all.py` engineering profile, 1 is a named
+exclusion. `test_verify_all.py` enforces this (exactly one of wired /
+excluded, never neither, never both), and the engineering profile now
+runs that ratchet itself (`ci-test-coverage`, `ci-coverage-contracts`
+and `verify-all-planner` checks), so a newly pending suite fails a
+local `verify_all.py --profile engineering --execute` run, not only CI.
+
+Shrink-only ceilings in `scripts/verify_all.py`, enforced by
+`test_verify_all.py`: `PENDING_WORKFLOW_WIRING_CEILING = 17`,
+`PENDING_SUITE_EXCLUSIONS_CEILING = 1`,
+`ALLOWLISTED_SUITE_EXCLUSIONS_CEILING = 3`. Lower a ceiling in the
+same change that wires a suite directly into a workflow; never raise
+one to register a new pending suite — wire the new suite into a
+gating workflow step (or an existing discover/pytest selection)
+instead.
+
+| Pending suite | verify_all engineering check |
+|---|---|
+| `scripts/test_check_second_host_evidence.py` | `second-host-evidence` |
+| `scripts/test_check_second_host_matrix_evidence.py` | `second-host-matrix-evidence` |
+| `scripts/test_encrypted_backup_dr.py` | `encrypted-backup-dr` |
+| `scripts/test_gate_ghost_keyless_evidence.py` | `gate-ghost-keyless` |
+| `scripts/test_generate_release_sbom.py` | `release-sbom-generator` |
+| `scripts/test_host_auto_evidence.py` | `host-auto-evidence` |
+| `scripts/test_issue_close_readiness.py` | `issue-close-readiness` |
+| `scripts/test_master_integration_preflight.py` | `master-integration-preflight` |
+| `scripts/test_network_bootstrap.py` | `network-bootstrap` |
+| `scripts/test_p2p_outbound_queue.py` | `outbound-recovery` |
+| `scripts/test_p2p_soak_cleanup.py` | `p2p-soak-cleanup` |
+| `scripts/test_paper_demo.py` | `paper-demo` |
+| `scripts/test_refresh_exchange_calendar.py` | `exchange-calendar-refresh` |
+| `scripts/test_reproducible_release_build.py` | `reproducible-release-build` |
+| `scripts/test_token_rotation.py` | `token-rotation` |
+| `scripts/test_verify_paper_service_dr_artifacts.py` | `paper-service-dr-verifier` |
+| `scripts/test_p2p_sustained_relay_receipts.py` | excluded: needs release core+relay binaries (engineering builds debug only); gates CI transitively via `test_p2p_core_relay_e2ee.py` |
+
+The 3 `TEST_ALLOWLIST` suites cannot run in verify_all either and are
+named exclusions (`ALLOWLISTED_SUITE_EXCLUSIONS` in
+`scripts/verify_all.py`): `test_p2p_cross_host_ssh.py` (second
+SSH host), `test_p2p_cross_host_e2ee_ssh.py` (two SSH hosts) and
+`test_p2p_three_host_e2ee_ssh.py` (three SSH hosts). A single-host
+run must never fake independent-host evidence for them.
+
 ## Owner apply checklist
 
 1. Apply the `ci.yml` patch below.
 2. Remove the `test_p2p_sustained_relay_receipts.py` and
    `test_encrypted_backup_dr.py` entries from `PENDING_WORKFLOW_WIRING` in
    `scripts/check_ci_test_coverage.py` (the ratchet fails on stale entries
-   once the direct steps land, which is the reminder).
+   once the direct steps land, which is the reminder), remove the
+   sustained-relay entry from `PENDING_SUITE_EXCLUSIONS` in
+   `scripts/verify_all.py`, and lower `PENDING_WORKFLOW_WIRING_CEILING`
+   (17 → 15) and `PENDING_SUITE_EXCLUSIONS_CEILING` (1 → 0) to match.
 3. Remove the transitive subprocess calls
    (`run_sustained_relay_receipts` in `test_p2p_core_relay_e2ee.py`,
    `run_encrypted_dr_checks` in `run_paper_service_dr_exercise.py`) so each
