@@ -179,8 +179,14 @@ def _persist_verified_execution_evidence(control_db: str, bundle: dict) -> dict:
                 body = {"binding": bundle["binding"], "activity": activity}
                 if stored is not None and json.loads(stored[0]) != body:
                     raise ValueError("broker_execution_evidence_conflict")
-            reservations.update(conn, key, bundle["binding"], bundle["order"], bundle["after_snapshot"])
             replay = previous is not None and previous["evidence_hash"] == record["evidence_hash"]
+            if replay:
+                # Identical replay writes nothing, not even a lease
+                # renewal, but a live foreign writer is still fenced out.
+                ledger.assert_paper_authority(conn)
+            else:
+                ledger.hold_paper_authority(conn)
+            reservations.update(conn, key, bundle["binding"], bundle["order"], bundle["after_snapshot"])
             if not replay:
                 conn.execute(
                     "INSERT INTO paper_exec_broker_execution_evidence VALUES (?,?) "
