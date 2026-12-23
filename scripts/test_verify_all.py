@@ -60,6 +60,34 @@ class VerifyAllTests(unittest.TestCase):
                 self.assertTrue(reason.strip())
         names = [name for name, _c, _cwd in module.ENGINEERING_CHECKS]
         self.assertEqual(len(names), len(set(names)), "duplicate check name")
+        # The ratchet enforces itself inside verify_all, not only in CI.
+        for name in ("ci-test-coverage", "ci-coverage-contracts",
+                     "verify-all-planner"):
+            self.assertIn(name, names)
+        # Allowlisted (cannot-run-in-CI) suites get the same disposition:
+        # exactly one of verify_all-wired or named exclusion, never both.
+        for rel in sorted(coverage.TEST_ALLOWLIST):
+            with self.subTest(allowlisted=rel):
+                self.assertNotEqual(
+                    Path(rel).name in wired,
+                    rel in module.ALLOWLISTED_SUITE_EXCLUSIONS,
+                    f"{rel} must be exactly one of verify_all-wired or "
+                    "explicitly excluded")
+        for rel, reason in module.ALLOWLISTED_SUITE_EXCLUSIONS.items():
+            with self.subTest(allowlist_exclusion=rel):
+                self.assertIn(rel, coverage.TEST_ALLOWLIST)
+                self.assertTrue(reason.strip())
+        # Shrink-only ceilings: registering a new pending/excluded suite
+        # instead of wiring it into a gating workflow fails here. Lower
+        # the ceiling when a suite is wired; never raise it.
+        self.assertLessEqual(len(coverage.PENDING_WORKFLOW_WIRING),
+                             module.PENDING_WORKFLOW_WIRING_CEILING)
+        self.assertLessEqual(len(module.PENDING_SUITE_EXCLUSIONS),
+                             module.PENDING_SUITE_EXCLUSIONS_CEILING)
+        self.assertLessEqual(len(module.ALLOWLISTED_SUITE_EXCLUSIONS),
+                             module.ALLOWLISTED_SUITE_EXCLUSIONS_CEILING)
+        self.assertLessEqual(len(coverage.TEST_ALLOWLIST),
+                             module.ALLOWLISTED_SUITE_EXCLUSIONS_CEILING)
 
     def test_both_profiles_exercise_release_evidence_contracts(self):
         module = load_module()
