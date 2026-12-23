@@ -95,6 +95,32 @@ class ReleaseGateInventoryTests(unittest.TestCase):
         ]
         self.assertEqual(validate_evidence_paths(manifest, ROOT), [])
 
+    def test_blocking_steps_name_a_template(self):
+        # Extracted from closed-unmerged Cursor PR #288, adapted: T03 has
+        # since been implemented with evidence, so only the still-blocking
+        # gates must name a template and stay unimplemented.
+        for item_id in ("T04", "T06", "T09", "T14", "T20"):
+            item = next(row for row in self.manifest["items"] if row["id"] == item_id)
+            self.assertTrue(str(item.get("expected_artifact", "")).endswith(".schema.json"))
+            self.assertNotEqual(item["status"], "Implemented with evidence")
+
+    def test_missing_template_file_is_rejected(self):
+        manifest = copy.deepcopy(self.manifest)
+        item = next(row for row in manifest["items"] if row["id"] == "T04")
+        item["expected_artifact"] = "docs/evidence/missing.schema.json"
+        self.assertTrue(any("expected_artifact missing" in error for error in validate(manifest, self.facts)))
+
+    def test_dropped_template_field_is_rejected(self):
+        manifest = copy.deepcopy(self.manifest)
+        item = next(row for row in manifest["items"] if row["id"] == "T06")
+        del item["expected_artifact"]
+        self.assertTrue(any("expected_artifact template required" in error for error in validate(manifest, self.facts)))
+
+    def test_unexpected_template_field_is_rejected(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest["items"][0]["expected_artifact"] = "docs/evidence/independent-review.schema.json"
+        self.assertTrue(any("unexpected expected_artifact" in error for error in validate(manifest, self.facts)))
+
     def test_document_must_repeat_status(self):
         self.assertTrue(any("T02" in error for error in validate_document(self.manifest, "T02 missing")))
 

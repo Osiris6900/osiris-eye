@@ -271,6 +271,60 @@ def validate(manifest: dict, facts: dict) -> list[str]:
                 or any(type(number) is not int or number <= 0 for number in open_prs)
                 or len(set(open_prs)) != len(open_prs)):
             errors.append(f"{item.get('id')}: open_prs must be unique positive integers")
+        errors.extend(validate_expected_artifact(item))
+    return errors
+
+
+# Gates whose acceptance still needs an external capture must name the
+# evidence template that capture has to conform to (extracted from the
+# closed-unmerged Cursor PR #288; its templates landed via 4376d4d but
+# this checker enforcement did not). T03 has since been implemented with
+# evidence, so its template is validated when named but no longer
+# required; the still-blocking gates must name theirs.
+EXPECTED_ARTIFACT_REQUIRED = frozenset({"T04", "T06", "T09", "T14", "T20"})
+EXPECTED_ARTIFACT_ALLOWED = EXPECTED_ARTIFACT_REQUIRED | {"T03"}
+
+
+def validate_expected_artifact(item: dict) -> list[str]:
+    """Templates describe a future capture. They are not a passing CI run."""
+    artifact = item.get("expected_artifact")
+    if item.get("id") not in EXPECTED_ARTIFACT_ALLOWED:
+        return [f"{item.get('id')}: unexpected expected_artifact"] if artifact else []
+    if artifact is None and item.get("id") not in EXPECTED_ARTIFACT_REQUIRED:
+        return []
+    if not isinstance(artifact, str) or not artifact.endswith(".schema.json"):
+        return [f"{item.get('id')}: expected_artifact template required"]
+    relative = Path(artifact)
+    if relative.is_absolute() or ".." in relative.parts:
+        return [f"{item.get('id')}: expected_artifact must stay in the repository"]
+    path = ROOT / relative
+    if not path.is_file():
+        return [f"{item.get('id')}: expected_artifact missing"]
+    try:
+        template = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return [f"{item.get('id')}: expected_artifact is not JSON"]
+    if not isinstance(template, dict):
+        return [f"{item.get('id')}: expected_artifact is not a JSON object"]
+    errors = []
+    if template.get("schema") != "osiris.evidence-template.v1":
+        errors.append(f"{item.get('id')}: evidence template schema mismatch")
+    tracker_items = template.get("tracker_items")
+    if not isinstance(tracker_items, list) or item.get("id") not in tracker_items:
+        errors.append(f"{item.get('id')}: template does not name this tracker item")
+    retention = template.get("retention")
+    if not isinstance(retention, str) or not retention.startswith("docs/evidence/captured/") or not retention.endswith(".json"):
+        errors.append(f"{item.get('id')}: retention must be docs/evidence/captured/*.json")
+    criteria = template.get("pass_criteria")
+    if not isinstance(criteria, list) or not criteria or any(not isinstance(line, str) or not line.strip() for line in criteria):
+        errors.append(f"{item.get('id')}: pass_criteria required")
+    fields = template.get("required_fields")
+    if not isinstance(fields, list) or not fields or any(
+        not isinstance(field, dict) or not isinstance(field.get("name"), str) or not field["name"].strip()
+        or not isinstance(field.get("type"), str) or not field["type"].strip()
+        for field in fields
+    ):
+        errors.append(f"{item.get('id')}: required_fields required")
     return errors
 
 
