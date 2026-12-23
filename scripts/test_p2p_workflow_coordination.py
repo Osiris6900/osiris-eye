@@ -150,6 +150,47 @@ class CoordinationTests(unittest.TestCase):
             self.assertEqual(count, 2)
             self.assertEqual(json.loads(destination.read_text())["status"], "failure")
 
+    def test_tailscale_host_b_readiness_download_releases_only_on_success(self):
+        # Regression: the workflow pack switched Host A from wait-artifact to
+        # download-artifact for p2p-host-b-ready.json, but the destination was
+        # missing from COORDINATED_ARTIFACTS, so Host A exited instantly with
+        # "unexpected artifact destination", stopped its listener, and Host B
+        # then failed its Tailscale ping/TCP diagnosis on every main run.
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "p2p-host-b-ready.json"
+            count = 0
+
+            def simulated_download(command, **kwargs):
+                nonlocal count
+                count += 1
+                staged = Path(command[command.index("--dir") + 1])
+                (staged / destination.name).write_text(
+                    '{"status":"failure"}' if count == 1 else '{"status":"success"}'
+                )
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with patch.object(coordination.subprocess, "run", side_effect=simulated_download), \
+                 patch.object(coordination.time, "sleep"):
+                coordination.download_same_run_artifact(
+                    "owner/repo", "123", "1",
+                    "p2p-host-b-ready-123-1", destination,
+                )
+            self.assertEqual(count, 2)
+            self.assertEqual(json.loads(destination.read_text())["status"], "success")
+
+    def test_tailscale_workflow_download_destinations_are_allowlisted(self):
+        content = (Path(__file__).resolve().parents[1] / ".github" / "workflows" /
+                   "p2p-tailscale-cross-host.yml").read_text()
+        pairs = re.findall(
+            r'--name "([A-Za-z0-9-]+)-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}"'
+            r' \\\n\s+--destination "\$RUNNER_TEMP/([A-Za-z0-9.-]+)"',
+            content,
+        )
+        self.assertEqual(len(pairs), 3)
+        for prefix, filename in pairs:
+            with self.subTest(filename=filename):
+                self.assertEqual(coordination.COORDINATED_ARTIFACTS.get(filename), prefix)
+
     def test_download_never_accepts_other_attempt_or_noncoordination_file(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "p2p-endpoint.json"

@@ -62,8 +62,9 @@ def wait_for_artifact(repository: str, run_id: str, name: str, timeout: float) -
 
 
 COORDINATED_ARTIFACTS = {
-    "p2p-endpoint.json": None,
-    "p2p-host-a-result.json": None,
+    "p2p-endpoint.json": "p2p-endpoint",
+    "p2p-host-b-ready.json": "p2p-host-b-ready",
+    "p2p-host-a-result.json": "p2p-host-a-finished",
     "host-a.pub": "capacity-a-pub",
     "host-b.json": "capacity-b-endpoint",
     "host-c.json": "capacity-c-endpoint",
@@ -111,6 +112,10 @@ def _valid_coordinated_json(filename: str, path: Path) -> bool:
             and type(payload.get("ssh_port")) is int
             and payload["ssh_port"] == 22
         )
+    if filename == "p2p-host-b-ready.json":
+        # Readiness releases Host A to wait for observations; only an
+        # explicit success may do that, never a failure/cancelled status.
+        return payload.get("status") == "success"
     if filename in ("p2p-host-a-result.json", "result.json"):
         return payload.get("status") in ("success", "failure", "cancelled", "skipped")
     return False
