@@ -81,6 +81,7 @@ function initAngelPage(): void {
   connect();
 
   setInterval(() => {
+    if (document.visibilityState === 'hidden') return;
     age.textContent = lastTrade
       ? ((Date.now() - lastTrade) / 1000).toFixed(1) + 's'
       : '—';

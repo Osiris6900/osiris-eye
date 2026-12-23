@@ -8,6 +8,20 @@
 //! untrusted input: unwrap/expect are denied outside tests.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+/// Unicode format/bidi controls (category Cf and friends) that
+/// `char::is_control` (Cc only) misses. In peer-controlled text these
+/// reorder or hide log output, so token validators reject/strip them.
+pub(crate) fn is_format_char(ch: char) -> bool {
+    matches!(ch,
+        '\u{00ad}' | '\u{061c}' | '\u{180e}'
+        | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{2069}'
+        | '\u{feff}'
+        | '\u{fff9}'..='\u{fffb}')
+}
+
 pub mod header_hygiene;
 pub mod keyless_archive;
 pub mod seraphim_monitor;

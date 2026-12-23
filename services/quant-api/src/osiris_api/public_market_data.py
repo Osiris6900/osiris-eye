@@ -922,3 +922,305 @@ class MexcPublicMarketDataAdapter:
             if bar is not None:
                 bars.append(bar)
         return sorted(bars, key=lambda bar: bar["event_time"])
+
+
+def _ms_epoch(value: Any, error: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value % 60000:
+        raise ValueError(error)
+    return value // 1000
+
+
+class BitgetPublicMarketDataAdapter:
+    """Fetch public Bitget spot candles without API credentials.
+
+    Symbol is the concatenated pair (BTCUSDT; USDT stays USDT). Rows are
+    [epoch_ms, open, high, low, close, base_volume, quote_volume,
+    quote_volume] as strings, oldest first; code must be exactly
+    "00000".
+    """
+
+    name = "Bitget public spot market data"
+    mode = "public"
+
+    def __init__(self, *, timeout_seconds: float = 8.0) -> None:
+        _check_timeout(timeout_seconds)
+        self.timeout_seconds = timeout_seconds
+
+    def fetch_bars(self, symbol: str, start: str, end: str) -> list[dict[str, Any]]:
+        product = _concat_symbol(symbol, "invalid_bitget_symbol")
+        first, last = _time_range(start, end)
+        if (last - first).total_seconds() > 1000 * 60:
+            raise ValueError("requested_range_exceeds_bitget_limit")
+        query = urlencode({
+            "symbol": product, "granularity": "1min",
+            "startTime": int(first.timestamp() * 1000),
+            "endTime": int(last.timestamp() * 1000), "limit": 1000,
+        })
+        payload = _json_get(
+            f"https://api.bitget.com/api/v2/spot/market/candles?{query}",
+            timeout=self.timeout_seconds, error="invalid_bitget_candles_response")
+        if (not isinstance(payload, dict) or payload.get("code") != "00000"
+                or not isinstance(payload.get("data"), list)
+                or len(payload["data"]) > 1000):
+            raise ValueError("invalid_bitget_candles_response")
+        received = datetime.now(timezone.utc)
+        bars, seen = [], set()
+        for row in payload["data"]:
+            if not isinstance(row, list) or len(row) != 8:
+                raise ValueError("invalid_bitget_candle")
+            ts_ms = _digit_epoch(row[0], "invalid_bitget_candle_timestamp")
+            epoch = _ms_epoch(ts_ms, "invalid_bitget_candle_timestamp")
+            if epoch in seen:
+                raise ValueError("duplicate_bitget_candle")
+            seen.add(epoch)
+            bar = _epoch_bar(product, epoch, 60, received.isoformat(),
+                             received, first, last,
+                             (row[1], row[2], row[3], row[4], row[5]),
+                             "invalid_bitget_candle_timestamp")
+            if bar is not None:
+                bars.append(bar)
+        return sorted(bars, key=lambda bar: bar["event_time"])
+
+
+class CryptoComPublicMarketDataAdapter:
+    """Fetch public Crypto.com Exchange candlesticks, no credentials.
+
+    Symbol is strict BASE-QUOTE (BTC-USDT is not BTC-USD); upstream
+    instrument is BASE_QUOTE. The method and interval echoes must match
+    the request; count is explicit because the upstream default is 25.
+    """
+
+    name = "Crypto.com public spot market data"
+    mode = "public"
+    _KEYS = frozenset({"o", "h", "l", "c", "v", "t"})
+
+    def __init__(self, *, timeout_seconds: float = 8.0) -> None:
+        _check_timeout(timeout_seconds)
+        self.timeout_seconds = timeout_seconds
+
+    def fetch_bars(self, symbol: str, start: str, end: str) -> list[dict[str, Any]]:
+        product, base, quote = _pair_symbol(
+            symbol, "cryptocom_symbol_must_be_BASE-QUOTE")
+        first, last = _time_range(start, end)
+        span_minutes = int((last - first).total_seconds() // 60) + 2
+        if span_minutes > 1000:
+            raise ValueError("requested_range_exceeds_cryptocom_limit")
+        query = urlencode({
+            "instrument_name": f"{base}_{quote}", "timeframe": "1m",
+            "start_ts": int(first.timestamp() * 1000),
+            "end_ts": int(last.timestamp() * 1000), "count": span_minutes,
+        })
+        payload = _json_get(
+            "https://api.crypto.com/exchange/v1/public/get-candlestick?"
+            + query,
+            timeout=self.timeout_seconds,
+            error="invalid_cryptocom_candlestick_response")
+        result = payload.get("result") if isinstance(payload, dict) else None
+        if (not isinstance(payload, dict) or payload.get("code") != 0
+                or type(payload.get("code")) is not int
+                or payload.get("method") != "public/get-candlestick"
+                or not isinstance(result, dict)
+                or result.get("interval") != "1m"
+                or not isinstance(result.get("data"), list)
+                or len(result["data"]) > 1000):
+            raise ValueError("invalid_cryptocom_candlestick_response")
+        received = datetime.now(timezone.utc)
+        bars, seen = [], set()
+        for row in result["data"]:
+            if not isinstance(row, dict) or set(row) != self._KEYS:
+                raise ValueError("invalid_cryptocom_candlestick")
+            epoch = _ms_epoch(row["t"], "invalid_cryptocom_candlestick_timestamp")
+            if epoch in seen:
+                raise ValueError("duplicate_cryptocom_candlestick")
+            seen.add(epoch)
+            bar = _epoch_bar(product, epoch, 60, received.isoformat(),
+                             received, first, last,
+                             (row["o"], row["h"], row["l"], row["c"], row["v"]),
+                             "invalid_cryptocom_candlestick_timestamp")
+            if bar is not None:
+                bars.append(bar)
+        return sorted(bars, key=lambda bar: bar["event_time"])
+
+
+class PoloniexPublicMarketDataAdapter:
+    """Fetch public Poloniex spot candles without API credentials.
+
+    Symbol is strict BASE-QUOTE (BTC-USDT is not BTC-USD); upstream
+    market is BASE_QUOTE. Rows are [low, high, open, close, amount,
+    quantity, buy_amount, buy_quantity, trade_count, epoch_ms,
+    weighted_average, interval, start_ms, close_ms]; the interval echo
+    and start/close bounds must agree with the candle timestamp.
+    """
+
+    name = "Poloniex public spot market data"
+    mode = "public"
+
+    def __init__(self, *, timeout_seconds: float = 8.0) -> None:
+        _check_timeout(timeout_seconds)
+        self.timeout_seconds = timeout_seconds
+
+    def fetch_bars(self, symbol: str, start: str, end: str) -> list[dict[str, Any]]:
+        product, base, quote = _pair_symbol(
+            symbol, "poloniex_symbol_must_be_BASE-QUOTE")
+        first, last = _time_range(start, end)
+        if (last - first).total_seconds() > 1000 * 60:
+            raise ValueError("requested_range_exceeds_poloniex_limit")
+        query = urlencode({
+            "interval": "MINUTE_1",
+            "startTime": int(first.timestamp() * 1000),
+            "endTime": int(last.timestamp() * 1000), "limit": 1000,
+        })
+        payload = _json_get(
+            f"https://api.poloniex.com/markets/{base}_{quote}/candles?{query}",
+            timeout=self.timeout_seconds, error="invalid_poloniex_candles_response")
+        if not isinstance(payload, list) or len(payload) > 1000:
+            raise ValueError("invalid_poloniex_candles_response")
+        received = datetime.now(timezone.utc)
+        bars, seen = [], set()
+        for row in payload:
+            if not isinstance(row, list) or len(row) != 14:
+                raise ValueError("invalid_poloniex_candle")
+            if (type(row[8]) is not int or row[8] < 0
+                    or row[11] != "MINUTE_1" or row[12] != row[9]
+                    or not isinstance(row[9], int)
+                    or row[13] != row[9] + 59999):
+                raise ValueError("invalid_poloniex_candle")
+            epoch = _ms_epoch(row[9], "invalid_poloniex_candle_timestamp")
+            if epoch in seen:
+                raise ValueError("duplicate_poloniex_candle")
+            seen.add(epoch)
+            # Row order is LOW, HIGH, open, close; quantity is base volume.
+            bar = _epoch_bar(product, epoch, 60, received.isoformat(),
+                             received, first, last,
+                             (row[2], row[1], row[0], row[3], row[5]),
+                             "invalid_poloniex_candle_timestamp")
+            if bar is not None:
+                bars.append(bar)
+        return sorted(bars, key=lambda bar: bar["event_time"])
+
+
+class BingxPublicMarketDataAdapter:
+    """Fetch public BingX spot klines without API credentials.
+
+    Symbol is strict BASE-QUOTE (BTC-USDT is not BTC-USD). Rows are
+    [open_ms, open, high, low, close, base_volume, close_ms,
+    quote_volume] newest first; close_ms is open_ms + 59999 and code
+    must be exactly 0.
+    """
+
+    name = "BingX public spot market data"
+    mode = "public"
+
+    def __init__(self, *, timeout_seconds: float = 8.0) -> None:
+        _check_timeout(timeout_seconds)
+        self.timeout_seconds = timeout_seconds
+
+    def fetch_bars(self, symbol: str, start: str, end: str) -> list[dict[str, Any]]:
+        product, _base, _quote = _pair_symbol(
+            symbol, "bingx_symbol_must_be_BASE-QUOTE")
+        first, last = _time_range(start, end)
+        if (last - first).total_seconds() > 1000 * 60:
+            raise ValueError("requested_range_exceeds_bingx_limit")
+        query = urlencode({
+            "symbol": product, "interval": "1m",
+            "startTime": int(first.timestamp() * 1000),
+            "endTime": int(last.timestamp() * 1000), "limit": 1000,
+        })
+        payload = _json_get(
+            "https://open-api.bingx.com/openApi/spot/v2/market/kline?"
+            + query,
+            timeout=self.timeout_seconds, error="invalid_bingx_klines_response")
+        if (not isinstance(payload, dict) or payload.get("code") != 0
+                or type(payload.get("code")) is not int
+                or not isinstance(payload.get("data"), list)
+                or len(payload["data"]) > 1000):
+            raise ValueError("invalid_bingx_klines_response")
+        received = datetime.now(timezone.utc)
+        bars, seen = [], set()
+        for row in payload["data"]:
+            if not isinstance(row, list) or len(row) != 8:
+                raise ValueError("invalid_bingx_kline")
+            if row[6] != (row[0] + 59999 if isinstance(row[0], int) else None):
+                raise ValueError("invalid_bingx_kline_timestamp")
+            epoch = _ms_epoch(row[0], "invalid_bingx_kline_timestamp")
+            if epoch in seen:
+                raise ValueError("duplicate_bingx_kline")
+            seen.add(epoch)
+            bar = _epoch_bar(product, epoch, 60, received.isoformat(),
+                             received, first, last,
+                             (row[1], row[2], row[3], row[4], row[5]),
+                             "invalid_bingx_kline_timestamp")
+            if bar is not None:
+                bars.append(bar)
+        return sorted(bars, key=lambda bar: bar["event_time"])
+
+
+class UpbitPublicMarketDataAdapter:
+    """Fetch public Upbit minute candles without API credentials.
+
+    Symbol is strict BASE-QUOTE (BTC-KRW); upstream market is
+    QUOTE-BASE (KRW-BTC) and prices stay in KRW, never relabelled USD.
+    The market echo, unit=1 and UTC/KST (+09:00) candle times must all
+    agree; upstream caps one request at 200 candles.
+    """
+
+    name = "Upbit public spot market data"
+    mode = "public"
+    _KEYS = frozenset({
+        "market", "candle_date_time_utc", "candle_date_time_kst",
+        "opening_price", "high_price", "low_price", "trade_price",
+        "timestamp", "candle_acc_trade_price", "candle_acc_trade_volume",
+        "unit",
+    })
+
+    def __init__(self, *, timeout_seconds: float = 8.0) -> None:
+        _check_timeout(timeout_seconds)
+        self.timeout_seconds = timeout_seconds
+
+    def fetch_bars(self, symbol: str, start: str, end: str) -> list[dict[str, Any]]:
+        product, base, quote = _pair_symbol(
+            symbol, "upbit_symbol_must_be_BASE-QUOTE")
+        first, last = _time_range(start, end)
+        count = int((last - first).total_seconds() // 60) + 2
+        if count > 200:
+            raise ValueError("requested_range_exceeds_upbit_limit")
+        query = urlencode({
+            "market": f"{quote}-{base}", "count": count,
+            "to": last.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        })
+        payload = _json_get(
+            f"https://api.upbit.com/v1/candles/minutes/1?{query}",
+            timeout=self.timeout_seconds, error="invalid_upbit_candles_response")
+        if not isinstance(payload, list) or len(payload) > 200:
+            raise ValueError("invalid_upbit_candles_response")
+        received = datetime.now(timezone.utc)
+        bars, seen = [], set()
+        for row in payload:
+            if (not isinstance(row, dict) or set(row) != self._KEYS
+                    or row["market"] != f"{quote}-{base}"
+                    or type(row["unit"]) is not int or row["unit"] != 1
+                    or type(row["timestamp"]) is not int):
+                raise ValueError("invalid_upbit_candle")
+            try:
+                opened = datetime.strptime(
+                    row["candle_date_time_utc"], "%Y-%m-%dT%H:%M:%S")
+                kst = datetime.strptime(
+                    row["candle_date_time_kst"], "%Y-%m-%dT%H:%M:%S")
+            except (TypeError, ValueError) as exc:
+                raise ValueError("invalid_upbit_candle_timestamp") from exc
+            if opened.second or kst - opened != timedelta(hours=9):
+                raise ValueError("invalid_upbit_candle_timestamp")
+            epoch = int(opened.replace(tzinfo=timezone.utc).timestamp())
+            if epoch in seen:
+                raise ValueError("duplicate_upbit_candle")
+            seen.add(epoch)
+            # trade_price is the close; acc_trade_volume is base volume.
+            bar = _epoch_bar(product, epoch, 60, received.isoformat(),
+                             received, first, last,
+                             (row["opening_price"], row["high_price"],
+                              row["low_price"], row["trade_price"],
+                              row["candle_acc_trade_volume"]),
+                             "invalid_upbit_candle_timestamp")
+            if bar is not None:
+                bars.append(bar)
+        return sorted(bars, key=lambda bar: bar["event_time"])

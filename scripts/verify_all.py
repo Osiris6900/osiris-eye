@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKS = [
-    ("python-tests", ["python", "-m", "pytest", "-q", "services/quant-api/tests"], None),
+    ("python-tests", ["python", "-m", "pytest", "-q", "services/quant-api/tests", "--junitxml", "@artifacts@/python-tests.xml"], None),
     ("release-evidence-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_release*.py"], None),
     ("release-inventory", ["python", "scripts/check_release_gate_status.py"], None),
     ("release-strict", ["python", "scripts/check_release_gate_status.py", "--strict"], None),
@@ -41,6 +42,27 @@ ENGINEERING_CHECKS = [
     ("ci-test-coverage", ["python", "scripts/check_ci_test_coverage.py"], None),
     ("ci-coverage-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_ci_test_coverage.py"], None),
     ("verify-all-planner", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_verify_all.py"], None),
+    # CI-parity: every offline checker ci.yml gates on (and the checker
+    # suites ci.yml runs directly) must also run here, so a local
+    # engineering green cannot hide a CI-only checker failure.
+    # test_verify_all.py ratchets the ci.yml checker half of this.
+    ("secret-scan", ["python", "scripts/scan_committed_secrets.py"], None),
+    ("secret-scan-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_scan_committed_secrets.py"], None),
+    ("action-pinning", ["python", "scripts/check_action_pinning.py"], None),
+    ("action-pinning-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_action_pinning.py"], None),
+    ("workflow-guardrails", ["python", "scripts/check_workflow_guardrails.py"], None),
+    ("workflow-guardrails-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_workflow_guardrails.py"], None),
+    ("reviewer-scope-pack", ["python", "scripts/check_reviewer_scope_pack.py"], None),
+    ("reviewer-scope-pack-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_reviewer_scope_pack.py"], None),
+    ("admin-prototype", ["python", "scripts/check_admin_prototype.py"], None),
+    ("admin-prototype-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_admin_prototype.py"], None),
+    ("integration-ci-targets", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_integration_ci_targets.py"], None),
+    ("ghost-keyless-consistency", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_ghost_keyless_consistency.py"], None),
+    ("integrated-paper-release", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_integrated_paper_release.py"], None),
+    ("market-data-contract", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_market_data_contract.py"], None),
+    ("master-integration", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_master_integration.py"], None),
+    ("operator-permissions", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_operator_permissions.py"], None),
+    ("staging-config", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_staging_config.py"], None),
     ("release-inventory", ["python", "scripts/check_release_gate_status.py"], None),
     ("release-evidence-contracts", ["python", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_check_release*.py"], None),
     ("dependency-advisories", ["python", "scripts/scan_dependency_advisories.py", "--check", "docs/P2P_DEPENDENCY_ADVISORIES.json", "--fail-on-vulnerability"], None),
@@ -173,19 +195,85 @@ RELEASE_GATE_CHECKS = {
 }
 
 
+_REPO_PATH_PREFIXES = ("scripts/", "crates/", "services/", "apps/", "docs/", "tests/")
+
+
+def validate_plan(checks, engineering=False):
+    """Planner errors that must fail before any check runs.
+
+    A renamed script, a duplicate check name (which would silently
+    collapse in the report's by-name map), a missing cwd, or a
+    workstream/gate reference to a check that no longer exists must
+    fail the dry run too -- not surface only after a long --execute,
+    and never as a green plan.
+    """
+    errors = []
+    names = [name for name, _command, _cwd in checks]
+    for name in sorted({n for n in names if names.count(n) > 1}):
+        errors.append(f"duplicate check name: {name}")
+    for name, command, cwd in checks:
+        if not command:
+            errors.append(f"{name}: empty command")
+        if cwd and not (ROOT / cwd).is_dir():
+            errors.append(f"{name}: cwd does not exist: {cwd}")
+        for part in command:
+            if "@" in part or not part.startswith(_REPO_PATH_PREFIXES):
+                continue
+            if not (ROOT / part).exists():
+                errors.append(f"{name}: referenced path does not exist: {part}")
+    if engineering:
+        known = set(names)
+        for label, mapping in (("workstream", WORKSTREAM_CHECKS),
+                               ("release gate", RELEASE_GATE_CHECKS)):
+            for owner, refs in mapping.items():
+                for ref in refs:
+                    if ref not in known:
+                        errors.append(
+                            f"{label} {owner} references unknown check: {ref}")
+        try:
+            inventory = json.loads(
+                (ROOT / "docs/release-gate-status.json").read_text())
+            gate_ids = [row["id"] for row in inventory["items"]]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            errors.append(f"release gate inventory unreadable: {error}")
+        else:
+            if sorted(gate_ids) != sorted(RELEASE_GATE_CHECKS):
+                errors.append(
+                    "release gate inventory ids do not match "
+                    f"RELEASE_GATE_CHECKS: {sorted(gate_ids)}")
+    return errors
+
+
+
 def run_check(name, command, cwd, timeout, extra_env=None):
     executable = shutil.which(command[0])
     if executable is None:
         return {"name": name, "status": "blocked", "reason": "tool unavailable: " + command[0]}
     try:
-        result = subprocess.run(command, cwd=ROOT / cwd if cwd else ROOT,
-                                capture_output=True, text=True, timeout=timeout,
-                                check=False, env=None if extra_env is None else {**os.environ, **extra_env})
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        # Own session/process group: on timeout the whole tree (cargo,
+        # npm and their children) is killed, not just the direct child
+        # -- a surviving grandchild could keep writing artifacts or
+        # holding ports after verify_all reports the check blocked.
+        process = subprocess.Popen(
+            command, cwd=ROOT / cwd if cwd else ROOT,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            start_new_session=True,
+            env=None if extra_env is None else {**os.environ, **extra_env})
+    except OSError as exc:
         return {"name": name, "status": "blocked", "reason": str(exc)}
-    return {"name": name, "status": "passed" if result.returncode == 0 else "failed",
-            "exit_code": result.returncode,
-            "output_tail": (result.stdout + "\n" + result.stderr)[-4000:]}
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            process.kill()
+        process.communicate()
+        return {"name": name, "status": "blocked",
+                "reason": f"timed out after {timeout}s; process group killed"}
+    return {"name": name, "status": "passed" if process.returncode == 0 else "failed",
+            "exit_code": process.returncode,
+            "output_tail": (stdout + "\n" + stderr)[-4000:]}
 
 
 def require_complete_pytest(result, report_path):
@@ -240,21 +328,37 @@ def engineering_report(results, before, after):
                          "independent_acceptance": "pending"} for name, checks in WORKSTREAM_CHECKS.items()}
     stable = before == after
     inventory = json.loads((ROOT / "docs/release-gate-status.json").read_text())
+    # An inventory gate with no RELEASE_GATE_CHECKS mapping (or a
+    # duplicated gate id) fails closed in the report instead of
+    # crashing with KeyError or silently collapsing two gates.
+    gate_ids = [row.get("id") for row in inventory["items"]]
+    gates_well_formed = (
+        len(gate_ids) == len(set(gate_ids))
+        and set(gate_ids) == set(RELEASE_GATE_CHECKS)
+    )
     release_gates = {
-        row["id"]: {
-            "checks": RELEASE_GATE_CHECKS[row["id"]],
-            "local_checks_passed": all(by_name.get(check) == "passed"
-                                       for check in RELEASE_GATE_CHECKS[row["id"]]),
-            "inventory_status": row["status"],
-            "remaining_requirement": row["blocker"],
+        row.get("id"): {
+            "checks": RELEASE_GATE_CHECKS.get(row.get("id"), []),
+            "local_checks_passed": bool(RELEASE_GATE_CHECKS.get(row.get("id")))
+            and all(by_name.get(check) == "passed"
+                    for check in RELEASE_GATE_CHECKS.get(row.get("id"), [])),
+            "inventory_status": row.get("status"),
+            "remaining_requirement": row.get("blocker"),
             "current_candidate_acceptance_inferred": False,
         } for row in inventory["items"]
     }
-    inventory_complete = set(by_name) == {name for name, _, _ in ENGINEERING_CHECKS} and len(results) == len(ENGINEERING_CHECKS)
+    engineering_names = [name for name, _, _ in ENGINEERING_CHECKS]
+    inventory_complete = (
+        gates_well_formed
+        and len(engineering_names) == len(set(engineering_names))
+        and len(results) == len(by_name)
+        and set(by_name) == set(engineering_names)
+        and len(results) == len(ENGINEERING_CHECKS)
+    )
     report.update(profile="engineering", source=after, source_unchanged=stable, workstreams=workstreams,
                   check_inventory_complete=inventory_complete,
                   release_gates=release_gates,
-                  remaining_release_gates=[row["id"] for row in inventory["items"] if not row["acceptance_satisfied"]],
+                  remaining_release_gates=[row.get("id") for row in inventory["items"] if not row.get("acceptance_satisfied")],
                   all_passed=report["all_passed"] and stable and inventory_complete and all(row["engineering_checks_passed"] for row in workstreams.values()),
                   release_accepted=False, completion_scope="local_implementation_checks_only")
     return report
@@ -291,6 +395,9 @@ def main():
     if args.report and args.report.exists():
         parser.error("report path exists; refusing overwrite")
     checks = CHECKS if args.profile == "release" else ENGINEERING_CHECKS
+    plan_errors = validate_plan(checks, engineering=args.profile == "engineering")
+    if plan_errors:
+        parser.error("invalid verification plan: " + "; ".join(plan_errors))
     if not (ROOT / "crates/risk-kernel/Cargo.toml").is_file():
         parser.error("Run from an Osiris Eye checkout containing the risk kernel")
     if not (ROOT / "services/quant-api/tests").is_dir():
@@ -301,13 +408,14 @@ def main():
         return 0
 
     before = source_snapshot() if args.profile == "engineering" else None
-    artifacts = Path(tempfile.mkdtemp(prefix="osiris-engineering-evidence-")) if before else None
+    artifacts = Path(tempfile.mkdtemp(prefix="osiris-verification-evidence-"))
     results = []
     for name, command, cwd in checks:
         print("RUN " + name, file=sys.stderr, flush=True)
         environment = None
+        command = [part.replace("@artifacts@", str(artifacts)) for part in command]
         if args.profile == "engineering":
-            command = [part.replace("@artifacts@", str(artifacts)).replace("@commit@", before["git_head"]) for part in command]
+            command = [part.replace("@commit@", before["git_head"]) for part in command]
             if command[0] == "python":
                 command[0] = sys.executable
             environment = {
@@ -317,21 +425,29 @@ def main():
                 "OSIRIS_BROWSER_ARTIFACTS": str(artifacts / "browser"),
             }
         result = run_check(name, command, cwd, args.timeout, environment)
-        if args.profile == "engineering" and name == "python-tests":
+        if name == "python-tests":
             result = require_complete_pytest(result, artifacts / "python-tests.xml")
         results.append(result)
     report = build_report(results) if before is None else engineering_report(results, before, source_snapshot())
-    if artifacts:
-        report["artifact_directory"] = str(artifacts)
-        report["artifacts_sha256"] = {str(path.relative_to(artifacts)): hashlib.sha256(path.read_bytes()).hexdigest()
-                                      for path in sorted(artifacts.rglob("*")) if path.is_file() and not path.is_symlink()}
+    report["artifact_directory"] = str(artifacts)
+    report["artifacts_sha256"] = {str(path.relative_to(artifacts)): hashlib.sha256(path.read_bytes()).hexdigest()
+                                  for path in sorted(artifacts.rglob("*")) if path.is_file() and not path.is_symlink()}
     print(json.dumps(report, indent=2))
     if args.report:
-        path = args.report.resolve()
+        # abspath, not resolve(): resolve() would follow a symlink at
+        # the report path and write through it, defeating O_EXCL.
+        path = Path(os.path.abspath(args.report))
         if path.exists():
             parser.error("report path exists; refusing overwrite")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        # O_EXCL: never follow a symlink planted at the report path or
+        # overwrite a file created after the existence check above.
+        try:
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            parser.error("report path exists; refusing overwrite")
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(report, indent=2) + "\n")
     return 0 if report["all_passed"] else 1
 
 

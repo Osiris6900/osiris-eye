@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { pollWhenVisible } from './visibility';
 
 /**
  * Authenticated read-only admin control centre (issue #180).
@@ -761,8 +762,8 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
   const pending = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    const clock = setInterval(() => setNow(Date.now()), 1000);
-    return () => { clearInterval(clock); pending.current?.abort(); };
+    const stopClock = pollWhenVisible(() => setNow(Date.now()), 1000);
+    return () => { stopClock(); pending.current?.abort(); };
   }, []);
 
   const load = useCallback(async (bearer: string) => {
@@ -845,7 +846,7 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
   };
 
   if (!token) {
-    return <div className="shell"><main className="main" style={{ maxWidth: 720 }}>
+    return <div className="shell"><a className="skip-link" href="#admin-main">Skip to main content</a><main className="main" id="admin-main" tabIndex={-1} style={{ maxWidth: 720 }}>
       <div className="top"><div>
         <div className="eyebrow">OSIRIS EYE / Admin</div>
         <h1>Control Centre</h1>
@@ -870,20 +871,21 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
   }
 
   return <div className="shell">
+    <a className="skip-link" href="#admin-main">Skip to main content</a>
     <aside className="side">
       <div className="logo">◉ OSIRIS <span>EYE</span></div>
       <div className="sub">CONTROL CENTRE</div>
       <nav aria-label="Admin sections">
         {(Object.keys(SECTION_PATHS) as SectionKey[]).map(key => (
-          <button key={key} aria-current={view === key ? 'page' : undefined}
+          <button type="button" key={key} aria-current={view === key ? 'page' : undefined}
             onClick={() => setView(key)}>{key}</button>
         ))}
       </nav>
       <p className="muted">Role: <span className="status">{role || '…'}</span></p>
-      <button className="button" onClick={() => void load(token)}>Refresh</button>
-      <button className="button" onClick={disconnect} style={{ marginTop: 8 }}>Disconnect</button>
+      <button type="button" className="button" onClick={() => void load(token)}>Refresh</button>
+      <button type="button" className="button" onClick={disconnect} style={{ marginTop: 8 }}>Disconnect</button>
     </aside>
-    <main className="main">
+    <main className="main" id="admin-main" tabIndex={-1}>
       <div className="top"><div>
         <div className="eyebrow">Authenticated / read-only / paper</div>
         <h1>{view}</h1>

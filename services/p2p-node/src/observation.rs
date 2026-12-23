@@ -23,22 +23,30 @@ pub struct ObservationEnvelope {
     pub payload: String,
 }
 
+fn valid_free_text(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.trim() == value
+        && !value.chars().any(|ch| {
+            ch.is_control() || ch.is_whitespace() || ch == '=' || crate::is_format_char(ch)
+        })
+}
+
 impl ObservationEnvelope {
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.schema != "osiris.observation.v1" {
             return Err("unsupported_schema");
         }
-        // Control characters (including newlines) in free-text fields are
-        // log-forging material for every downstream consumer that prints
+        // Whitespace, `=`, control and Unicode format/bidi characters in
+        // free-text fields are log-forging material (`BTC peer=victim`,
+        // bidi-reordered names) for every downstream consumer that prints
         // them; no legitimate instrument or provider name contains them.
-        if self.instrument.trim().is_empty() || self.instrument.len() > 64
-            || self.instrument.chars().any(char::is_control)
-        {
+        // Canonical punctuation (`^DJI`, `crypto:PAPER:BTC-USD`, `BTC|USD`)
+        // stays accepted.
+        if !valid_free_text(&self.instrument) {
             return Err("invalid_instrument");
         }
-        if self.provider.trim().is_empty() || self.provider.len() > 64
-            || self.provider.chars().any(char::is_control)
-        {
+        if !valid_free_text(&self.provider) {
             return Err("invalid_provider");
         }
         if self.observed_at.trim().is_empty() || self.observed_at.len() > 40 {
@@ -133,5 +141,23 @@ mod tests {
             envelope("0".repeat(64)).validate(),
             Err("payload_hash_mismatch")
         );
+    }
+
+    #[test]
+    fn whitespace_equals_and_bidi_in_free_text_are_rejected() {
+        let digest = format!("{:x}", Sha256::digest(b"mid=101.25"));
+        for bad in ["BTC peer=victim", " BTC-USD", "BTC-USD ", "BTC=USD", "BTC\u{202e}USD", "BTC\tUSD"] {
+            let mut forged = envelope(digest.clone());
+            forged.instrument = bad.into();
+            assert_eq!(forged.validate(), Err("invalid_instrument"), "{bad:?}");
+            let mut forged = envelope(digest.clone());
+            forged.provider = bad.into();
+            assert_eq!(forged.validate(), Err("invalid_provider"), "{bad:?}");
+        }
+        for good in ["^DJI", "crypto:PAPER:BTC-USD", "BTC|USD", "EONET:EONET_1234"] {
+            let mut ok = envelope(digest.clone());
+            ok.instrument = good.into();
+            assert!(ok.validate().is_ok(), "{good}");
+        }
     }
 }

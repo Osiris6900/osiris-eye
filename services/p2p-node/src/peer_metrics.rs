@@ -34,9 +34,29 @@ impl Default for PeerMetrics {
     }
 }
 
+fn valid_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && !value
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || crate::is_format_char(ch))
+}
+
 impl PeerMetrics {
     fn peer(&mut self, peer: &str) -> Option<&mut PeerMetric> {
-        if peer.is_empty() || peer.len() > 128 || (!self.peers.contains_key(peer) && self.peers.len() >= 256) { return None; }
+        if !valid_token(peer) { return None; }
+        if !self.peers.contains_key(peer) && self.peers.len() >= 256 {
+            // Churn must not saturate the table forever: evict one
+            // disconnected peer (deterministically, smallest id) and its
+            // pending sends. Connected peers are never evicted; if all
+            // 256 are connected the new peer is simply not recorded.
+            let evict = self.peers.values()
+                .filter(|metric| !metric.connected)
+                .map(|metric| metric.peer_id.clone())
+                .min()?;
+            self.peers.remove(&evict);
+            self.pending.retain(|(pending_peer, _), _| pending_peer != &evict);
+        }
         Some(self.peers.entry(peer.to_owned()).or_insert_with(|| PeerMetric {
             peer_id: peer.to_owned(), connected: false, connections: 0, disconnects: 0,
             published_messages: 0, cryptographically_verified_receipts: 0,
@@ -49,33 +69,40 @@ impl PeerMetrics {
         }
     }
     pub fn disconnected(&mut self, peer: &str) {
+        if !valid_token(peer) { return; }
         if let Some(metric) = self.peers.get_mut(peer) {
             metric.connected = false; metric.disconnects = metric.disconnects.saturating_add(1);
         }
     }
     pub fn sent(&mut self, peer: &str, message_id: &str, now: Instant) {
-        if message_id.len() > 128 || self.pending.len() >= 2048 { return; }
+        if !valid_token(peer) || !valid_token(message_id) { return; }
         let key = (peer.to_owned(), message_id.to_owned());
-        if self.pending.contains_key(&key) { return; }
+        if self.pending.contains_key(&key) || self.pending.len() >= 2048 { return; }
         if let Some(metric) = self.peer(peer) {
             metric.published_messages = metric.published_messages.saturating_add(1);
             self.pending.insert(key, now);
         }
     }
     pub fn verified_receipt(&mut self, peer: &str, message_id: &str, now: Instant) {
+        if !valid_token(peer) || !valid_token(message_id) { return; }
         let key = (peer.to_owned(), message_id.to_owned());
         let Some(latency) = self.pending.get(&key).and_then(|sent| now.checked_duration_since(*sent)) else {
             return;
         };
         self.pending.remove(&key);
-        let elapsed = now.saturating_duration_since(self.started).as_millis() as u64;
+        let elapsed = u64::try_from(now.saturating_duration_since(self.started).as_millis())
+            .unwrap_or(u64::MAX);
         if let Some(metric) = self.peers.get_mut(peer) {
             metric.cryptographically_verified_receipts = metric.cryptographically_verified_receipts.saturating_add(1);
             if metric.latency_history.len() == 60 { metric.latency_history.pop_front(); }
-            metric.latency_history.push_back(LatencySample { elapsed_ms: elapsed, receipt_latency_ms: latency.as_millis() as u64 });
+            metric.latency_history.push_back(LatencySample {
+                elapsed_ms: elapsed,
+                receipt_latency_ms: u64::try_from(latency.as_millis()).unwrap_or(u64::MAX),
+            });
         }
     }
     pub fn timeout(&mut self, peer: &str, message_id: &str) {
+        if !valid_token(peer) || !valid_token(message_id) { return; }
         if self.pending.remove(&(peer.to_owned(), message_id.to_owned())).is_some() {
             if let Some(metric) = self.peers.get_mut(peer) { metric.unconfirmed_timeouts = metric.unconfirmed_timeouts.saturating_add(1); }
         }
@@ -174,5 +201,43 @@ mod tests {
         let peer = metrics.snapshot().pop().unwrap();
         assert_eq!(peer.cryptographically_verified_receipts, 1);
         assert_eq!(peer.latency_history[0].receipt_latency_ms, 10);
+    }
+
+    #[test]
+    fn empty_and_forging_ids_are_not_recorded() {
+        let mut metrics = PeerMetrics::default();
+        let now = Instant::now();
+        metrics.connected("");
+        metrics.connected("peer\nforged=1");
+        metrics.connected("peer\u{202e}x");
+        metrics.sent("peer-a", "", now);
+        metrics.sent("peer-a", "msg id", now);
+        metrics.verified_receipt(&"x".repeat(10_000), "one", now);
+        metrics.timeout("peer-a", &"y".repeat(10_000));
+        assert!(metrics.snapshot().is_empty());
+        assert!(metrics.pending.is_empty());
+    }
+
+    #[test]
+    fn disconnected_peer_is_evicted_so_churn_cannot_saturate_table() {
+        let mut metrics = PeerMetrics::default();
+        let now = Instant::now();
+        for i in 0..256 {
+            metrics.connected(&format!("peer-{i:03}"));
+        }
+        // All connected: a new peer is not recorded, none is evicted.
+        metrics.connected("peer-new");
+        assert_eq!(metrics.snapshot().len(), 256);
+        assert!(metrics.snapshot().iter().all(|m| m.peer_id != "peer-new"));
+        // Disconnect one (with a pending send), then a new peer takes
+        // the slot and the evicted peer's pending send is dropped.
+        metrics.sent("peer-000", "one", now);
+        metrics.disconnected("peer-000");
+        metrics.connected("peer-new");
+        let snapshot = metrics.snapshot();
+        assert_eq!(snapshot.len(), 256);
+        assert!(snapshot.iter().any(|m| m.peer_id == "peer-new" && m.connected));
+        assert!(snapshot.iter().all(|m| m.peer_id != "peer-000"));
+        assert!(metrics.pending.is_empty());
     }
 }

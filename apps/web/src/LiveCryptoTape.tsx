@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { validateMarketObservation } from './marketDataGate';
+import { pollWhenVisible } from './visibility';
 
 const symbols = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'];
 const staleAfterMs = 30_000;
@@ -17,7 +18,7 @@ export default function LiveCryptoTape() {
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     let disposed = false;
     let attempts = 0;
-    const clock = setInterval(() => setNow(Date.now()), 1000);
+    const stopClock = pollWhenVisible(() => setNow(Date.now()), 1000);
 
     const connect = () => {
       if (disposed) return;
@@ -78,7 +79,7 @@ export default function LiveCryptoTape() {
     connect();
     return () => {
       disposed = true;
-      clearInterval(clock);
+      stopClock();
       clearTimeout(retry);
       clearTimeout(watchdog);
       if (socket) {

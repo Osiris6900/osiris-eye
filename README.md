@@ -6,10 +6,14 @@ OSIRIS EYE is a research-first, multi-asset quantitative trading platform scaffo
 
 > **Safety status:** research and paper-trading scaffold only. No live broker connection, exchange credentials, or order-routing is enabled. Research examples are synthetic; the connected paper pipeline can fetch public Coinbase market data and simulate fills. Do not use for live trading without independent validation, security review, broker/exchange integration, and applicable regulatory review.
 
-## Current status (2026-12-23, main through #827)
+## Current status (2026-12-23, main through #837)
 
-PAPER-ONLY throughout: `live_trading_authorized=false`. Merged through
-PR #827 on `main` (`51fe43b`).
+PAPER-ONLY throughout: `live_trading_authorized=false`. `main` is at
+`cf9726b` (merge of PR #838; includes #834 and #830 rust aux compile wiring,
+#831 RBAC on 22 market/platform/research GET routes, #835 release-gate
+pinned-uses refresh, #836 NAT/partition sync, #837 auth throttle /
+token rotation / DR retention). None of these promotes a system status
+or a delivery gate.
 
 - **70-system registry: 19 implemented / 51 partial / 0 gap**
   (partials: 22 code-deepenable / 29 external-blocked). See

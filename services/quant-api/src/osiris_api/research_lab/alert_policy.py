@@ -21,6 +21,10 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 MAX_EVENTS = 10_000
+MAX_KEY_LENGTH = 256
+MAX_WINDOW_SECONDS = 366 * 86_400
+_EVENT_FIELDS = frozenset({"key", "severity", "raised_at",
+                           "acknowledged_at"})
 _SEVERITIES = ("critical", "high", "medium", "low")
 _ROUTE = {"critical": "page", "high": "page",
           "medium": "ticket", "low": "log"}
@@ -40,8 +44,9 @@ def _parse(value) -> Optional[datetime]:
 
 def _positive_int(value, name):
     if isinstance(value, bool) or not isinstance(value, int) \
-            or value <= 0:
-        raise ValueError(f"{name} must be a positive integer")
+            or not 0 < value <= MAX_WINDOW_SECONDS:
+        raise ValueError(
+            f"{name} must be an integer in [1, {MAX_WINDOW_SECONDS}]")
     return value
 
 
@@ -61,8 +66,10 @@ def decide_alerts(events, *, now, dedup_window_seconds=900,
     ack_timeout = _positive_int(ack_timeout_seconds, "ack_timeout_seconds")
     flap_window = _positive_int(flap_window_seconds, "flap_window_seconds")
     if isinstance(flap_threshold, bool) \
-            or not isinstance(flap_threshold, int) or flap_threshold < 2:
-        raise ValueError("flap_threshold must be an integer >= 2")
+            or not isinstance(flap_threshold, int) \
+            or not 2 <= flap_threshold <= MAX_EVENTS:
+        raise ValueError(
+            f"flap_threshold must be an integer in [2, {MAX_EVENTS}]")
     if not isinstance(events, (list, tuple)):
         raise ValueError("events must be a sequence")
     if len(events) > MAX_EVENTS:
@@ -71,9 +78,19 @@ def decide_alerts(events, *, now, dedup_window_seconds=900,
     parsed = []
     for i, event in enumerate(events):
         if not isinstance(event, dict) \
-                or not isinstance(event.get("key"), str) \
-                or not event["key"].strip():
-            raise ValueError(f"event {i} needs a key")
+                or not set(event) <= _EVENT_FIELDS \
+                or not {"key", "severity", "raised_at"} <= set(event):
+            raise ValueError(
+                f"event {i} must have exactly key/severity/raised_at"
+                " and optional acknowledged_at")
+        key = event["key"]
+        if not isinstance(key, str) or not key or key != key.strip() \
+                or len(key) > MAX_KEY_LENGTH \
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in key):
+            raise ValueError(
+                f"event {i} key must be a non-blank string without"
+                f" padding/control characters, at most"
+                f" {MAX_KEY_LENGTH} characters")
         if event.get("severity") not in _SEVERITIES:
             raise ValueError(
                 f"event {i} severity must be one of {_SEVERITIES}")
@@ -86,10 +103,11 @@ def decide_alerts(events, *, now, dedup_window_seconds=900,
         acked = None
         if event.get("acknowledged_at") is not None:
             acked = _parse(event["acknowledged_at"])
-            if acked is None or acked < raised:
+            if acked is None or acked < raised or acked > moment:
                 raise ValueError(
-                    f"event {i} acknowledged_at invalid or before raise")
-        parsed.append({"index": i, "key": event["key"].strip(),
+                    f"event {i} acknowledged_at invalid, before raise,"
+                    " or in the future")
+        parsed.append({"index": i, "key": key,
                        "severity": event["severity"], "raised": raised,
                        "acked": acked})
     parsed.sort(key=lambda e: (e["raised"], e["index"]))

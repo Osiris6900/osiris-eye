@@ -14,6 +14,9 @@ from datetime import UTC, datetime, timedelta
 from .market_gateway import MarketDataGateway, MarketDataUnavailable
 from .public_market_data import (
     BinancePublicMarketDataAdapter,
+    BingxPublicMarketDataAdapter,
+    BitgetPublicMarketDataAdapter,
+    CryptoComPublicMarketDataAdapter,
     BitstampPublicMarketDataAdapter,
     BybitPublicMarketDataAdapter,
     CoinbasePublicMarketDataAdapter,
@@ -26,7 +29,9 @@ from .public_market_data import (
     KucoinPublicMarketDataAdapter,
     MexcPublicMarketDataAdapter,
     OkxPublicMarketDataAdapter,
+    PoloniexPublicMarketDataAdapter,
     StooqDailyMarketDataAdapter,
+    UpbitPublicMarketDataAdapter,
 )
 
 # provider id -> (adapter factory, probe symbol, asset class, entitlement ref)
@@ -62,6 +67,18 @@ KEYLESS_PROVIDERS = {
                         "public-data:bitfinex-spot"),
     "mexc-public": (MexcPublicMarketDataAdapter, "BTCUSDT", "crypto",
                     "public-data:mexc-spot"),
+    # USDT pairs stay USDT; Upbit probe is a genuine KRW pair (BTC-KRW),
+    # never relabelled as a USD market.
+    "bitget-public": (BitgetPublicMarketDataAdapter, "BTCUSDT", "crypto",
+                      "public-data:bitget-spot"),
+    "cryptocom-public": (CryptoComPublicMarketDataAdapter, "BTC-USDT",
+                         "crypto", "public-data:cryptocom-spot"),
+    "poloniex-public": (PoloniexPublicMarketDataAdapter, "BTC-USDT",
+                        "crypto", "public-data:poloniex-spot"),
+    "bingx-public": (BingxPublicMarketDataAdapter, "BTC-USDT", "crypto",
+                     "public-data:bingx-spot"),
+    "upbit-public": (UpbitPublicMarketDataAdapter, "BTC-KRW", "crypto",
+                     "public-data:upbit-spot"),
 }
 
 # Daily providers publish on business days only; probe wide enough to

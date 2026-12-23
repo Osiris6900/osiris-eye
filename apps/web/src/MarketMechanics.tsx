@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 type MechanicsModule = {
   id: string;
@@ -145,7 +145,8 @@ export default function MarketMechanics() {
     }
   }
 
-  return <section className="panel mechanics-panel" id="market-mechanics" aria-labelledby="mechanics-title">
+  const resultJson = useMemo(() => result !== null ? JSON.stringify(result, null, 2) : '', [result]);
+  return <section className="panel mechanics-panel" id="market-mechanics" aria-labelledby="mechanics-title" aria-busy={catalogLoading || pending}>
     <div className="panel-head">
       <div><h2 id="mechanics-title">Market Mechanics Lab</h2><small>OPTIONS · LIQUIDITY · INSTITUTIONAL FLOWS · CROSS-ASSET</small></div>
       <span className="mini-tag">RESEARCH ONLY</span>
@@ -178,7 +179,7 @@ export default function MarketMechanics() {
         <div className="mechanics-output" aria-live="polite" aria-busy={pending}>
           <h3>Diagnostic result</h3>
           {runError && <p className="mechanics-error" role="alert">{runError}</p>}
-          {pending ? <p className="mechanics-status">Computing the supplied scenario…</p> : result !== null ? <pre tabIndex={0} aria-label="Diagnostic result JSON">{JSON.stringify(result, null, 2)}</pre> : !runError && <p className="mechanics-status">Run a scenario to inspect its calculations and assumptions.</p>}
+          {pending ? <p className="mechanics-status">Computing the supplied scenario…</p> : result !== null ? <pre tabIndex={0} aria-label="Diagnostic result JSON">{resultJson}</pre> : !runError && <p className="mechanics-status">Run a scenario to inspect its calculations and assumptions.</p>}
         </div>
       </div>
     </>}

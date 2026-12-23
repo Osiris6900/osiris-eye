@@ -30,6 +30,11 @@ PROVIDERS = (
     {"id": "htx-public", "label": "HTX public · USDT crypto", "access": "keyless"},
     {"id": "bitfinex-public", "label": "Bitfinex public · USD crypto", "access": "keyless"},
     {"id": "mexc-public", "label": "MEXC public · USDT crypto", "access": "keyless"},
+    {"id": "bitget-public", "label": "Bitget public · USDT crypto", "access": "keyless"},
+    {"id": "cryptocom-public", "label": "Crypto.com public · USDT crypto", "access": "keyless"},
+    {"id": "poloniex-public", "label": "Poloniex public · USDT crypto", "access": "keyless"},
+    {"id": "bingx-public", "label": "BingX public · USDT crypto", "access": "keyless"},
+    {"id": "upbit-public", "label": "Upbit public · KRW crypto", "access": "keyless"},
 )
 BROKERS = (
     {"id": "none", "label": "No broker · internal paper account"},

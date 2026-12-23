@@ -96,3 +96,14 @@
 .mechanics-auth input{width:min(100%,310px)}
 .mechanics-auth small{display:block;margin-top:6px}
 @media(max-width:760px){.mechanics-panel{padding:12px}.mechanics-workbench{grid-template-columns:minmax(0,1fr)}.mechanics-picker{align-items:stretch}.mechanics-picker label{width:100%}.mechanics-panel select{min-width:0;max-width:100%;width:100%;flex:auto}.mechanics-evidence{width:100%;line-height:1.5}.mechanics-auth>div{flex-direction:column}.mechanics-auth input{width:100%}}
+
+/* Accessibility: visible keyboard focus everywhere (several panels
+   previously had no focus ring, and the search input removes its
+   outline), a skip link past the sidebar nav, form controls that
+   inherit the page font, and reduced-motion support. */
+:focus-visible{outline:2px solid #55d8f7;outline-offset:2px}
+.searchbox:focus-within{outline:2px solid #55d8f7;outline-offset:2px}
+select,textarea{font:inherit}
+.skip-link{position:absolute;left:-9999px;top:0;z-index:20;background:#0d2138;color:#eaf5ff;padding:10px 16px;border:1px solid #55d8f7;border-radius:0 0 8px 0;font-size:12px}
+.skip-link:focus{left:0}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}

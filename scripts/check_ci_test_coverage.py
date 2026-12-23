@@ -11,12 +11,18 @@ count as execution):
   a merge, so tests exercised only there are not covered;
 * a job or step disabled with a literal-false ``if:`` or masked with
   ``continue-on-error: true`` does not count;
-* a mere mention does not count: the logical shell line must contain an
-  execution command (python/pytest/unittest/cargo/bash/sh/npm), must not
-  be a comment or an ``echo``/``printf``/``cat`` line, must not mask its
-  exit status (``|| true``, ``; true``, ``set +e``, ``if false`` blocks,
-  ``false && ...``), and a path-qualified mention covers only that path
-  (a bare basename covers only when it is unique in the tree);
+* a mere mention does not count: the test must be the program a segment
+  actually executes -- ``python <test>``, a pytest target, a unittest
+  module/discover selection, ``node <test>.mjs``, or a test executed by
+  a shell wrapper a gating step runs (``bash scripts/run_x.sh``). A test
+  named as an argument to another script, inside ``python -c '...'``,
+  in a heredoc body, under ``pytest --collect-only``/``--ignore``/
+  ``--deselect``, or in a never-called shell function does not count.
+  The line must not be a comment or an ``echo``/``printf``/``cat`` line
+  and must not mask its exit status (``|| true``, ``; true``,
+  ``set +e``, ``if false`` blocks, ``false && ...``); a path-qualified
+  target covers only that path (a bare basename covers only when it is
+  unique in the tree);
 * a ``unittest discover -s <dir> -p '<pattern>'`` selection;
 * a ``pytest`` directory target (``services/quant-api/tests``);
 * ``npm test`` for the web test files under ``apps/web``;
@@ -37,6 +43,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -180,12 +187,27 @@ MANIFEST_ALLOWLIST = {
 TEST_GLOBS = (
     "**/test_*.py",
     "**/*_test.py",
+    "**/test_*.mjs",
     "apps/web/src/**/*.test.ts",
     "apps/web/src/**/*.test.tsx",
 )
 _EXCLUDED_PARTS = {"target", "node_modules", ".git"}
 
-TEST_PATH = re.compile(r"(?<![A-Za-z0-9_./-])((?:[A-Za-z0-9_.-]+/)*test_[A-Za-z0-9_]+\.py)")
+TEST_PATH = re.compile(
+    r"(?<![A-Za-z0-9_./-])((?:[A-Za-z0-9_.-]+/)*"
+    r"(?:test_[A-Za-z0-9_]+\.(?:py|mjs)|[A-Za-z0-9_]+_test\.py))"
+)
+HEREDOC = re.compile(r"<<(-)?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+# pytest options whose value is not a target (an --ignore/--deselect
+# value names a test precisely so it does NOT run).
+PYTEST_VALUE_OPTIONS = {
+    "--ignore", "--ignore-glob", "--deselect", "-k", "-m", "-p", "-o",
+    "--override-ini", "-c", "--confcutdir", "--rootdir", "--junitxml",
+    "--basetemp", "--cache-clear", "-W", "--maxfail", "--durations",
+    "--tb", "--color", "-r", "--log-level",
+}
+SHELL_KEYWORDS = {"if", "then", "else", "elif", "while", "until", "do", "!", "time"}
+WRAPPER_COMMANDS = {"sudo", "env", "setsid", "nice", "stdbuf", "timeout", "command", "exec"}
 DISCOVER = re.compile(
     r"unittest\s+discover\s+-s\s+(\S+)\s+-p\s+['\"]([^'\"]+)['\"]"
 )
@@ -197,7 +219,7 @@ TUPLE_NAMES = re.compile(r"\b(?:required|pending)\s*=\s*\((.*?)\)", re.DOTALL)
 EXECUTION = re.compile(
     r"(?:^|[\s;&|(])(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
     r"(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?"
-    r"(?:\S*/)?(?:python3?|pytest|unittest|cargo|bash|sh|npm)\b"
+    r"(?:\S*/)?(?:python3?|pytest|unittest|cargo|bash|sh|npm|node)\b"
 )
 MASKED = re.compile(r"\|\|\s*(?:true|:|echo\b|exit\s+0\b)|;\s*true\s*$")
 NON_EXECUTING = re.compile(r"^\s*(?:echo|printf|cat|grep|ls|test\s+-[fe]|\[)\b")
@@ -317,10 +339,19 @@ def _logical_lines(run: str) -> list[str]:
     lines: list[str] = []
     errexit_off = False
     dead_depth = 0
+    heredocs: list[str] = []
     for line in joined:
+        if heredocs:
+            # Heredoc body is data fed to a command, not commands: a
+            # test named (or even "run") inside it never executes.
+            if line.strip() == heredocs[0]:
+                heredocs.pop(0)
+            continue
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
+        if "<<<" not in line:
+            heredocs = [m.group(2) for m in HEREDOC.finditer(line)]
         # A trailing comment mentioning a test is not an execution of it.
         line = re.sub(r"\s+#.*$", "", line)
         stripped = line.strip()
@@ -358,6 +389,218 @@ def _all_tests(root: Path) -> set[str]:
     }
 
 
+def _segments(line: str) -> list[str]:
+    """Shell segments of a logical line, split on ; && || and pipes."""
+    return [seg for seg in re.split(r"&&|\|\||[;|]", line) if seg.strip()]
+
+
+def _tokens(segment: str) -> list[str]:
+    try:
+        return shlex.split(segment)
+    except ValueError:
+        return segment.split()
+
+
+def _command_tokens(segment: str) -> list[str]:
+    """Tokens starting at the executed program of a shell segment.
+
+    Strips leading keywords (``if``/``while``/``!``/``time``), env
+    assignments and wrapper commands (``sudo``/``env``/``timeout 60``/
+    ``setsid`` ...). A segment that merely mentions a program later --
+    an argument, a function definition, a ``for`` list -- yields that
+    first word instead, so it cannot claim coverage.
+    """
+    tokens = _tokens(segment.strip().lstrip("({"))
+    while tokens:
+        head = tokens[0].lstrip("$(").lstrip("(")
+        if head in SHELL_KEYWORDS or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", head):
+            tokens = tokens[1:]
+            continue
+        base = Path(head).name
+        if base in WRAPPER_COMMANDS:
+            tokens = tokens[1:]
+            # Skip wrapper flags and, for timeout, its duration operand.
+            while tokens and tokens[0].startswith("-"):
+                tokens = tokens[1:]
+            if base == "timeout" and tokens and re.match(
+                r"^[0-9]+(\.[0-9]+)?[smhd]?$", tokens[0]
+            ):
+                tokens = tokens[1:]
+            continue
+        tokens[0] = head
+        return tokens
+    return tokens
+
+
+def _resolve_target(target: str, all_tests: set[str],
+                    by_name: dict[str, list[str]]) -> str | None:
+    """Map an executed target to a test file, or None.
+
+    Path-qualified targets cover exactly that file, never a same-named
+    test elsewhere; a bare basename covers only when unique. A dotted
+    module name (``scripts.test_alpha``) maps to its file.
+    """
+    target = target.strip("'\"").split("::")[0].removeprefix("./")
+    if target in all_tests:
+        return target
+    if "/" not in target:
+        if len(by_name.get(target, [])) == 1:
+            return by_name[target][0]
+        module_path = target.replace(".", "/") + ".py"
+        if module_path in all_tests:
+            return module_path
+        if len(by_name.get(target + ".py", [])) == 1:
+            return by_name[target + ".py"][0]
+    return None
+
+
+def _pytest_targets(args: list[str]) -> tuple[list[str], list[str]] | None:
+    """(positional targets, --ignore/--deselect values), or None if the
+    run only collects test names and executes nothing."""
+    if any(arg in ("--collect-only", "--co") for arg in args):
+        return None
+    targets: list[str] = []
+    excluded: list[str] = []
+    pending_option = ""
+    for arg in args:
+        if pending_option:
+            if pending_option in ("--ignore", "--deselect"):
+                excluded.append(arg)
+            pending_option = ""
+            continue
+        if arg in PYTEST_VALUE_OPTIONS:
+            pending_option = arg
+            continue
+        matched = [opt for opt in PYTEST_VALUE_OPTIONS
+                   if arg.startswith(opt + "=")]
+        if matched:
+            if matched[0] in ("--ignore", "--deselect"):
+                excluded.append(arg.split("=", 1)[1])
+            continue
+        if arg.startswith("-"):
+            continue
+        targets.append(arg)
+    return targets, excluded
+
+
+def _segment_coverage(root: Path, segment: str, all_tests: set[str],
+                      by_name: dict[str, list[str]],
+                      depth: int = 0) -> set[str]:
+    """Tests one shell segment actually executes."""
+    tokens = _command_tokens(segment)
+    if not tokens:
+        return set()
+    program = Path(tokens[0]).name
+    args = tokens[1:]
+    covered: set[str] = set()
+
+    def add(target: str) -> None:
+        rel = _resolve_target(target, all_tests, by_name)
+        if rel:
+            covered.add(rel)
+
+    if program in ("python", "python3") or re.match(r"^python3\.\d+$", program):
+        index = 0
+        while index < len(args) and args[index].startswith("-"):
+            flag = args[index]
+            if flag == "-c":
+                return set()  # code string: mentions inside never parse
+            if flag == "-m":
+                if index + 1 >= len(args):
+                    return set()
+                module, rest = args[index + 1], args[index + 2:]
+                if module == "pytest":
+                    return _pytest_coverage(rest, all_tests, by_name)
+                if module == "unittest":
+                    return _unittest_coverage(segment, rest, all_tests, by_name)
+                add(module)
+                return covered
+            index += 2 if flag in ("-W", "-X", "--check-hash-based-pycs") else 1
+        if index < len(args):
+            add(args[index])  # only the executed script, not its arguments
+        return covered
+    if program == "pytest":
+        return _pytest_coverage(args, all_tests, by_name)
+    if program == "unittest":
+        return _unittest_coverage(segment, args, all_tests, by_name)
+    if program == "node":
+        for arg in args:
+            if not arg.startswith("-"):
+                add(arg)
+                break
+        return covered
+    if program in ("bash", "sh") and depth == 0:
+        # One level of shell-wrapper indirection: a gating step running
+        # `bash scripts/run_x.sh` exercises the tests that wrapper
+        # itself executes (e.g. node scripts/test_platform20_browser.mjs).
+        for arg in args:
+            if arg.startswith("-"):
+                continue
+            wrapper = root / arg.removeprefix("./")
+            if wrapper.suffix == ".sh" and wrapper.is_file():
+                for line in _logical_lines(
+                    wrapper.read_text(encoding="utf-8", errors="ignore")
+                ):
+                    for inner in _segments(line):
+                        covered |= _segment_coverage(
+                            root, inner, all_tests, by_name, depth=1)
+            break
+        return covered
+    if program == "npm" and re.match(r"^(run\s+)?test\b", " ".join(args)):
+        return {rel for rel in all_tests if rel.startswith("apps/web/")}
+    return covered
+
+
+def _pytest_coverage(args: list[str], all_tests: set[str],
+                     by_name: dict[str, list[str]]) -> set[str]:
+    parsed = _pytest_targets(args)
+    if parsed is None:
+        return set()
+    targets, excluded = parsed
+    covered: set[str] = set()
+    for target in targets:
+        rel = _resolve_target(target, all_tests, by_name)
+        if rel:
+            covered.add(rel)
+            continue
+        # A directory target collects recursively; a single file under
+        # scripts/ must not cover all of scripts/ (handled above).
+        directory = target.strip("'\"").rstrip("/").removeprefix("./")
+        covered.update(
+            rel for rel in all_tests
+            if rel.startswith(directory + "/")
+        )
+    for value in excluded:
+        # An ignored/deselected test does not run even when a directory
+        # target would otherwise collect it.
+        rel = _resolve_target(value, all_tests, by_name)
+        if rel:
+            covered.discard(rel)
+        prefix = value.strip("'\"").rstrip("/").removeprefix("./") + "/"
+        covered = {rel for rel in covered if not rel.startswith(prefix)}
+    return covered
+
+
+def _unittest_coverage(segment: str, args: list[str], all_tests: set[str],
+                       by_name: dict[str, list[str]]) -> set[str]:
+    covered: set[str] = set()
+    for directory, pattern in DISCOVER.findall(segment):
+        for rel in all_tests:
+            if Path(rel).parent.as_posix() == directory and fnmatch.fnmatchcase(
+                Path(rel).name, pattern
+            ):
+                covered.add(rel)
+    if covered:
+        return covered
+    for arg in args:
+        if arg.startswith("-"):
+            continue
+        rel = _resolve_target(arg, all_tests, by_name)
+        if rel:
+            covered.add(rel)
+    return covered
+
+
 def covered_tests(root: Path, commands: dict[str, list[str]]) -> set[str]:
     covered: set[str] = set()
     all_tests = _all_tests(root)
@@ -370,35 +613,9 @@ def covered_tests(root: Path, commands: dict[str, list[str]]) -> set[str]:
             for line in _logical_lines(run):
                 if not EXECUTION.search(line):
                     continue
-                for mention in TEST_PATH.findall(line):
-                    mention = mention.strip("'\"")
-                    if "/" in mention:
-                        # Path-qualified: covers exactly that file, never a
-                        # same-named test in another directory.
-                        if mention in all_tests:
-                            covered.add(mention)
-                    elif len(by_name.get(mention, [])) == 1:
-                        covered.add(by_name[mention][0])
-                for directory, pattern in DISCOVER.findall(line):
-                    for rel in all_tests:
-                        if Path(rel).parent.as_posix() == directory and fnmatch.fnmatchcase(
-                            Path(rel).name, pattern
-                        ):
-                            covered.add(rel)
-                if re.search(r"\bpytest\b", line):
-                    # Only an exact directory target counts; a pytest run of
-                    # one file under scripts/ must not cover all of scripts/.
-                    targets = {
-                        token.strip("'\"").rstrip("/")
-                        for token in line.split()
-                    }
-                    for rel in all_tests:
-                        if Path(rel).parent.as_posix() in targets:
-                            covered.add(rel)
-                if re.search(r"\bnpm\s+(?:run\s+)?test\b", line):
-                    covered.update(
-                        rel for rel in all_tests if rel.startswith("apps/web/")
-                    )
+                for segment in _segments(line):
+                    covered |= _segment_coverage(
+                        root, segment, all_tests, by_name)
             if workflow == "new-platform-modules-tests.yml":
                 # Required/pending tuples name modules; the workflow runs
                 # scripts/test_<name>.py for each and fails if it is absent.

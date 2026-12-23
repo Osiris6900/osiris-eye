@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   amount, authorizationHeader, count, object, rows, textValue, type Row,
 } from './dashboardData';
+import { pollWhenVisible } from './visibility';
 
 /**
  * Panels for the remaining role-token-compatible GET routes.
@@ -327,8 +328,8 @@ function useRoutePanel<T>(
       }
     };
     void load();
-    const timer = setInterval(() => void load(), 30_000);
-    return () => { active = false; clearInterval(timer); controller.abort(); };
+    const stopPolling = pollWhenVisible(() => void load(), 30_000);
+    return () => { active = false; stopPolling(); controller.abort(); };
     // parse is a module-level pure function per panel.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authorization, url, sendAuth, degradedBody, text]);

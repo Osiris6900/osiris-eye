@@ -3,8 +3,10 @@
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -88,6 +90,42 @@ class VerifyAllTests(unittest.TestCase):
                              module.ALLOWLISTED_SUITE_EXCLUSIONS_CEILING)
         self.assertLessEqual(len(coverage.TEST_ALLOWLIST),
                              module.ALLOWLISTED_SUITE_EXCLUSIONS_CEILING)
+
+    def test_engineering_profile_covers_every_ci_yml_checker(self):
+        # CI-parity ratchet: an offline checker ci.yml gates on must also
+        # run in the engineering profile, otherwise local green can hide
+        # a CI-only failure. Adding a checker to ci.yml without wiring
+        # it here (or removing it from ci.yml) fails this test.
+        module = load_module()
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8")
+        ci_checkers = set(re.findall(
+            r"scripts/((?:check|scan)_[a-z0-9_]+\.py)", ci))
+        self.assertTrue(ci_checkers)
+        wired = {
+            Path(part).name
+            for _name, command, _cwd in module.ENGINEERING_CHECKS
+            for part in command
+        }
+        self.assertEqual(ci_checkers - wired, set())
+        names = {name for name, _c, _cwd in module.ENGINEERING_CHECKS}
+        for name in ("secret-scan", "secret-scan-contracts",
+                     "action-pinning", "action-pinning-contracts",
+                     "workflow-guardrails", "workflow-guardrails-contracts",
+                     "reviewer-scope-pack", "reviewer-scope-pack-contracts",
+                     "admin-prototype", "admin-prototype-contracts",
+                     "integration-ci-targets", "ghost-keyless-consistency",
+                     "integrated-paper-release", "market-data-contract",
+                     "master-integration", "operator-permissions",
+                     "staging-config"):
+            self.assertIn(name, names)
+        # Every script an engineering command references must exist, so a
+        # renamed checker cannot leave a silently broken plan entry.
+        for name, command, _cwd in module.ENGINEERING_CHECKS:
+            for part in command:
+                if part.startswith("scripts/") and part.endswith(".py"):
+                    with self.subTest(check=name, script=part):
+                        self.assertTrue((ROOT / part).is_file())
 
     def test_both_profiles_exercise_release_evidence_contracts(self):
         module = load_module()
@@ -253,6 +291,84 @@ class VerifyAllTests(unittest.TestCase):
                     self.assertEqual(module.require_complete_pytest(passed, report)["status"], "failed")
             failed = {"name": "python-tests", "status": "failed", "exit_code": 3}
             self.assertEqual(module.require_complete_pytest(failed, report), failed)
+
+    def test_planner_validation_catches_drift_before_execution(self):
+        module = load_module()
+        self.assertEqual(module.validate_plan(module.CHECKS), [])
+        self.assertEqual(
+            module.validate_plan(module.ENGINEERING_CHECKS, engineering=True), [])
+        broken = [
+            ("dup", ["python", "scripts/verify_all.py"], None),
+            ("dup", ["python", "scripts/does_not_exist.py"], "no/such/dir"),
+            ("empty", [], None),
+        ]
+        errors = module.validate_plan(broken)
+        self.assertTrue(any("duplicate check name" in e for e in errors), errors)
+        self.assertTrue(any("does_not_exist.py" in e for e in errors), errors)
+        self.assertTrue(any("cwd does not exist" in e for e in errors), errors)
+        self.assertTrue(any("empty command" in e for e in errors), errors)
+
+    def test_timeout_kills_the_whole_process_group(self):
+        # A surviving grandchild could keep writing after verify_all
+        # reports the check blocked; timeout must kill the tree.
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "grandchild-ran"
+            grandchild = (
+                "import time,pathlib; time.sleep(0.8); "
+                f"pathlib.Path({str(marker)!r}).write_text('x')"
+            )
+            parent = (
+                "import subprocess,sys,time; "
+                f"subprocess.Popen([sys.executable,'-c',{grandchild!r}]); "
+                "time.sleep(30)"
+            )
+            result = module.run_check(
+                "hangs", [sys.executable, "-c", parent], None, 0.3)
+            self.assertEqual(result["status"], "blocked", result)
+            time.sleep(1.2)
+            self.assertFalse(marker.exists(), "grandchild survived timeout")
+
+    def test_unknown_or_duplicate_gate_fails_closed_not_crashes(self):
+        module = load_module()
+        passed = [{"name": name, "status": "passed"}
+                  for name, _, _ in module.ENGINEERING_CHECKS]
+        source = {"git_head": "a" * 40, "worktree_sha256": "b" * 64}
+        with tempfile.TemporaryDirectory() as directory:
+            docs = Path(directory) / "docs"
+            docs.mkdir()
+            inventory = {"items": [
+                {"id": "T99", "status": "Remaining", "blocker": "x",
+                 "acceptance_satisfied": False},
+                {"id": "T99", "status": "Remaining", "blocker": "x",
+                 "acceptance_satisfied": False},
+            ]}
+            (docs / "release-gate-status.json").write_text(json.dumps(inventory))
+            original = module.ROOT
+            module.ROOT = Path(directory)
+            try:
+                report = module.engineering_report(passed, source, source)
+            finally:
+                module.ROOT = original
+        self.assertFalse(report["all_passed"])
+        self.assertFalse(report["check_inventory_complete"])
+        self.assertFalse(report["release_gates"]["T99"]["local_checks_passed"])
+        self.assertFalse(report["release_accepted"])
+
+    def test_report_symlink_is_not_followed(self):
+        env = os.environ.copy()
+        env["PATH"] = str(ROOT / "does-not-exist")
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target.json"
+            link = Path(directory) / "verification.json"
+            link.symlink_to(target)
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--execute",
+                 "--report", str(link)],
+                cwd=ROOT, capture_output=True, text=True, check=False, env=env,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(target.exists(), "report write followed symlink")
 
 
 if __name__ == "__main__":
