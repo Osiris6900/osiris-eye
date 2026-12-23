@@ -19,6 +19,7 @@ const MAX_REGISTRY_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_REASON_BYTES: usize = 128;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SignedRevocationRecord {
     pub schema: String,
     pub authority_key: String,
@@ -55,9 +56,25 @@ impl SignedRevocationRecord {
         if self.schema != SCHEMA {
             return Err("unsupported revocation record schema".into());
         }
-        if self.peer_id.len() > 128 || self.reason_code.len() > MAX_REASON_BYTES
-            || self.reason_code.trim().is_empty() || self.sequence == 0 || self.issued_at == 0 {
+        // reason_code is a bounded machine code, not free text: control
+        // characters or spaces in a signed record are log-forging
+        // material for every consumer that prints the registry.
+        let reason_ok = !self.reason_code.is_empty()
+            && self.reason_code.len() <= MAX_REASON_BYTES
+            && self.reason_code.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+        if self.peer_id.len() > 128 || !reason_ok || self.sequence == 0 || self.issued_at == 0 {
             return Err("revocation record has invalid sequence, timestamp, peer, or reason".into());
+        }
+        // Canonical lowercase hex in the record itself (the operator's
+        // configured key may be either case; it is compared decoded).
+        // Accepting both cases would give one signed record two wire
+        // identities, the same malleability the observation digest
+        // contract already rejects.
+        let canonical_hex = |value: &str| {
+            value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        if !canonical_hex(&self.authority_key) || !canonical_hex(&self.signature) {
+            return Err("revocation record hex fields must be canonical lowercase".into());
         }
         let configured = decode_hex::<32>(authority_hex)?;
         let embedded = decode_hex::<32>(&self.authority_key)?;
@@ -424,6 +441,41 @@ mod tests {
         record
     }
 
+
+    #[test]
+    fn unknown_fields_noncanonical_hex_and_free_text_reason_are_rejected() {
+        let key = SigningKey::from_bytes(&[43u8; 32]);
+        let authority = encode_hex(key.verifying_key().as_bytes());
+        let record = signed_record(&key, PeerId::random(), 1);
+        assert!(record.verify(&authority).is_ok());
+        // Unsigned extra field must not ride along on a signed record.
+        let mut value = serde_json::to_value(&record).unwrap();
+        value["unban_after"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<SignedRevocationRecord>(value).is_err());
+        let frame = serde_json::json!({"kind":"record","payload":serde_json::to_value(&record).unwrap()});
+        let mut forged = frame.clone();
+        forged["payload"]["extra"] = serde_json::json!(true);
+        assert!(decode_sync_message_bytes(&serde_json::to_vec(&forged).unwrap()).is_err());
+        // Uppercase hex is the same bytes but a second wire identity.
+        let mut upper = record.clone();
+        upper.signature = upper.signature.to_uppercase();
+        if upper.signature != record.signature {
+            assert!(upper.verify(&authority).is_err());
+        }
+        let mut upper_key = record.clone();
+        upper_key.authority_key = upper_key.authority_key.to_uppercase();
+        if upper_key.authority_key != record.authority_key {
+            assert!(upper_key.verify(&authority).is_err());
+        }
+        // reason_code is a machine code: no log-forging free text, even
+        // when the authority signature itself is valid over it.
+        for reason in ["compromise\npeer_revoked=forged", "has space", ""] {
+            let mut bad = record.clone();
+            bad.reason_code = reason.into();
+            bad.signature = encode_hex(&key.sign(&bad.payload().unwrap()).to_bytes());
+            assert!(bad.verify(&authority).is_err(), "accepted reason {reason:?}");
+        }
+    }
 
     #[test]
     fn weak_authority_key_is_rejected_and_cannot_forge_revocation() {

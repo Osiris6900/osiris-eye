@@ -65,8 +65,15 @@ pub fn parse_ghost_trade(raw: &str, venue: &str) -> Option<MarketEvent> {
     }
     let symbol = trade.get("s")?.as_str()?;
     let price = trade.get("p")?.as_str()?.parse::<f64>().ok()?;
-    let quantity = trade.get("q").and_then(Value::as_str).and_then(|q| q.parse().ok()).unwrap_or(0.0);
-    let event_ms = trade.get("T").and_then(Value::as_u64).unwrap_or(0);
+    // No fabricated defaults: a trade missing/invalid quantity or
+    // event time is malformed, not a zero-quantity trade at epoch.
+    // Defaulting q=0 also manufactures a WebWeaver "wall vanished"
+    // signal against the previous real quantity.
+    let quantity = trade.get("q")?.as_str()?.parse::<f64>().ok()?;
+    let event_ms = trade.get("T")?.as_u64()?;
+    if event_ms == 0 {
+        return None;
+    }
     MarketEvent::new(Source::Ghost, venue, symbol, price, quantity, event_ms, false).ok()
 }
 
@@ -363,6 +370,18 @@ mod tests {
         assert!(e.paper_only && !e.synthetic);
         assert!(parse_ghost_trade(r#"{"data":{"e":"depthUpdate"}}"#, "v").is_none());
         assert!(parse_ghost_trade("{}", "v").is_none());
+        // Missing/invalid q or T must drop the frame, never fabricate
+        // quantity=0 (a fake WebWeaver wall-vanish) or event_ms=0.
+        for raw in [
+            r#"{"e":"trade","s":"BTCUSDT","p":"101.5","T":1234}"#,
+            r#"{"e":"trade","s":"BTCUSDT","p":"101.5","q":"bogus","T":1234}"#,
+            r#"{"e":"trade","s":"BTCUSDT","p":"101.5","q":"-1","T":1234}"#,
+            r#"{"e":"trade","s":"BTCUSDT","p":"101.5","q":"2"}"#,
+            r#"{"e":"trade","s":"BTCUSDT","p":"101.5","q":"2","T":0}"#,
+            r#"{"e":"trade","s":"BTCUSDT","p":"101.5","q":"2","T":"1234"}"#,
+        ] {
+            assert!(parse_ghost_trade(raw, "binance-global").is_none(), "accepted {raw}");
+        }
     }
 
     #[test]
