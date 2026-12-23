@@ -1004,6 +1004,8 @@ from .systems_d_routes import router as systems_d_router
 app.include_router(systems_d_router)
 from .systems_f_routes import router as systems_f_router
 app.include_router(systems_f_router)
+from .systems_b_routes import router as systems_b_router
+app.include_router(systems_b_router)
 
 
 # Paper-only market tick ingestion; no external feed connection or order execution.
