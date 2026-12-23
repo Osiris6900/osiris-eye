@@ -24,6 +24,7 @@ export const SECTION_PATHS = {
   trading: '/admin/paper',
   risk: '/admin/risk/status',
   alerts: '/admin/alerts',
+  audit: '/admin/audit',
 } as const;
 export type SectionKey = keyof typeof SECTION_PATHS;
 
@@ -84,6 +85,42 @@ function objectRows(value: unknown): JsonObject[] | null {
   if (!Array.isArray(value)) return null;
   if (!value.every(item => item && typeof item === 'object' && !Array.isArray(item))) return null;
   return value as JsonObject[];
+}
+
+type AuditEntry = { recordedAt: string; role: string; action: string; decision: string; detail: string };
+
+/**
+ * GET /admin/audit (read_audit): process-memory admin decisions.
+ * Fail closed as a whole: a malformed payload is "unavailable", never
+ * an empty log. Only a validated empty entries array may say no
+ * entries were recorded. Storage/erase claims must match the backend
+ * contract exactly, so this view never implies a durable compliance
+ * archive the API does not provide.
+ */
+function auditEntries(data: JsonObject | undefined): AuditEntry[] | null {
+  if (!data || data.schema !== 'osiris.admin_audit_log.v1'
+      || data.storage !== 'process_memory_bounded_1000'
+      || data.erase_audit !== 'denied_for_all_roles'
+      || !Array.isArray(data.entries) || data.entries.length > 100) return null;
+  const entries: AuditEntry[] = [];
+  for (const item of data.entries) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const row = item as JsonObject;
+    if (row.schema !== 'osiris.admin_audit_entry.v1'
+        || !['allow', 'deny'].includes(String(row.decision))
+        || typeof row.recorded_at !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(row.recorded_at)
+        || row.recorded_at.length > 64
+        || textOrUnavailable(row.role, 64) === 'Unavailable'
+        || textOrUnavailable(row.action, 128) === 'Unavailable'
+        || (row.detail !== undefined && row.detail !== ''
+          && textOrUnavailable(row.detail, 200) === 'Unavailable')) return null;
+    entries.push({
+      recordedAt: row.recorded_at, role: row.role as string,
+      action: row.action as string, decision: row.decision as string,
+      detail: typeof row.detail === 'string' ? row.detail : '',
+    });
+  }
+  return entries;
 }
 
 function countText(value: unknown): string {
@@ -714,7 +751,7 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
   const [token, setToken] = useState<string | null>(null);
   const [sections, setSections] = useState<Record<SectionKey, Section>>(() => ({
     overview: { status: 'idle' }, monitoring: { status: 'idle' }, operations: { status: 'idle' }, network: { status: 'idle' },
-    feeds: { status: 'idle' }, paper: { status: 'idle' }, trading: { status: 'idle' }, risk: { status: 'idle' }, alerts: { status: 'idle' },
+    feeds: { status: 'idle' }, paper: { status: 'idle' }, trading: { status: 'idle' }, risk: { status: 'idle' }, alerts: { status: 'idle' }, audit: { status: 'idle' },
   }));
   const [view, setView] = useState<SectionKey>('overview');
   const [gateNotice, setGateNotice] = useState('');
@@ -769,7 +806,7 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
     setToken(null);
     setSections({
       overview: { status: 'idle' }, monitoring: { status: 'idle' }, operations: { status: 'idle' }, network: { status: 'idle' },
-      feeds: { status: 'idle' }, paper: { status: 'idle' }, trading: { status: 'idle' }, risk: { status: 'idle' }, alerts: { status: 'idle' },
+      feeds: { status: 'idle' }, paper: { status: 'idle' }, trading: { status: 'idle' }, risk: { status: 'idle' }, alerts: { status: 'idle' }, audit: { status: 'idle' },
     });
   };
 
@@ -782,6 +819,7 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
   const trading = sections.trading.data;
   const risk = sections.risk.data;
   const alerts = sections.alerts.data;
+  const audit = auditEntries(sections.audit.data);
   const adapters = objectRows(feeds?.adapters);
   const flags = objectRows(risk?.flags);
   const activeAlerts = objectRows(alerts?.active);
@@ -1058,6 +1096,20 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
           </p>)}
           {acknowledgedAlerts?.length === 0 && <p className="muted">No acknowledged alerts.</p>}
         </>)}
+      </section>}
+
+      {view === 'audit' && <section className="panel" aria-label="Audit log">
+        {renderSection('audit', audit === null
+          ? <p className="muted">Audit log unavailable. No entries are assumed.</p>
+          : <>
+            <p className="muted">Admin decisions from process memory (bounded to the latest 100 shown of 1000 kept).
+              This is not a durable compliance archive; entries are lost on restart and cannot be erased through this view.</p>
+            {audit.length === 0 && <p className="muted">No audit entries recorded in this process.</p>}
+            {audit.map((entry, index) => <div className="setting" key={index}>
+              <span>{entry.recordedAt} · {entry.role} · {entry.action} · {entry.decision}
+                {entry.detail ? ` · ${entry.detail}` : ''}</span>
+            </div>)}
+          </>)}
       </section>}
 
       <p className="notice">Read-only paper dashboard. It does not place orders or change ingestion, feeds, or alerts.

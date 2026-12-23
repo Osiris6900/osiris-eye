@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { validateMarketObservation } from './marketDataGate';
 
 const symbols = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'];
 const staleAfterMs = 30_000;
@@ -50,9 +51,15 @@ export default function LiveCryptoTape() {
             if (!d || !symbols.includes(d.s) || typeof d.c !== 'string' || !d.c.trim()
               || typeof d.P !== 'string' || !d.P.trim()) return;
             const price = Number(d.c), change = Number(d.P), receivedAt = Date.now();
-            if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(change)
-              || !Number.isFinite(d.E) || d.E < receivedAt - staleAfterMs
-              || d.E > receivedAt + 5000) return;
+            // Shared market-data gate: trusted source, positive finite
+            // price, fresh event time. The +5s clock-skew allowance is
+            // folded into the policy window so the accepted event-time
+            // range is unchanged: [receivedAt - staleAfterMs, +5s].
+            const gated = validateMarketObservation(
+              { symbol: d.s, source: 'binance-spot', price, timestampMs: d.E },
+              { nowMs: receivedAt + 5000, maxAgeMs: staleAfterMs + 5000, trustedSources: ['binance-spot'] },
+            );
+            if (!gated.accepted || !Number.isFinite(change)) return;
             attempts = 0;
             armWatchdog();
             setNow(receivedAt);
