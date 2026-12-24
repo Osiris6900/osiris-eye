@@ -7,7 +7,8 @@ reviewer/operator record after a real engagement: full commissioning scope
 (docs/security-review-commission-scope.md), a dated review record with
 methodology/exclusions/signature-verification method, report + finding
 register artifacts, a remediation/retest record per finding, and rejection
-of placeholder/example values under any approval decision. A pending or
+of placeholder/example, repeated-hex filler, and self/operator/internal
+(self-review) values under any approval decision. A pending or
 rejected intake may still carry the blank template's example values, so the
 honest not-commissioned state stays representable. Nothing here fetches a
 URL, verifies a signature, or verifies independence.
@@ -56,9 +57,45 @@ def _is_placeholder(value: object) -> bool:
     )
 
 
-def _is_repeated_hex(value: object) -> bool:
-    """All-same-character hex (``aaaa…``/``bbbb…``) is template filler."""
-    return isinstance(value, str) and len(set(value)) == 1
+def _is_filler_hex(value: object) -> bool:
+    """Repeated-block hex (``aaaa…``, ``abab…``, ``0123…abcdef`` x4).
+
+    A real commit SHA or artifact SHA-256 is never a short block repeated
+    to length; template filler is, including periodic patterns that an
+    all-same-character check alone would wave through an approval.
+    """
+    return isinstance(value, str) and bool(value) and any(
+        value == (value[:period] * (len(value) // period + 1))[:len(value)]
+        for period in range(1, len(value) // 2 + 1)
+    )
+
+
+# A reviewer naming the project, its owner, or a first-party role is a
+# self-review, however it is padded ("self", "internal team", "operator",
+# "Osiris6900", "Hayat"), and cannot ride an approval decision. Token
+# matching keeps surnames such as "Selfridge" and legal names such as
+# "Internal Audit Partners LLP" representable. Pending/rejected intakes
+# may still carry these declarations honestly; only approvals reject.
+_PROJECT_TOKENS = {"osiris", "osiris6900", "hayat"}
+_FIRST_PARTY_TOKENS = {"self", "operator", "internal", "owner", "author",
+                       "maintainer", "founder", "developer", "in", "house",
+                       "first", "party", "project", "eye"}
+_GENERIC_NAME_TOKENS = {"the", "of", "and", "review", "reviewer", "team",
+                        "audit", "security", "assurance", "independent",
+                        "external", "lead", "ltd", "llp", "inc", "company",
+                        "group"}
+
+
+def _is_non_independent_name(value: object) -> bool:
+    if not isinstance(value, str):
+        return True
+    tokens = re.findall(r"[a-z0-9]+", value.lower())
+    if not tokens or _PROJECT_TOKENS & set(tokens):
+        return True
+    meaningful = [token for token in tokens
+                  if token not in _GENERIC_NAME_TOKENS]
+    return bool(meaningful) and all(
+        token in _FIRST_PARTY_TOKENS for token in meaningful)
 
 
 def check(data: object) -> dict:
@@ -152,7 +189,7 @@ def check(data: object) -> dict:
             if finding["severity"] in ("critical", "high") \
                     and finding["status"] == "mitigated" \
                     and (not finding["remediation_commit"]
-                         or _is_repeated_hex(finding["remediation_commit"])
+                         or _is_filler_hex(finding["remediation_commit"])
                          or finding["retest_passed"] is not True):
                 failures.append("mitigated_critical_high_requires_remediation_and_retest")
     if not isinstance(data["decision"], str) or data["decision"] not in DECISIONS:
@@ -174,12 +211,18 @@ def check(data: object) -> dict:
         # The blank template's example values must never ride an approval:
         # a named reviewer, a real frozen commit, and real artifact
         # locations/digests are the minimum shape of a completed review.
+        # Neither may a self-review: an organization/lead naming the
+        # project, its owner, or a first-party role (self/operator/
+        # internal/owner/author) is not an independent reviewer, however
+        # the independence booleans are set.
         if isinstance(reviewer, dict) and (
             _is_placeholder(reviewer.get("organization"))
             or _is_placeholder(reviewer.get("lead"))
+            or _is_non_independent_name(reviewer.get("organization"))
+            or _is_non_independent_name(reviewer.get("lead"))
         ):
             failures.append("approval_rejects_placeholder_reviewer")
-        if _is_repeated_hex(data["candidate_commit"]):
+        if _is_filler_hex(data["candidate_commit"]):
             failures.append("approval_rejects_placeholder_candidate_commit")
         if isinstance(artifacts, list) and any(
             isinstance(item, dict) and set(item) == {"url", "sha256", "kind"}
@@ -187,7 +230,7 @@ def check(data: object) -> dict:
                  or (isinstance(item["url"], str)
                      and (urlparse(item["url"]).hostname or "").endswith(
                          (".invalid", ".example", ".test", ".localhost")))
-                 or _is_repeated_hex(item["sha256"]))
+                 or _is_filler_hex(item["sha256"]))
             for item in artifacts
         ):
             failures.append("approval_rejects_placeholder_artifact")

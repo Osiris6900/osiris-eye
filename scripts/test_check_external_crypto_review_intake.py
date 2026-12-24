@@ -2,8 +2,15 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import unittest
 from check_external_crypto_review_intake import check
+
+# Hash-derived fixture values: periodic hex such as
+# "0123456789abcdef" * 4 is template filler and must not ride an approval.
+REAL_COMMIT = hashlib.sha1(b"osiris candidate commit fixture").hexdigest()
+REAL_REPORT_SHA = hashlib.sha256(b"signed report fixture").hexdigest()
+REAL_REGISTER_SHA = hashlib.sha256(b"finding register fixture").hexdigest()
 
 SCOPE = {
     "p2p_e2ee": True,
@@ -57,7 +64,7 @@ def sample():
 def approval_sample(decision="approved"):
     """Shape-complete approval declarations (still not verification)."""
     data = sample()
-    data["candidate_commit"] = "0123456789abcdef0123456789abcdef01234567"
+    data["candidate_commit"] = REAL_COMMIT
     data["reviewer"] = {
         "organization": "Independent Review LLP",
         "lead": "Named Lead",
@@ -72,9 +79,9 @@ def approval_sample(decision="approved"):
     }
     data["artifacts"] = [
         {"url": "https://reports.reviewer-llp.co.uk/report.pdf",
-         "sha256": "0123456789abcdef" * 4, "kind": "signed_report"},
+         "sha256": REAL_REPORT_SHA, "kind": "signed_report"},
         {"url": "https://reports.reviewer-llp.co.uk/findings.json",
-         "sha256": "fedcba9876543210" * 4, "kind": "finding_register"},
+         "sha256": REAL_REGISTER_SHA, "kind": "finding_register"},
     ]
     data["decision"] = decision
     return data
@@ -232,7 +239,7 @@ class AuditIntakeTests(unittest.TestCase):
     def test_mitigated_critical_high_requires_fix_commit_and_retest(self):
         for remediation, retest in (
             (None, True), ("a" * 40, True),
-            ("0123456789abcdef0123456789abcdef01234567", False),
+            (REAL_COMMIT, False),
         ):
             with self.subTest(remediation=remediation, retest=retest):
                 data = approval_sample()
@@ -245,7 +252,7 @@ class AuditIntakeTests(unittest.TestCase):
         data = approval_sample()
         data["findings"] = [finding(
             status="mitigated",
-            remediation_commit="0123456789abcdef0123456789abcdef01234567",
+            remediation_commit=REAL_COMMIT,
             retest_passed=True)]
         self.assertTrue(check(data)["intake_valid"], check(data))
 
@@ -258,6 +265,62 @@ class AuditIntakeTests(unittest.TestCase):
         self.assertFalse(result["independent_review_verified"])
         self.assertFalse(result["signed_report_cryptographically_verified"])
         self.assertFalse(result["live_trading_authorized"])
+
+    def test_approval_rejects_self_operator_internal_reviewer(self):
+        # A self-review used to validate as an approval when the
+        # independence booleans were flipped: organization/lead naming
+        # the project, its owner, or a first-party role is not an
+        # independent reviewer.
+        for decision in ("approved", "approved_with_remediation"):
+            for organization, lead in (
+                    ("self", "operator"),
+                    ("internal team", "owner"),
+                    ("Osiris6900", "Hayat"),
+                    ("Operator", "Internal"),
+                    ("in-house", "author"),
+                    ("Osiris Eye internal", "project maintainer")):
+                with self.subTest(decision=decision,
+                                  organization=organization, lead=lead):
+                    data = approval_sample(decision)
+                    data["reviewer"].update(organization=organization,
+                                            lead=lead)
+                    result = check(data)
+                    self.assertFalse(result["intake_valid"])
+                    self.assertIn("approval_rejects_placeholder_reviewer",
+                                  result["failures"])
+                    self.assertFalse(result["t06_accepted"])
+        # Token matching: a surname or legal name merely containing a
+        # first-party word is still representable as a real reviewer.
+        data = approval_sample()
+        data["reviewer"].update(organization="Internal Audit Partners LLP",
+                                lead="Jane Selfridge")
+        self.assertTrue(check(data)["intake_valid"], check(data))
+        # Pending honestly declares the self-review state; only an
+        # approval decision rejects it.
+        data = sample()
+        data["reviewer"].update(organization="internal team", lead="operator")
+        self.assertTrue(check(data)["intake_valid"], check(data))
+
+    def test_approval_rejects_periodic_filler_hex(self):
+        # Periodic filler ("abab…", "0123…abcdef" x4) is not a real
+        # commit/digest even though no single character repeats alone.
+        data = approval_sample()
+        data["candidate_commit"] = "ab" * 20
+        self.assertIn("approval_rejects_placeholder_candidate_commit",
+                      check(data)["failures"])
+        for digest in ("ab" * 32, "0123456789abcdef" * 4, "deadbeef" * 8):
+            with self.subTest(digest=digest[:12]):
+                data = approval_sample()
+                data["artifacts"][0]["sha256"] = digest
+                self.assertIn("approval_rejects_placeholder_artifact",
+                              check(data)["failures"])
+        data = approval_sample()
+        data["findings"] = [finding(status="mitigated",
+                                    remediation_commit="deadbeef" * 5,
+                                    retest_passed=True)]
+        self.assertIn(
+            "mitigated_critical_high_requires_remediation_and_retest",
+            check(data)["failures"])
 
     def test_pending_and_rejected_intakes_preserve_false_attestations(self):
         for decision in ("pending", "rejected"):

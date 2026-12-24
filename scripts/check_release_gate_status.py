@@ -40,6 +40,52 @@ SIGNOFF_FIELDS = {"reviewer", "organization", "candidate_commit",
 PLACEHOLDER = re.compile(
     r"^(pending|tbd|todo|n/?a|none|unknown|example|placeholder|self|"
     r"operator|author|internal|osiris( eye)?)$", re.IGNORECASE)
+# A signoff naming the project, its owner, or a first-party role is a
+# self-signoff, however it is padded ("self-review", "internal team",
+# "operator Hayat", "Osiris6900"). Token matching keeps surnames such as
+# "Selfridge" and legal names such as "Internal Audit Partners LLP"
+# representable: rejection needs a placeholder token anywhere, the
+# project/owner identity anywhere, or a name made only of first-party
+# role words plus generic review vocabulary.
+_PLACEHOLDER_TOKENS = {"pending", "tbd", "todo", "none", "unknown",
+                       "example", "placeholder", "changeme", "xxx"}
+_PROJECT_TOKENS = {"osiris", "osiris6900", "hayat"}
+_FIRST_PARTY_TOKENS = {"self", "operator", "internal", "owner", "author",
+                       "maintainer", "founder", "developer", "in", "house",
+                       "first", "party", "project", "eye"}
+_GENERIC_NAME_TOKENS = {"the", "of", "and", "review", "reviewer", "team",
+                        "audit", "security", "assurance", "independent",
+                        "external", "lead", "ltd", "llp", "inc", "company",
+                        "group"}
+
+
+def _is_non_independent_name(value: object) -> bool:
+    if not isinstance(value, str):
+        return True
+    tokens = re.findall(r"[a-z0-9]+", value.lower())
+    if not tokens or PLACEHOLDER.fullmatch(value.strip()):
+        return True
+    if _PLACEHOLDER_TOKENS & set(tokens) or _PROJECT_TOKENS & set(tokens):
+        return True
+    meaningful = [token for token in tokens
+                  if token not in _GENERIC_NAME_TOKENS]
+    return bool(meaningful) and all(
+        token in _FIRST_PARTY_TOKENS for token in meaningful)
+
+
+def _is_filler_hex(value: object) -> bool:
+    """Repeated-block hex (``bbbb…``, ``abab…``, ``0123…abcdef`` x4).
+
+    A real SHA-256 of downloaded evidence bytes is never a short block
+    repeated to length; template filler is. The artifact digest has no
+    other offline verification, so filler must not bind a signoff.
+    """
+    if not isinstance(value, str) or not value:
+        return True
+    return any(
+        value == (value[:period] * (len(value) // period + 1))[:len(value)]
+        for period in range(1, len(value) // 2 + 1)
+    )
 
 
 def _signoff_errors(item: dict) -> list[str]:
@@ -52,15 +98,19 @@ def _signoff_errors(item: dict) -> list[str]:
     for field in ("reviewer", "organization"):
         value = signoff[field]
         if (not isinstance(value, str) or len(value.strip()) < 3
-                or PLACEHOLDER.fullmatch(value.strip())):
+                or _is_non_independent_name(value)):
             errors.append(f"{item['id']}: signoff {field} must name an "
-                          "independent third party, not a placeholder")
+                          "independent third party, not a placeholder or "
+                          "the project owner/operator (self-signoff)")
     if signoff["candidate_commit"] not in (item.get("evidence_commits") or []):
         errors.append(f"{item['id']}: signoff candidate_commit must be one "
                       "of evidence_commits")
-    if not isinstance(signoff["artifact_sha256"], str) or not DIGEST64.fullmatch(signoff["artifact_sha256"]):
+    if (not isinstance(signoff["artifact_sha256"], str)
+            or not DIGEST64.fullmatch(signoff["artifact_sha256"])
+            or _is_filler_hex(signoff["artifact_sha256"])):
         errors.append(f"{item['id']}: signoff artifact_sha256 must be the "
-                      "SHA-256 of downloaded evidence bytes")
+                      "SHA-256 of downloaded evidence bytes, not "
+                      "repeated-hex template filler")
     if signoff["decision"] != "approved_paper_only":
         errors.append(f"{item['id']}: signoff decision must be approved_paper_only")
     try:

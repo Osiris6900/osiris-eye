@@ -1,5 +1,6 @@
 """Inventory rules for the release-gate status manifest."""
 import copy
+import hashlib
 import json
 import unittest
 from pathlib import Path
@@ -252,15 +253,56 @@ class ReleaseGateInventoryTests(unittest.TestCase):
         for needle in ("candidate_commit", "artifact_sha256", "approved_paper_only", "date"):
             self.assertTrue(any(needle in e for e in errors), needle)
 
+    def _signoff(self, item, reviewer="Jane Reviewer",
+                 organization="Independent Assurance Ltd", digest=None):
+        item["independent_signoff"] = {
+            "reviewer": reviewer, "organization": organization,
+            "candidate_commit": "a" * 40,
+            "artifact_sha256": digest or hashlib.sha256(
+                b"independent signoff artifact fixture").hexdigest(),
+            "decision": "approved_paper_only", "date": "2026-01-01"}
+
     def test_placeholder_signoff_rejected_and_real_shape_accepted(self):
         manifest, item = self._flip("T06")
-        item["independent_signoff"] = {
-            "reviewer": "PENDING", "organization": "operator",
-            "candidate_commit": "a" * 40, "artifact_sha256": "b" * 64,
-            "decision": "approved_paper_only", "date": "2026-01-01"}
+        self._signoff(item, reviewer="PENDING", organization="operator")
         self.assertTrue(any("placeholder" in e for e in validate(manifest, self.facts)))
-        item["independent_signoff"].update(reviewer="Jane Reviewer",
-                                           organization="Independent Assurance Ltd")
+        self._signoff(item)
+        self.assertEqual(validate(manifest, self.facts), [])
+
+    def test_repeated_hex_filler_artifact_digest_rejected(self):
+        # "b" * 64 used to be accepted as a real signoff artifact digest:
+        # the digest has no other offline verification, so repeated-block
+        # filler must not bind an external gate promotion.
+        manifest, item = self._flip("T06")
+        for digest in ("b" * 64, "0" * 64, "ab" * 32, "deadbeef" * 8,
+                       "0123456789abcdef" * 4, ("abc" * 22)[:64]):
+            with self.subTest(digest=digest[:12]):
+                self._signoff(item, digest=digest)
+                self.assertTrue(any("artifact_sha256" in e
+                                    for e in validate(manifest, self.facts)))
+        self._signoff(item)
+        self.assertEqual(validate(manifest, self.facts), [])
+
+    def test_owner_and_self_signoff_names_rejected(self):
+        manifest, item = self._flip("T06")
+        for reviewer, organization in (
+                ("owner", "Independent Assurance Ltd"),
+                ("Hayat", "Independent Assurance Ltd"),
+                ("self-review", "internal team"),
+                ("Jane Reviewer", "Osiris6900"),
+                ("Operator Hayat", "Osiris Eye internal"),
+                ("author", "in-house"),
+                ("pending review", "TBD team"),
+                ("project maintainer", "first-party reviewer")):
+            with self.subTest(reviewer=reviewer, organization=organization):
+                self._signoff(item, reviewer=reviewer,
+                              organization=organization)
+                self.assertTrue(any("self-signoff" in e
+                                    for e in validate(manifest, self.facts)))
+        # Token matching: a surname or legal name merely containing a
+        # first-party word is still representable as a real reviewer.
+        self._signoff(item, reviewer="Jane Selfridge",
+                      organization="Internal Audit Partners LLP")
         self.assertEqual(validate(manifest, self.facts), [])
 
     def test_malformed_or_duplicate_evidence_commits_rejected(self):
