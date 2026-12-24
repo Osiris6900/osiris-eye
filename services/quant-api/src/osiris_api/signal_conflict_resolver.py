@@ -83,6 +83,12 @@ MAX_MS = 2**63 - 1
 MAX_PROVENANCE = 200
 MAX_PRIORITY = POLICY_VIEW["max_priority"]
 GENESIS_RECORD_SHA256 = "0" * 64
+# A chain longer than the ledger's maximum capacity cannot be one this
+# module produced; refuse it before per-envelope verification work.
+MAX_AUDIT_CHAIN = 100_000
+# Canonical fixed-point text for any legitimate weight is a few dozen
+# characters; this bound only stops exponent expansion (1e100000).
+_MAX_CANONICAL_DIGITS = 2048
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _REQUEST_FIELDS = {"instrument", "as_of_ms", "signals", "decision_id", "risk_override"}
@@ -138,6 +144,11 @@ def _arithmetic_context() -> Context:
 
 
 def _canonical_decimal(number: Decimal) -> str:
+    parts = number.as_tuple()
+    if not number.is_finite() or len(parts.digits) > _MAX_CANONICAL_DIGITS \
+            or not isinstance(parts.exponent, int) \
+            or abs(parts.exponent) > _MAX_CANONICAL_DIGITS:
+        raise ValueError("decimal_out_of_range")
     text = format(number, "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
@@ -178,10 +189,15 @@ def _bounded_json(value: object, depth: int = 0) -> object:
     if isinstance(value, Decimal):
         if not value.is_finite():
             return {"decimal": "non_finite"}
-        return {"decimal": _canonical_decimal(value)}
+        try:
+            return {"decimal": _canonical_decimal(value)}
+        except ValueError:
+            return {"decimal": "out_of_range"}
     if isinstance(value, list):
         return [_bounded_json(item, depth + 1) for item in value[:MAX_SIGNALS]]
     if isinstance(value, dict):
+        if len(value) > 256:
+            return {"truncated_dict": len(value)}
         projected: dict[str, object] = {}
         keys = sorted((key for key in value if isinstance(key, str)), key=lambda item: item[:128])
         for index, key in enumerate(keys):
@@ -200,7 +216,7 @@ def _project_number(value: object) -> object:
 
 
 def _project_signal(value: object) -> object:
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or len(value) > 24:
         return _bounded_json(value)
     projected: dict[str, object] = {}
     keys = sorted(key for key in value if isinstance(key, str))
@@ -319,13 +335,16 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 def _decimal_text_ok(value: object, *, allow_none: bool) -> bool:
     if value is None:
         return allow_none
-    if not isinstance(value, str):
+    if not isinstance(value, str) or len(value) > 64:
         return False
     try:
-        number = Decimal(value)
-    except DecimalException:
+        # Bounded parse first: "1e100000" must refuse without expanding
+        # into a 100k-character canonical string for comparison.
+        number = bounded_decimal(value)
+        return number.is_finite() and number >= 0 \
+            and _canonical_decimal(number) == value
+    except (ValueError, DecimalException):
         return False
-    return number.is_finite() and number >= 0 and _canonical_decimal(number) == value
 
 
 def verify_decision_record(record: object) -> bool:
@@ -520,7 +539,8 @@ def _parse_signal(
     if not isinstance(signal, dict) or len(signal) > 24:
         return None, [_reason("invalid_signal", index=index)]
     extra = set(signal) - _SIGNAL_FIELDS
-    for key in sorted(extra):
+    # Mixed-type keys must refuse with reasons, not crash sorted().
+    for key in sorted(extra, key=lambda k: (not isinstance(k, str), str(k)[:128])):
         if key in _LIVE_FIELDS:
             reasons.append(_reason("live_authorization_forbidden", field=key, index=index))
         else:
@@ -859,7 +879,8 @@ def _risk_override(
     if not isinstance(override, dict):
         return [_reason("invalid_risk_override")], None
     reasons: list[dict[str, Any]] = []
-    for key in sorted(set(override) - _RISK_OVERRIDE_FIELDS):
+    for key in sorted(set(override) - _RISK_OVERRIDE_FIELDS,
+                      key=lambda k: (not isinstance(k, str), str(k)[:128])):
         if key in _LIVE_FIELDS:
             reasons.append(_reason("live_authorization_forbidden", field=key))
         else:
@@ -1074,6 +1095,9 @@ def verify_audit_chain(envelopes: object) -> dict[str, Any]:
     if not isinstance(envelopes, list) or not envelopes:
         # An empty chain is no audit evidence; it must not verify as one.
         return {"valid": False, "records_checked": 0, "reasons": ["invalid_audit_chain"]}
+    if len(envelopes) > MAX_AUDIT_CHAIN:
+        return {"valid": False, "records_checked": 0,
+                "reasons": ["audit_chain_too_large"]}
     previous = GENESIS_RECORD_SHA256
     envelope_fields = {
         "schema", "audit_sequence", "decision_id", "inputs_sha256",

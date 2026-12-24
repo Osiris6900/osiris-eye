@@ -13,6 +13,14 @@ from typing import Any
 
 PAPER_ONLY = {"paper_only": True, "live_trading_authorized": False}
 
+# Resource bounds, not statistical policy: a caller series/mapping larger
+# than this is refused before any per-element work, so one payload cannot
+# turn a paper diagnostic into unbounded CPU/memory. 100k matches the
+# largest explicit batch/history caps already used by callers.
+MAX_SERIES_LEN = 100_000
+MAX_MAPPING_ENTRIES = 10_000
+MAX_ALIGNED_TOTAL = 2_000_000
+
 
 def finite(value: Any, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -42,9 +50,11 @@ def name(value: Any, field: str, *, max_len: int = 128) -> str:
 
 def series(value: Any, field: str, *, min_len: int = 1,
            max_len: int | None = None) -> list[float]:
+    if max_len is None:
+        max_len = MAX_SERIES_LEN
     if not isinstance(value, (list, tuple)) or len(value) < min_len:
         raise ValueError(f"{field} must be a list of at least {min_len} numbers")
-    if max_len is not None and len(value) > max_len:
+    if len(value) > max_len:
         raise ValueError(f"{field} must be a list of at most {max_len} numbers")
     return [finite(v, f"{field}[{i}]") for i, v in enumerate(value)]
 
@@ -52,6 +62,9 @@ def series(value: Any, field: str, *, min_len: int = 1,
 def mapping(value: Any, field: str) -> dict[str, Any]:
     if not isinstance(value, dict) or not value:
         raise ValueError(f"{field} must be a non-empty object")
+    if len(value) > MAX_MAPPING_ENTRIES:
+        raise ValueError(
+            f"{field} must be an object of at most {MAX_MAPPING_ENTRIES} entries")
     out: dict[str, Any] = {}
     for k, v in value.items():
         key = name(k, f"{field} key")
@@ -64,6 +77,16 @@ def mapping(value: Any, field: str) -> dict[str, Any]:
 
 def aligned_series(value: Any, field: str, *, min_len: int = 3) -> dict[str, list[float]]:
     raw = mapping(value, field)
+    # Bound the total work, not just each column: many individually-legal
+    # series must not multiply into an unbounded aligned matrix. Lengths
+    # are checked before any element is converted.
+    total = 0
+    for v in raw.values():
+        if isinstance(v, (list, tuple)):
+            total += len(v)
+            if total > MAX_ALIGNED_TOTAL:
+                raise ValueError(
+                    f"{field} must contain at most {MAX_ALIGNED_TOTAL} numbers")
     out = {k: series(v, f"{field}.{k}", min_len=min_len) for k, v in raw.items()}
     lengths = {len(v) for v in out.values()}
     if len(lengths) != 1:
