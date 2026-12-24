@@ -51,8 +51,21 @@ def evaluate_paper_workflow(
         raise ValueError("invalid_symbol")
     numeric = (quantity, price, current_position_notional, daily_pnl,
                cost_bps_per_unit_turnover)
-    if any(isinstance(value, bool) or not isinstance(value, (int, float))
-           or not isfinite(float(value)) for value in numeric):
+
+    def _finite_number(value: Any) -> bool:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        try:
+            return isfinite(float(value))
+        except OverflowError:  # huge int is invalid input, never a crash
+            return False
+
+    if any(not _finite_number(value) for value in numeric):
+        raise ValueError("invalid_numeric_input")
+    # Finite inputs can still overflow in the product; publishing an
+    # infinite order_notional breaks strict JSON consumers downstream.
+    order_notional = float(quantity) * float(price)
+    if not isfinite(order_notional):
         raise ValueError("invalid_numeric_input")
 
     backtest = simulate_signals(
@@ -101,7 +114,7 @@ def evaluate_paper_workflow(
     risk = {
         "approved_for_paper": approved,
         "reason": reason,
-        "order_notional": float(quantity) * float(price),
+        "order_notional": order_notional,
     }
     risk["limits_evaluated"] = limits_evaluated
     risk["live_execution"] = False
