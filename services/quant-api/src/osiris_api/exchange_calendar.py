@@ -77,8 +77,11 @@ def _halt_windows(value: Any, day: date, zone: ZoneInfo) -> list[dict[str, str]]
     except (OverflowError, ValueError):
         # Local midnight itself is DST-ambiguous/nonexistent in a few zones;
         # fall back to a UTC-day bound rather than rejecting every halt.
-        window_start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc) - timedelta(days=1)
-        window_end = window_start + timedelta(days=4)
+        try:
+            window_start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc) - timedelta(days=1)
+            window_end = window_start + timedelta(days=4)
+        except OverflowError as exc:
+            raise ValueError("calendar_date_out_of_range") from exc
     parsed = []
     for item in value:
         if not isinstance(item, dict) or set(item) != {"start", "end"}:
@@ -103,7 +106,10 @@ def _local_datetime(day: date, clock: time, zone: ZoneInfo) -> datetime:
         raise ValueError("session_times_must_be_local_wall_times")
     candidate = datetime.combine(day, clock).replace(tzinfo=zone)
     # Reject nonexistent local times (DST spring-forward gaps).
-    roundtrip = candidate.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None)
+    try:
+        roundtrip = candidate.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None)
+    except OverflowError as exc:  # 9999-12-31 local evening -> UTC overflow
+        raise ValueError("calendar_date_out_of_range") from exc
     if roundtrip != candidate.replace(tzinfo=None):
         raise ValueError("session_time_is_nonexistent_due_to_dst")
     if candidate.utcoffset() != candidate.replace(fold=1).utcoffset():
@@ -122,9 +128,11 @@ def normalize_record(record: dict[str, Any]) -> dict[str, Any]:
     venue = _venue(record.get("venue"))
     tz_name = record.get("timezone")
     source = record.get("source", "operator")
-    if not isinstance(source, str) or not source.strip() or len(source) > 200:
+    if not isinstance(source, str) or not source.strip() or len(source) > 200 \
+            or any(ord(c) < 32 or ord(c) == 127 for c in source):
         raise ValueError("invalid_source")
-    if not isinstance(tz_name, str) or not tz_name.strip():
+    if not isinstance(tz_name, str) or not tz_name.strip() \
+            or tz_name != tz_name.strip():
         raise ValueError("invalid_iana_timezone")
     try:
         zone = ZoneInfo(tz_name)
@@ -155,7 +163,10 @@ def normalize_record(record: dict[str, Any]) -> dict[str, Any]:
             # Equal open/close is not a 24-hour session; it is ambiguous.
             raise ValueError("session_close_must_follow_open")
         start_local = _local_datetime(day, start, zone)
-        end_day = day + timedelta(days=1) if end < start else day
+        try:
+            end_day = day + timedelta(days=1) if end < start else day
+        except OverflowError as exc:  # 9999-12-31 overnight: fail closed
+            raise ValueError("calendar_date_out_of_range") from exc
         end_local = _local_datetime(end_day, end, zone)
         start_utc, end_utc = start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc)
         if end_utc <= start_utc:
@@ -274,7 +285,10 @@ class ExchangeCalendarStore:
         # Its previous local session date can therefore be two UTC dates back.
         # Resolve each version's timezone before deciding which dates apply.
         for offset in (-2, -1, 0, 1):
-            probe = (instant + timedelta(days=offset)).date().isoformat()
+            try:
+                probe = (instant + timedelta(days=offset)).date().isoformat()
+            except OverflowError:
+                continue  # year 0001/9999 edge: closed, never a crash
             item = self.get(venue, probe, cutoff)
             if item:
                 zone = ZoneInfo(item["timezone"])
@@ -294,7 +308,10 @@ class ExchangeCalendarStore:
                     open_time = time.fromisoformat(session["open"])
                     close_time = time.fromisoformat(session["close"])
                     start = _local_datetime(local_day, open_time, zone)
-                    end_day = local_day + timedelta(days=1) if close_time < open_time else local_day
+                    try:
+                        end_day = local_day + timedelta(days=1) if close_time < open_time else local_day
+                    except OverflowError:
+                        continue
                     end = _local_datetime(end_day, close_time, zone)
                     start_utc, end_utc = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
                     if start_utc <= instant < end_utc:

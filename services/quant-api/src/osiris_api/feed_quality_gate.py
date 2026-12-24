@@ -61,6 +61,7 @@ def validate_observation(
     if observation.authenticated is not True:
         return reject("unauthenticated")
     if any(not isinstance(value, str) or not value.strip()
+           or value != value.strip() or len(value) > 128
            or any(ord(c) < 32 or ord(c) == 127 for c in value)
            for value in (observation.source, observation.instrument)):
         # Control characters in source/instrument are log/provenance
@@ -74,7 +75,9 @@ def validate_observation(
         return reject("invalid_timestamp_order")
     if previous_event_time is not None and observation.event_time <= previous_event_time:
         return reject("out_of_order")
-    if not _finite_number(max_age_seconds) or max_age_seconds <= 0:
+    # Ceiling matches the HTTP route: an unbounded caller policy would
+    # silently disable the stale check this gate exists to enforce.
+    if not _finite_number(max_age_seconds) or not 0 < max_age_seconds <= 300:
         return reject("invalid_max_age")
     # A recent retrieval cannot make an old price safe for an execution decision.
     # available_time >= event_time above also bounds the availability age.

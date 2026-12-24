@@ -58,7 +58,12 @@ def amihud_with_cache(returns, volumes, ttl: float = 60.0) -> dict:
         if hit is not None and ttl > 0 and now - hit["ts"] < ttl:
             return {"amihud": hit["amihud"], "cached": True,
                     "observations": len(pairs),
+                    "observations_used": hit["used"],
+                    "zero_volume_excluded": len(pairs) - hit["used"],
+                    "coverage": hit["used"] / len(pairs),
                     "live_trading_authorized": False}
+    # Zero-volume days are excluded from Amihud by definition, but never
+    # silently: a mostly-zero-volume series must not read as full coverage.
     vals = [abs(r) / v for r, v in pairs if v > 0]
     result = sum(vals) / len(vals)
     if not math.isfinite(result):
@@ -67,6 +72,9 @@ def amihud_with_cache(returns, volumes, ttl: float = 60.0) -> dict:
         _cache.pop(key, None)
         while len(_cache) >= _MAX_CACHE_ENTRIES:
             _cache.pop(next(iter(_cache)))  # evict oldest
-        _cache[key] = {"amihud": result, "ts": now}
+        _cache[key] = {"amihud": result, "ts": now, "used": len(vals)}
     return {"amihud": result, "cached": False,
-            "observations": len(pairs), "live_trading_authorized": False}
+            "observations": len(pairs), "observations_used": len(vals),
+            "zero_volume_excluded": len(pairs) - len(vals),
+            "coverage": len(vals) / len(pairs),
+            "live_trading_authorized": False}

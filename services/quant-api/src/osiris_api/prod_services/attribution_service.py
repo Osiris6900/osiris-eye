@@ -13,6 +13,8 @@ from ..research_lab.attribution import brinson
 def brinson_multi_period(periods: list) -> dict:
     if not isinstance(periods, (list, tuple)) or not periods:
         raise ValueError("periods required")
+    if len(periods) > 1200:  # 100y of monthly periods; HTTP-reachable bound
+        raise ValueError("too many periods")
     totals = {"allocation": 0.0, "selection": 0.0, "interaction": 0.0}
     detail = []
     for period in periods:
