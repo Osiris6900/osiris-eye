@@ -31,6 +31,13 @@ def psi(base: List[float], cur: List[float], bins: int = 10) -> float:
     lo, hi = min(base + cur), max(base + cur)
     if hi <= lo:
         return 0.0
+    if not math.isfinite(hi - lo):
+        # Pooled range overflows (e.g. -1e308..1e308): width=inf made the
+        # bin index NaN and crashed. PSI is scale-invariant, so rescale.
+        scale = max(abs(lo), abs(hi))
+        base = [v / scale for v in base]
+        cur = [v / scale for v in cur]
+        lo, hi = min(base + cur), max(base + cur)
     width = (hi - lo) / bins
 
     def hist(values):

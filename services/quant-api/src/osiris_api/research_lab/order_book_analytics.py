@@ -58,6 +58,12 @@ def _side(levels, label, *, descending):
     return parsed
 
 
+def _imbalance(bid_depth, ask_depth):
+    scale = max(bid_depth, ask_depth)
+    bid, ask = bid_depth / scale, ask_depth / scale
+    return (bid - ask) / (bid + ask)
+
+
 def _walk(levels, quantity):
     """VWAP to take ``quantity`` from ``levels``; None fields if short."""
     remaining, cost, filled = quantity, 0.0, 0.0
@@ -99,8 +105,11 @@ def evaluate_order_book(bids, asks, *, trade_quantity=None) -> Dict:
     mid = best_bid + spread / 2.0
     # Microprice weights each side's price by the opposite side's size:
     # a heavy bid queue pulls fair value toward the ask.
-    microprice = best_bid + spread * (
-        best_bid_qty / (best_bid_qty + best_ask_qty))
+    # Scale quantities before ratio arithmetic: 1e308 + 1e308 overflows to
+    # inf, which silently pinned microprice to the bid and imbalance to 0.
+    _qscale = max(best_bid_qty, best_ask_qty)
+    _bid_q, _ask_q = best_bid_qty / _qscale, best_ask_qty / _qscale
+    microprice = best_bid + spread * (_bid_q / (_bid_q + _ask_q))
     bid_depth = sum(q for _, q in bid_levels)
     ask_depth = sum(q for _, q in ask_levels)
     bands = []
@@ -127,9 +136,8 @@ def evaluate_order_book(bids, asks, *, trade_quantity=None) -> Dict:
         "spread_bps": spread / mid * 10_000.0,
         "microprice": microprice,
         "microprice_offset_bps": (microprice - mid) / mid * 10_000.0,
-        "top_of_book_imbalance":
-            (best_bid_qty - best_ask_qty) / (best_bid_qty + best_ask_qty),
-        "depth_imbalance": (bid_depth - ask_depth) / (bid_depth + ask_depth),
+        "top_of_book_imbalance": (_bid_q - _ask_q) / (_bid_q + _ask_q),
+        "depth_imbalance": _imbalance(bid_depth, ask_depth),
         "bid_levels": len(bid_levels), "ask_levels": len(ask_levels),
         "bid_depth_quantity": bid_depth, "ask_depth_quantity": ask_depth,
         "bid_depth_value": bid_depth_value,

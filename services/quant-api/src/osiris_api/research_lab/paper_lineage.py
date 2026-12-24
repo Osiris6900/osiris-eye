@@ -14,6 +14,8 @@ pre-existing lineage whose head does not match the recomputed chain is
 a mismatch, never silently overwritten.  Volatile order status is
 excluded so idempotent replays reproduce the identical chain.
 """
+import math
+import re
 from typing import Dict
 
 from .lineage import build_chain, verify_chain
@@ -25,6 +27,24 @@ def _require(condition, field):
 
 
 RECEIPT_SCHEMA = "osiris.receipt-paper-execution.v1"
+PAPER_SCHEMA = "osiris.paper_pipeline.v1"
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _require_sha256(value, field):
+    # A 64-char string is not a digest: "z"*64 / uppercase spellings were
+    # bound into the chain as if they were the bars/payload hash.
+    _require(isinstance(value, str) and _SHA256_RE.fullmatch(value), field)
+
+
+def _require_positive_number(value, field):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        _require(False, field)
+    try:
+        number = float(value)
+    except OverflowError:
+        _require(False, field)
+    _require(math.isfinite(number) and number > 0, field)
 
 
 def _receipt_records(result) -> Dict:
@@ -57,8 +77,7 @@ def _receipt_records(result) -> Dict:
     _require(isinstance(event_id, str) and bool(event_id.strip()),
              "receipt.event_id")
     payload_hash = provenance.get("payload_sha256")
-    _require(isinstance(payload_hash, str) and len(payload_hash) == 64,
-             "observation_provenance.payload_sha256")
+    _require_sha256(payload_hash, "observation_provenance.payload_sha256")
     provider = provenance.get("provider")
     _require(isinstance(provider, str) and bool(provider.strip()),
              "observation_provenance.provider")
@@ -71,6 +90,10 @@ def _receipt_records(result) -> Dict:
              "workflow.paper_order_intent.symbol")
     _require(intent.get("side") in ("BUY", "SELL", "HOLD"),
              "workflow.paper_order_intent.side")
+    _require_positive_number(intent.get("quantity"),
+                             "workflow.paper_order_intent.quantity")
+    _require_positive_number(intent.get("reference_price"),
+                             "workflow.paper_order_intent.reference_price")
     return {
         "source": {
             "id": f"{provider}:{payload_hash}",
@@ -116,8 +139,12 @@ def _receipt_records(result) -> Dict:
 
 def records_from_result(result) -> Dict:
     _require(isinstance(result, dict), "result")
-    if result.get("schema") == RECEIPT_SCHEMA:
+    schema = result.get("schema")
+    if schema == RECEIPT_SCHEMA:
         return _receipt_records(result)
+    # Absent schema is the pre-schema recorded-run shape; a present but
+    # unknown schema must not be laundered through the candle builder.
+    _require(schema is None or schema == PAPER_SCHEMA, "schema")
     market = result.get("market")
     strategy = result.get("strategy")
     workflow = result.get("workflow")
@@ -133,8 +160,13 @@ def records_from_result(result) -> Dict:
     _require(isinstance(decision_time, str) and bool(decision_time.strip()),
              "decision_time")
     bars_hash = market.get("bars_sha256")
-    _require(isinstance(bars_hash, str) and len(bars_hash) == 64,
-             "market.bars_sha256")
+    _require_sha256(bars_hash, "market.bars_sha256")
+    _require(isinstance(result.get("symbol"), str)
+             and bool(result["symbol"].strip()), "symbol")
+    _require(isinstance(strategy.get("id"), str)
+             and bool(strategy["id"].strip()), "strategy.id")
+    _require(strategy.get("side") in ("BUY", "SELL", "HOLD"),
+             "strategy.side")
     risk = workflow.get("risk") if isinstance(workflow.get("risk"), dict) \
         else {}
     # Bind the fill stage to the stable workflow intent, not the order
@@ -143,11 +175,24 @@ def records_from_result(result) -> Dict:
     # order's quantity/price fields but never the intent.
     intent = workflow.get("paper_order_intent") \
         if isinstance(workflow.get("paper_order_intent"), dict) else {}
+    _require_positive_number(intent.get("quantity"),
+                             "workflow.paper_order_intent.quantity")
+    _require_positive_number(intent.get("reference_price"),
+                             "workflow.paper_order_intent.reference_price")
     # #412: when the run carries feed provenance, bind its licence
     # labelling into the hash chain so it cannot be upgraded after the
     # fact. Absent on pre-provenance recorded runs: omitted (not
     # defaulted) so their saved lineage head still verifies on replay.
     feed_provenance = market.get("feed_provenance")
+    # Present-but-malformed provenance was silently omitted, dropping the
+    # licence labelling from the chain instead of failing closed.
+    _require(feed_provenance is None
+             or isinstance(feed_provenance, dict), "market.feed_provenance")
+    if isinstance(feed_provenance, dict):
+        for flag in ("licensed", "relay_to_peers_authorized"):
+            _require(feed_provenance.get(flag) is None
+                     or isinstance(feed_provenance.get(flag), bool),
+                     f"market.feed_provenance.{flag}")
     source = {
         "id": f"{result.get('provider', 'unknown')}:{bars_hash}",
         "timestamp": market.get("observed_at"),

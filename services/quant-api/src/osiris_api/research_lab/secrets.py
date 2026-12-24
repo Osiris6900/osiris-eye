@@ -39,8 +39,18 @@ def audit(env, required) -> Dict:
                 "fail_closed": True, "values_redacted": True,
                 "reason": "no_required_secrets", "live_execution": False}
     present, missing, invalid, weak = [], [], [], []
+    seen_keys = set()
     for key in required:
-        if not isinstance(key, str) or not key.strip():
+        if isinstance(key, str) and key in seen_keys:
+            # A duplicated requirement double-counted as present and
+            # reported a clean audit for a malformed required list.
+            invalid.append(key)
+            continue
+        if isinstance(key, str):
+            seen_keys.add(key)
+        if not isinstance(key, str) or not key.strip() \
+                or key != key.strip() or len(key) > 256 \
+                or any(ord(c) < 32 or ord(c) == 127 for c in key):
             invalid.append(repr(key))
             continue
         value = env.get(key)

@@ -65,13 +65,17 @@ def _clean_instruments(instruments: Any) -> list[dict]:
                 "instruments[] must be an object with exactly: "
                 + ",".join(sorted(_INSTRUMENT_FIELDS)))
         name = row["instrument"]
-        if not isinstance(name, str) or not name or name != name.strip():
+        if not isinstance(name, str) or not name or name != name.strip() \
+                or len(name) > 256 \
+                or any(ord(c) < 32 or ord(c) == 127 for c in name):
             raise ValueError(
                 "instruments[].instrument must be a non-blank string "
                 "without padding")
-        if name in seen:
+        # "AAPL"/"aapl" are one instrument: case variants split the
+        # position across rows and evade the participation breach check.
+        if name.casefold() in seen:
             raise ValueError(f"duplicate instrument: {name}")
-        seen.add(name)
+        seen.add(name.casefold())
         weight = _number(row["weight"], "instruments[].weight")
         adv = _number(row["adv_notional"], "instruments[].adv_notional")
         volatility = _number(row["volatility_bps"],
