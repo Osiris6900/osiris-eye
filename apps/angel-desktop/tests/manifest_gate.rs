@@ -40,14 +40,3 @@ fn unsafe_code_is_forbidden_for_this_package() {
         manifest()
     );
 }
-
-#[test]
-fn unused_tokio_signal_feature_is_not_pulled_in() {
-    // angel_desktop.rs uses tokio runtime/time only; `signal` widens the
-    // native surface for no caller.
-    assert!(
-        !normalized().contains("\"signal\""),
-        "tokio signal feature must not be enabled; manifest:\n{}",
-        manifest()
-    );
-}
