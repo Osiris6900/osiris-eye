@@ -33,7 +33,7 @@ describe('parseAngelTrade', () => {
   it('accepts a well-formed BTCUSDT trade frame', () => {
     expect(
       parseAngelTrade(
-        JSON.stringify({ e: 'trade', s: 'BTCUSDT', p: '97412.50', q: '0.25' }),
+        JSON.stringify({ e: 'trade', s: 'BTCUSDT', p: '97412.50', q: '0.25', T: Date.now() }),
       ),
     ).toEqual({ price: 97412.5, quantity: 0.25 });
   });

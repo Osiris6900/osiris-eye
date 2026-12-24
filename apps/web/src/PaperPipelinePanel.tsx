@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { authorizationHeader } from './dashboardData';
 import { pollWhenVisible } from './visibility';
 import { withRequestTimeout } from './requestTimeout';
+import { readBoundedJson } from './boundedJson';
 
 export type PaperPipelineStatus = {
   mode: 'offline-paper';
@@ -135,7 +136,7 @@ export function PaperPipelinePanel({ authorization = '' }: { authorization?: str
             headers: { Authorization: authorizationHeader(authorization) },
           });
           if (!response.ok) throw new Error('backend unavailable');
-          return parsePaperPipelineStatus(await response.json());
+          return parsePaperPipelineStatus(await readBoundedJson(response));
         }, 12_000, controller.signal);
         if (active) { setStatus(data); setError(''); }
       } catch {

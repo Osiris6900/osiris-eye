@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { authorizationHeader } from './dashboardData';
 import { pollWhenVisible } from './visibility';
 import { withRequestTimeout } from './requestTimeout';
+import { readBoundedJson } from './boundedJson';
 
 export interface SystemStatusRow {
   id: string;
@@ -101,7 +102,7 @@ export function SystemsStatusPanel({ authorization }: { authorization: string })
           });
           if (response.status === 403) throw new Error('Access denied for this role.');
           if (!response.ok) throw new Error('Systems status unavailable');
-          const value = parseSystemsStatus(await response.json());
+          const value = parseSystemsStatus(await readBoundedJson(response));
           if (!value) throw new Error('Systems status unavailable');
           return value;
         }, 12_000, controller.signal);

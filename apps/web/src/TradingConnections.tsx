@@ -3,6 +3,7 @@ import { authorizationHeader, object } from './dashboardData';
 import { connectionDefaults as defaults, keylessProviders as providers, parseConnectionPreferences, type ConnectionPreferences } from './connectionPreferences';
 import './liveTradingSetup.css';
 import { pollWhenVisible } from './visibility';
+import { readBoundedJson } from './boundedJson';
 
 type State = { version: number; preferences: ConnectionPreferences; broker_readiness: string };
 function parseState(value: unknown): State {
@@ -82,7 +83,7 @@ export function TradingConnections({ authorization }: { authorization: string })
         if (response.status === 503) throw new Error('Connection unavailable. Check the server setup and try again.');
         throw new Error('Connection request failed.');
       }
-      const result = await response.json();
+      const result = await readBoundedJson(response);
       if (generation.current !== id || identity.current !== actor || controller.signal.aborted) return;
       if (action === 'test') {
         const data = object(result), stamp = typeof data?.checked_at === 'string' ? Date.parse(data.checked_at) : NaN;

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { authorizationHeader } from './dashboardData';
 import { RequestTimeoutError, withRequestTimeout } from './requestTimeout';
+import { readBoundedJson } from './boundedJson';
 
 export function SecuritySetup({ authorization, onAuthorization }: { authorization: string; onAuthorization: (value: string) => void }) {
   const [seed, setSeed] = useState('');
@@ -47,19 +48,20 @@ export function SecuritySetup({ authorization, onAuthorization }: { authorizatio
           signal, cache: 'no-store',
           headers: { Authorization: header, 'Content-Type': 'application/json' }, body: JSON.stringify(action === 'login' ? { code } : {}) });
         if (!response.ok) throw new Error(`Authentication request failed (${response.status}).`);
-        return response.json();
+        return readBoundedJson(response);
       }, 15_000, controller.signal);
       if (generation.current !== current || controller.signal.aborted) return;
       if (!result || typeof result !== 'object' || Array.isArray(result)) {
         throw new Error('Invalid authentication response.');
       }
-      const expiresSeconds = typeof result.expires_seconds === 'number'
-        && Number.isSafeInteger(result.expires_seconds)
-        && result.expires_seconds > 0 && result.expires_seconds <= 3600
-        ? result.expires_seconds : null;
+      const fields = result as Record<string, unknown>;
+      const expiresSeconds = typeof fields.expires_seconds === 'number'
+        && Number.isSafeInteger(fields.expires_seconds)
+        && fields.expires_seconds > 0 && fields.expires_seconds <= 3600
+        ? fields.expires_seconds : null;
       if (action === 'enroll') {
-        if (typeof result.secret !== 'string' || !/^[A-Z2-7]{32}$/.test(result.secret)) throw new Error('Invalid enrollment response.');
-        const secret = result.secret;
+        if (typeof fields.secret !== 'string' || !/^[A-Z2-7]{32}$/.test(fields.secret)) throw new Error('Invalid enrollment response.');
+        const secret = fields.secret;
         clearSeedExpiry();
         setSeed(secret); setMessage('Add this key to your authenticator app, then enter its current six-digit code.');
         // The setup key must not linger on screen past its validity.
@@ -68,9 +70,9 @@ export function SecuritySetup({ authorization, onAuthorization }: { authorizatio
           setMessage('Authenticator setup key expired. Enroll again for a new key.');
         }, (expiresSeconds ?? 600) * 1000);
       } else if (action === 'login') {
-        if (typeof result.session_token !== 'string' || result.session_token.length < 32 || result.session_token.length > 512 || /\s/.test(result.session_token)) throw new Error('Invalid session response.');
+        if (typeof fields.session_token !== 'string' || fields.session_token.length < 32 || fields.session_token.length > 512 || /\s/.test(fields.session_token)) throw new Error('Invalid session response.');
         clearExpiry();
-        currentAuthorization.current = `Session ${result.session_token}`;
+        currentAuthorization.current = `Session ${fields.session_token}`;
         const session = currentAuthorization.current;
         onAuthorization(session); setSeed(''); setCode('');
         setMessage(`MFA session active for ${Math.max(1, Math.round((expiresSeconds ?? 900) / 60))} minutes. It stays in memory and expires on reload.`);

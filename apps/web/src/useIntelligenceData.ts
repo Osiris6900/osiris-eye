@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { authorizationHeader } from './dashboardData';
 import { pollWhenVisible } from './visibility';
 import { withRequestTimeout } from './requestTimeout';
+import { readBoundedJson } from './boundedJson';
 
 export interface IntelligenceOverview {
   mode: string;
@@ -54,7 +55,7 @@ export function useIntelligenceData(authorization: string) {
           });
           if (response.status === 403) throw new Error('Access denied for this role.');
           if (!response.ok) throw new Error('Intelligence API unavailable');
-          return await response.json() as IntelligenceOverview;
+          return await readBoundedJson(response) as IntelligenceOverview;
         }, 12_000, controller.signal);
         if (active) setState({ identity: authorization, data: result, error: null });
       } catch (err) {

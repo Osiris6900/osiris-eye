@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import './researchWorkspace.css';
 import { authorizationHeader } from './dashboardData';
 import { RequestTimeoutError, withRequestTimeout } from './requestTimeout';
+import { readBoundedJson } from './boundedJson';
 
 type Page = 'Strategy Lab' | 'Backtesting' | 'Reports';
 type Job = { id: string; kind: string; status: string; result: unknown };
@@ -42,7 +43,7 @@ export function ResearchWorkspace({ page, authorization, onAuthorization }: {
           body: body === undefined ? undefined : JSON.stringify(body),
         });
         if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? 'Authorization or an MFA session is required.' : `Backend request failed (${response.status}).`);
-        return response.json();
+        return readBoundedJson(response, 4 * 1024 * 1024);
       }, 30_000, controller.signal);
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid backend response.');
       if (generation.current !== current) return null;

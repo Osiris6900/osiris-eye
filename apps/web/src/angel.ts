@@ -16,7 +16,7 @@ export interface AngelTrade {
 }
 
 /** Strictly validate one public trade frame; anything else is dropped. */
-export function parseAngelTrade(data: unknown): AngelTrade | null {
+export function parseAngelTrade(data: unknown, nowMs: number = Date.now()): AngelTrade | null {
   if (typeof data !== 'string' || data.length > 8192) return null;
   let frame: unknown;
   try {
@@ -25,7 +25,7 @@ export function parseAngelTrade(data: unknown): AngelTrade | null {
     return null;
   }
   if (typeof frame !== 'object' || frame === null) return null;
-  const { e, s, p, q } = frame as Record<string, unknown>;
+  const { e, s, p, q, T } = frame as Record<string, unknown>;
   if (e !== 'trade' || s !== 'BTCUSDT') return null;
   // Binance sends plain decimal strings. Reject coercible non-strings
   // (Number(true) === 1, Number(null) === 0, Number([]) === 0) and
@@ -37,6 +37,11 @@ export function parseAngelTrade(data: unknown): AngelTrade | null {
   const price = decimal(p);
   const quantity = decimal(q);
   if (price === null || quantity === null) return null;
+  // Freshness is anchored on the trade time (T), not arrival: a
+  // replayed/delayed frame must not render as a live price or reset
+  // the stale clock. Binance trade frames always carry T (epoch ms).
+  if (typeof T !== 'number' || !Number.isSafeInteger(T) || T <= 0
+      || !Number.isFinite(nowMs) || T > nowMs + 5000 || nowMs - T > 30_000) return null;
   if (!Number.isFinite(price) || price <= 0) return null;
   if (!Number.isFinite(quantity) || quantity < 0) return null;
   return { price, quantity };

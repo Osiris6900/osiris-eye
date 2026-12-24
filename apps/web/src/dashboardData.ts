@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { parseConnectionPreferences, type ConnectionPreferences } from './connectionPreferences';
 import { pollWhenVisible } from './visibility';
+import { MAX_BARS_JSON_BYTES, readBoundedJson } from './boundedJson';
 
 export type Row = Record<string, unknown>;
 export type Provider = { provider: string; mode: string; available: boolean; supported_asset_classes: string[] };
@@ -234,7 +235,8 @@ export async function readApi(path: string, authorization: string, signal: Abort
     if (response.status === 503) throw new Error('Backend or data source unavailable.');
     throw new Error(`Backend request failed (${response.status}).`);
   }
-  return response.json();
+  // Bounded body: bars history may be large, but never unbounded.
+  return readBoundedJson(response, MAX_BARS_JSON_BYTES);
 }
 
 export function useDashboard(authorization: string) {

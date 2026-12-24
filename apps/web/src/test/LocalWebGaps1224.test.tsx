@@ -60,7 +60,7 @@ it('angel trade frames reject coercible non-decimal price/quantity', () => {
     expect(parseAngelTrade(JSON.stringify(frame))).toBeNull();
   }
   expect(parseAngelTrade(JSON.stringify(
-    { e: 'trade', s: 'BTCUSDT', p: '10.5', q: '0' }))).toEqual({ price: 10.5, quantity: 0 });
+    { e: 'trade', s: 'BTCUSDT', p: '10.5', q: '0', T: Date.now() }))).toEqual({ price: 10.5, quantity: 0 });
 });
 
 function systemsPayload(overrides: Record<string, unknown> = {}) {
