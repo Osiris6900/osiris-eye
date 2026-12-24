@@ -40,6 +40,46 @@ _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _SOURCES = ("synthetic", "local", "external_attestation")
 
 
+def _is_filler_hex(value) -> bool:
+    """Repeated-block hex (``aaaa…``, ``abab…``, ``0123…abcdef`` x4) is
+    template filler, never a real artifact SHA-256; it must not carry a
+    track to ``evidenced``/``close_ready`` (same rule as the release
+    signoff checkers)."""
+    return isinstance(value, str) and bool(value) and any(
+        value == (value[:period] * (len(value) // period + 1))[:len(value)]
+        for period in range(1, len(value) // 2 + 1))
+
+
+def _fingerprintable(value, _depth=0, _budget=None):
+    """Bounded JSON-safe copy for the evidence fingerprint.
+
+    Raw ``json.dumps(evidence, default=str)`` crashes on a >4300-digit
+    int (int_max_str_digits) instead of returning a blocked verdict, and
+    an unbounded evidence tree is a memory/CPU sink. Huge ints, deep or
+    oversized structures and non-JSON values become explicit markers;
+    the verdict itself is computed from the original evidence."""
+    if _budget is None:
+        _budget = [100_000]
+    _budget[0] -= 1
+    if _budget[0] < 0 or _depth > 32:
+        return "<truncated>"
+    if isinstance(value, dict):
+        return {str(k)[:256]: _fingerprintable(v, _depth + 1, _budget)
+                for k, v in list(value.items())[:10_000]}
+    if isinstance(value, (list, tuple)):
+        return [_fingerprintable(v, _depth + 1, _budget)
+                for v in value[:10_000]]
+    if isinstance(value, bool) or value is None \
+            or isinstance(value, float):
+        return value if not isinstance(value, float) \
+            or math.isfinite(value) else "<non-finite>"
+    if isinstance(value, int):
+        return value if value.bit_length() <= 1024 else "<huge-int>"
+    if isinstance(value, str):
+        return value[:4096]
+    return f"<{type(value).__name__}>"
+
+
 def _num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) \
         and _finite(v)
@@ -53,7 +93,8 @@ def _track_blockers(track, ev, max_age):
     if ev.get("live_trading_authorized") is not False:
         b.append("live_trading_not_explicitly_disabled")
     digest = ev.get("artifact_sha256")
-    if not isinstance(digest, str) or not _HEX64.match(digest):
+    if not isinstance(digest, str) or not _HEX64.fullmatch(digest) \
+            or _is_filler_hex(digest):
         b.append("artifact_digest_missing_or_malformed")
     age = ev.get("age_seconds")
     if not _num(age) or age < 0 or age > max_age:
@@ -141,7 +182,7 @@ def evaluate_epic_412(evidence, *, max_age_seconds=86400) -> Dict:
         verdicts[track] = {"status": "blocked" if blockers else "evidenced",
                            "blockers": blockers}
     for digest, tracks in digests.items():
-        if len(tracks) > 1 and _HEX64.match(digest):
+        if len(tracks) > 1 and _HEX64.fullmatch(digest):
             for track in tracks:
                 verdicts[track]["blockers"].append(
                     "artifact_digest_reused_across_tracks")
@@ -153,7 +194,7 @@ def evaluate_epic_412(evidence, *, max_age_seconds=86400) -> Dict:
         all_blockers.append(f"unrecognised_tracks:{','.join(extra)}")
     close_ready = not all_blockers
     fingerprint = hashlib.sha256(json.dumps(
-        evidence, sort_keys=True, default=str).encode()).hexdigest()
+        _fingerprintable(evidence), sort_keys=True).encode()).hexdigest()
     return {"issue": 412, "tracks": verdicts, "blockers": all_blockers,
             "close_ready": close_ready,
             "evidenced_tracks": sum(

@@ -50,7 +50,7 @@ _TOKEN_SPLIT_RE = re.compile(r"[/._\-+]")
 def is_pinned_version(version) -> bool:
     """True only for an immutable-looking, log-safe version string."""
     if not isinstance(version, str) \
-            or _VERSION_RE.match(version) is None \
+            or _VERSION_RE.fullmatch(version) is None \
             or "*" in version or ".." in version:
         return False
     # Empty token == leading/trailing/doubled separator (v1/, v1//v2,
@@ -65,7 +65,7 @@ def is_pinned_version(version) -> bool:
 
 def is_valid_identifier(value) -> bool:
     """True only for a bounded, whitespace/control-free identifier."""
-    return isinstance(value, str) and _IDENT_RE.match(value) is not None
+    return isinstance(value, str) and _IDENT_RE.fullmatch(value) is not None
 
 
 def _clean(value, validator) -> Optional[str]:

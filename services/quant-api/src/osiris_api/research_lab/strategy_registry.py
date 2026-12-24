@@ -55,7 +55,7 @@ _MAX_REASON = 512
 def _is_digest(value) -> bool:
     # The all-zero digest is the genesis/null sentinel, never evidence
     # of a real artifact, backtest or shadow run.
-    return (isinstance(value, str) and _SHA256_RE.match(value) is not None
+    return (isinstance(value, str) and _SHA256_RE.fullmatch(value) is not None
             and value != _GENESIS)
 
 
@@ -154,12 +154,12 @@ def _entry_schema_ok(entry) -> bool:
             lifecycle.is_valid_identifier(entry["actor"]):
         return False
     if not isinstance(entry["reason"], str) \
-            or _REASON_RE.match(entry["reason"]) is None:
+            or _REASON_RE.fullmatch(entry["reason"]) is None:
         return False
     if not isinstance(entry["prev_hash"], str) \
-            or _SHA256_RE.match(entry["prev_hash"]) is None \
+            or _SHA256_RE.fullmatch(entry["prev_hash"]) is None \
             or not isinstance(entry["entry_hash"], str) \
-            or _SHA256_RE.match(entry["entry_hash"]) is None:
+            or _SHA256_RE.fullmatch(entry["entry_hash"]) is None:
         return False
     return _detail_schema_ok(entry["action"], entry["detail"])
 
