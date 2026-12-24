@@ -11,6 +11,7 @@ mod announcement;
 mod net_guard;
 
 use osiris_p2p_node::revocation::{apply_synced_revocation, apply_synced_revocations, decode_sync_message_bytes, RevocationRegistry, RevocationSyncMessage, SignedRevocationRecord, SyncedRevocation};
+use osiris_p2p_node::env_config::optional_env_path;
 use osiris_p2p_node::identity_file::{read_private_file, write_new_private_file};
 use rejection_log::RejectionLogThrottle;
 use osiris_p2p_node::e2ee::{create_key_binding, decrypt_for_recipient, screen_encrypted_envelope, verify_key_binding, TransportKeyPair};
@@ -1724,8 +1725,7 @@ fn write_node_identity(path: &PathBuf) -> Result<identity::Keypair, Box<dyn Erro
 }
 
 fn load_or_create_identity() -> Result<identity::Keypair, Box<dyn Error>> {
-    let path = env::var_os("OSIRIS_NODE_KEY")
-        .map(PathBuf::from)
+    let path = optional_env_path("OSIRIS_NODE_KEY")?
         .unwrap_or_else(|| PathBuf::from(".osiris-node-key"));
     let rotate = match env::var("OSIRIS_ROTATE_NODE_KEY") {
         Ok(value) if value == "1" => true,
@@ -1774,8 +1774,7 @@ fn load_or_create_identity() -> Result<identity::Keypair, Box<dyn Error>> {
 
 
 fn load_or_create_transport_key() -> Result<TransportKeyPair, Box<dyn Error>> {
-    let path = env::var_os("OSIRIS_TRANSPORT_KEY")
-        .map(PathBuf::from)
+    let path = optional_env_path("OSIRIS_TRANSPORT_KEY")?
         .unwrap_or_else(|| PathBuf::from(".osiris-transport-key"));
     if path.exists() {
         // read_private_file refuses group/other-readable key files;
@@ -2544,7 +2543,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     )?;
     // Opt-in durable prepublication queue: only definitely-unsent attempts
     // are ever retried; accepted or ambiguous sends are completed or held.
-    let outbound_queue_path = env::var_os("OSIRIS_P2P_OUTBOUND_DB").map(PathBuf::from);
+    let outbound_queue_path = optional_env_path("OSIRIS_P2P_OUTBOUND_DB")?;
     if outbound_queue_path.is_some() && (!e2ee_enabled || max_observation_age.is_none()) {
         return Err("OSIRIS_P2P_OUTBOUND_DB requires E2EE and an explicit observation freshness limit".into());
     }
@@ -2761,8 +2760,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut revoked_peer_set = parse_revoked_peers(read_peer_setting("OSIRIS_REVOKED_PEERS")?.as_deref())?
         .unwrap_or_default();
     let authority_key = read_peer_setting("OSIRIS_REVOCATION_AUTHORITY_PUBLIC_KEY")?;
-    let registry_path = env::var_os("OSIRIS_REVOCATION_REGISTRY")
-        .map(PathBuf::from)
+    let registry_path = optional_env_path("OSIRIS_REVOCATION_REGISTRY")?
         .unwrap_or_else(|| PathBuf::from(".osiris-revocations.json"));
     let mut revocation_registry = if let Some(authority_key) = authority_key {
         let registry = RevocationRegistry::open(registry_path.clone(), authority_key)?;
@@ -2796,18 +2794,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         peer_trust.quarantined_peers().len(),
         if peer_trust_durable { "durable" } else { "memory_only" },
     );
-    let replay_path = env::var_os("OSIRIS_REPLAY_CACHE")
-        .map(PathBuf::from)
+    let replay_path = optional_env_path("OSIRIS_REPLAY_CACHE")?
         .unwrap_or_else(|| PathBuf::from(".osiris-replay-cache"));
     let mut replay_guard = ReplayGuard::open(replay_path.clone())?;
-    let peer_key_store_path = env::var_os("OSIRIS_PEER_KEY_STORE")
-        .map(PathBuf::from)
+    let peer_key_store_path = optional_env_path("OSIRIS_PEER_KEY_STORE")?
         .unwrap_or_else(|| PathBuf::from(".osiris-peer-keys.sqlite3"));
     let mut peer_key_store = PeerKeyStore::open(peer_key_store_path.clone())?;
     emit!("peer_key_store=loaded bindings={} path={}", peer_key_store.len()?, peer_key_store_path.display());
     // Durable peer cache: restart-proof rejoin without any fixed bootstrap.
-    let peer_cache_path = env::var_os("OSIRIS_PEER_CACHE")
-        .map(PathBuf::from)
+    let peer_cache_path = optional_env_path("OSIRIS_PEER_CACHE")?
         .unwrap_or_else(|| PathBuf::from(".osiris-peer-cache.sqlite3"));
     let peer_cache_max_age_secs = parse_interval_secs(
         read_peer_setting("OSIRIS_PEER_CACHE_MAX_AGE_SECS")?.as_deref(),

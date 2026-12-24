@@ -2,6 +2,7 @@
 //! Not anti-forensics, self-modifying code, or an identity rotation protocol.
 //! Outbound/logged headers go through `header_hygiene` (credential
 //! redaction + injection rejection); hygiene only, no identity spoofing.
+use osiris_p2p_node::env_config::optional_env;
 use osiris_p2p_node::header_hygiene::{headers_are_clean, sanitize_headers};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -30,11 +31,13 @@ fn diagnostic_headers(cycle: u64) -> Vec<(String, String)> {
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("OSIRIS Poltergeist: auditable heartbeat / diagnostics");
     let mut cycle = 0_u64;
-    let seed = std::env::var("OSIRIS_HEARTBEAT_SEED")
-        .unwrap_or_else(|_| "osiris-local-diagnostic".to_string());
+    // A set-but-non-Unicode seed must not silently become the
+    // well-known default fingerprint seed.
+    let seed = optional_env("OSIRIS_HEARTBEAT_SEED")?
+        .unwrap_or_else(|| "osiris-local-diagnostic".to_string());
     loop {
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs()).unwrap_or_default();
@@ -45,7 +48,7 @@ async fn main() {
         let wait = Duration::from_secs(interval_secs(cycle));
         cycle = cycle.wrapping_add(1);
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => { println!("heartbeat stopped"); break; }
+            _ = tokio::signal::ctrl_c() => { println!("heartbeat stopped"); return Ok(()); }
             _ = tokio::time::sleep(wait) => {}
         }
     }

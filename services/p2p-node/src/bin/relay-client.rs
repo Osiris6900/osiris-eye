@@ -8,6 +8,7 @@ use libp2p::{
     swarm::{Config, NetworkBehaviour, Swarm, SwarmEvent},
     tcp, yamux, PeerId,
 };
+use osiris_p2p_node::env_config::{optional_env, optional_env_path};
 use osiris_p2p_node::identity_file::{read_private_file, write_new_private_file};
 use osiris_p2p_node::nat_traversal::{parse_relay_endpoint, RelayRecovery};
 use tokio::time::Instant;
@@ -16,8 +17,7 @@ const TOPIC: &str = "osiris/observations/1";
 
 fn load_or_create_identity(role: &str) -> Result<identity::Keypair, Box<dyn Error>> {
     let default_name = format!(".osiris-relay-{role}-key");
-    let path = env::var_os("OSIRIS_RELAY_CLIENT_KEY")
-        .map(PathBuf::from)
+    let path = optional_env_path("OSIRIS_RELAY_CLIENT_KEY")?
         .unwrap_or_else(|| PathBuf::from(default_name));
 
     if path.exists() {
@@ -172,7 +172,9 @@ struct Behaviour {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let role = env::var("OSIRIS_RELAY_CLIENT_ROLE").unwrap_or_else(|_| "receiver".into());
+    // A set-but-invalid role must not silently become "receiver".
+    let role = optional_env("OSIRIS_RELAY_CLIENT_ROLE")?
+        .unwrap_or_else(|| "receiver".into());
     if role != "receiver" && role != "sender" {
         return Err("OSIRIS_RELAY_CLIENT_ROLE must be receiver or sender".into());
     }
@@ -242,7 +244,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let timeout = parse_timeout_secs(
-        env::var("OSIRIS_RELAY_CLIENT_TIMEOUT_SECS").ok().as_deref(),
+        optional_env("OSIRIS_RELAY_CLIENT_TIMEOUT_SECS")?.as_deref(),
     )?;
     let deadline = timeout.map(|limit| Instant::now() + limit);
     emit!(
