@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Issue-close readiness checker: which open issues may honestly close?
 
-Code for the 33 open issues below has largely merged (speed rounds
-#716-#750), but every issue still has acceptance items that only external
-evidence can satisfy: a genuine independent second host, an independent
+Code for the 32 open issues below has largely merged (speed rounds
+#716-#750 and later), but every issue still has acceptance items that
+only external evidence can satisfy: a genuine independent second host, an independent
 reviewer, a vendor licence, an owner signoff, or a real deployment. This
 checker is the automation for the day that evidence arrives:
 
@@ -24,7 +24,7 @@ checker is the automation for the day that evidence arrives:
 
 PAPER-ONLY: ``live_trading_authorized`` stays false. Evidence claiming
 live trading is authorized is rejected, never honoured. With no evidence
-present the honest result is 0/33 close-ready.
+present the honest result is 0/32 close-ready.
 
 Exit codes:
     0  scan completed (any number of issues may be close-ready)
@@ -71,9 +71,11 @@ def _issue(title: str, merged: str, items: list[dict]) -> dict:
     return {"title": title, "merged_code_summary": merged, "items": items}
 
 
-# Registry of the 33 issues open at main 9e27ff0 (after merged PRs
-# #716-#750). Summaries name merged work only; nothing here claims the
-# external acceptance in "items" has happened.
+# Registry of the 32 issues open at main d501b11 (after merged PR
+# #887). Closed issue #380 was pruned on 2026-12-24 so the checker
+# denominator matches the live open-issue set; pruning claims nothing
+# about any remaining issue. Summaries name merged work only; nothing
+# here claims the external acceptance in "items" has happened.
 REGISTRY: dict[int, dict] = {
     415: _issue(
         "Advanced R&D: distributed/federated AI, causal research, adversarial simulation, agents, marketplace, acceleration, zero trust, lineage, formal methods",
@@ -184,11 +186,6 @@ REGISTRY: dict[int, dict] = {
         "Strategy lifecycle code merged (#728, #747).",
         [_item("lifecycle-acceptance", "owner_signoff", _OWNER),
          _item("strategy-governance-review", "independent_reviewer", _REVIEW)]),
-    380: _issue(
-        "[Platform hardening] Security verification",
-        "Security hardening merged (#722, #743, unwrap-to-zero rounds, #736 attestation). Internal review found 0 new Critical/High; that is not an external review.",
-        [_item("external-security-review", "independent_reviewer", _REVIEW),
-         _item("security-acceptance", "owner_signoff", _OWNER)]),
     379: _issue(
         "[Platform hardening] Disaster recovery automation",
         "DR automation merged (#731 drill, #734 restore guards, #737 relay/DR CI); drills so far are single-host.",

@@ -2,7 +2,7 @@
 
 Evidence fixtures here are synthetic test data built in a temp dir; they
 are never written to docs/external-evidence/ and claim nothing about the
-real issues. The honest production state remains 0/33 close-ready until
+real issues. The honest production state remains 0/32 close-ready until
 real external evidence arrives.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ import issue_close_readiness as readiness
 
 EXPECTED_ISSUES = {
     415, 414, 413, 409, 405, 400, 399, 397, 396, 395, 394, 393, 392,
-    391, 389, 388, 386, 384, 383, 382, 381, 380, 379, 378, 377, 374,
+    391, 389, 388, 386, 384, 383, 382, 381, 379, 378, 377, 374,
     373, 371, 370, 369, 366, 348, 323,
 }
 TODAY = date(2026, 12, 22)
@@ -82,9 +82,24 @@ def write_evidence(directory: Path, number: int, mutate=None) -> Path:
 
 
 class RegistryTests(unittest.TestCase):
-    def test_registry_covers_exactly_the_33_open_issues(self):
+    def test_registry_covers_exactly_the_32_open_issues(self):
         self.assertEqual(set(readiness.REGISTRY), EXPECTED_ISSUES)
-        self.assertEqual(len(readiness.REGISTRY), 33)
+        self.assertEqual(len(readiness.REGISTRY), 32)
+
+    def test_closed_issue_380_is_pruned_from_registry(self):
+        # #380 closed on GitHub; the registry must track only the 32
+        # live open issues, so --issue 380 is unknown (exit 2) and a
+        # stray 380.json evidence file is unrecognized, never counted.
+        self.assertNotIn(380, readiness.REGISTRY)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "380.json").write_text("{}", encoding="utf-8")
+            report = readiness.scan(directory, today=TODAY)
+            self.assertEqual(report["issues_total"], 32)
+            self.assertEqual(report["unrecognized_files"], ["380.json"])
+            self.assertEqual(
+                readiness.main(["--evidence-dir", tmp,
+                                "--issue", "380"]), 2)
 
     def test_every_issue_has_summary_and_external_items(self):
         for number, spec in readiness.REGISTRY.items():
@@ -101,10 +116,10 @@ class RegistryTests(unittest.TestCase):
 
 
 class ScanTests(unittest.TestCase):
-    def test_no_evidence_means_zero_of_33_close_ready(self):
+    def test_no_evidence_means_zero_of_32_close_ready(self):
         with tempfile.TemporaryDirectory() as tmp:
             report = readiness.scan(Path(tmp), today=TODAY)
-        self.assertEqual(report["issues_total"], 33)
+        self.assertEqual(report["issues_total"], 32)
         self.assertEqual(report["close_ready_count"], 0)
         self.assertFalse(report["live_trading_authorized"])
         for result in report["issues"]:
@@ -132,7 +147,7 @@ class ScanTests(unittest.TestCase):
             for number in EXPECTED_ISSUES:
                 write_evidence(directory, number)
             report = readiness.scan(directory, today=TODAY)
-        self.assertEqual(report["close_ready_count"], 33)
+        self.assertEqual(report["close_ready_count"], 32)
 
     def _reasons(self, number, mutate):
         with tempfile.TemporaryDirectory() as tmp:
