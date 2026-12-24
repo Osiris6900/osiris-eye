@@ -17,7 +17,7 @@
 //! Alpaca paper origin, and `live_trading_authorized` stays false.
 
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// The one and only broker origin. Not configurable, paper only.
@@ -26,6 +26,13 @@ pub const APPROVAL_SCHEMA: &str = "osiris.paper-broker-approval.v1";
 /// Approval tokens are short-lived operator grants, not standing
 /// permission: issuance refuses expiries more than a day out.
 pub const MAX_TOKEN_LIFETIME_SECONDS: i64 = 86_400;
+/// Credential files hold two short lines; anything larger is invalid
+/// and must be refused without first allocating it whole.
+const MAX_CREDENTIAL_BYTES: u64 = 4096;
+/// One consumed-token ledger line is `token_id fingerprint now`
+/// (~145 bytes). Lines beyond this are corrupt: the scan fails
+/// closed instead of skipping a line that might record consumption.
+const MAX_LEDGER_LINE_BYTES: usize = 512;
 
 // ------------------------------------------------------------------
 // SHA-256 (FIPS 180-4) + HMAC (RFC 2104), std-only. The risk kernel
@@ -180,18 +187,29 @@ fn credential_value_ok(value: &str) -> bool {
 /// the file must not be group/world accessible. Any problem is a
 /// stable reason string, never a partial credential.
 pub fn load_credential(path: &Path) -> Result<PaperCredential, &'static str> {
+    // Regular-file check on every platform (a FIFO/device must never
+    // be read as a credential), permission check on Unix, then a
+    // bounded read: checking the length after read_to_string would
+    // allocate an arbitrarily large substituted file first.
+    let metadata = std::fs::metadata(path).map_err(|_| "paper_credential_unavailable")?;
+    if !metadata.is_file() {
+        return Err("paper_credential_permissions_refused");
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let metadata = std::fs::metadata(path).map_err(|_| "paper_credential_unavailable")?;
-        if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        if metadata.permissions().mode() & 0o077 != 0 {
             return Err("paper_credential_permissions_refused");
         }
     }
-    let text = std::fs::read_to_string(path).map_err(|_| "paper_credential_unavailable")?;
-    if text.len() > 4096 {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_CREDENTIAL_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|_| "paper_credential_unavailable")?;
+    if bytes.len() as u64 > MAX_CREDENTIAL_BYTES {
         return Err("paper_credential_invalid");
     }
+    let text = String::from_utf8(bytes).map_err(|_| "paper_credential_unavailable")?;
     let mut key: Option<String> = None;
     let mut secret: Option<String> = None;
     for line in text.lines() {
@@ -336,15 +354,18 @@ pub fn consume_token(
         return Err("approval_token_ledger_unavailable");
     };
     let result = (|| {
-        let existing = match std::fs::read_to_string(&ledger) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // Stream the ledger line by line with a per-line bound: it
+        // grows with every consumed token, so reading it whole made
+        // each consumption allocate the entire history, and one
+        // corrupt oversized line could exhaust memory. A line that
+        // cannot be scanned fails closed (never skipped: it might
+        // be the record proving this token was already consumed).
+        let consumed = match std::fs::File::open(&ledger) {
+            Ok(file) => ledger_contains_token(file, &token.token_id)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(_) => return Err("approval_token_ledger_unavailable"),
         };
-        if existing
-            .lines()
-            .any(|line| line.split_whitespace().next() == Some(token.token_id.as_str()))
-        {
+        if consumed {
             return Err("approval_token_already_consumed");
         }
         let mut file = OpenOptions::new()
@@ -360,6 +381,31 @@ pub fn consume_token(
     })();
     let _ = std::fs::remove_file(&lock_path);
     result
+}
+
+
+/// Bounded streaming scan of the consumed-token ledger. Any line
+/// that is oversized or not UTF-8 is an error, not a skip.
+fn ledger_contains_token(file: std::fs::File, token_id: &str) -> Result<bool, &'static str> {
+    let mut reader = BufReader::new(file);
+    loop {
+        let mut line = Vec::new();
+        let read = (&mut reader)
+            .take(MAX_LEDGER_LINE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut line)
+            .map_err(|_| "approval_token_ledger_unavailable")?;
+        if read == 0 {
+            return Ok(false);
+        }
+        if line.len() > MAX_LEDGER_LINE_BYTES && line.last() != Some(&b'\n') {
+            return Err("approval_token_ledger_unavailable");
+        }
+        let text = std::str::from_utf8(&line)
+            .map_err(|_| "approval_token_ledger_unavailable")?;
+        if text.split_whitespace().next() == Some(token_id) {
+            return Ok(true);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -504,4 +550,66 @@ mod tests {
         assert_eq!(load_credential(&path).map(|_| ()), Err("paper_credential_invalid"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn oversized_credential_and_corrupt_ledger_fail_closed() {
+        let dir = temp_state("bounded-reads");
+        let path = dir.join("paper-credential.txt");
+        // Valid shape padded past the cap with a comment: refused as
+        // invalid without needing the whole file in memory.
+        let mut body = String::from("key=PKTESTKEY123456\n");
+        body.push_str(&format!("#{}", "x".repeat(8192)));
+        std::fs::write(&path, body).expect("write oversized");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod");
+        }
+        assert_eq!(
+            load_credential(&path).map(|_| ()),
+            Err("paper_credential_invalid")
+        );
+        // A directory is not a credential file on any platform.
+        assert_eq!(
+            load_credential(&dir).map(|_| ()),
+            Err("paper_credential_permissions_refused")
+        );
+
+        // Corrupt ledger: one oversized line must fail closed, not
+        // be skipped (skipping could re-admit a consumed token).
+        let cred = credential();
+        let fingerprint = "a".repeat(64);
+        let token = issue_token(
+            &cred,
+            &fingerprint,
+            2_000,
+            "0123456789abcdef0123456789abcdef",
+            1_000,
+        )
+        .expect("issue");
+        std::fs::write(
+            consumed_ledger_path(&dir),
+            format!("{}\n", "x".repeat(MAX_LEDGER_LINE_BYTES * 4)),
+        )
+        .expect("write ledger");
+        assert_eq!(
+            consume_token(&cred, &dir, &token, &fingerprint, 1_500),
+            Err("approval_token_ledger_unavailable")
+        );
+        // Non-UTF-8 ledger bytes also fail closed.
+        std::fs::write(consumed_ledger_path(&dir), [0xff, 0xfe, b'\n']).expect("write ledger");
+        assert_eq!(
+            consume_token(&cred, &dir, &token, &fingerprint, 1_500),
+            Err("approval_token_ledger_unavailable")
+        );
+        // A well-formed ledger recording another token still admits.
+        std::fs::write(
+            consumed_ledger_path(&dir),
+            format!("{} {} 1000\n", "b".repeat(64), fingerprint),
+        )
+        .expect("write ledger");
+        assert_eq!(consume_token(&cred, &dir, &token, &fingerprint, 1_500), Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
