@@ -14,6 +14,46 @@ import math
 from pathlib import Path
 import re
 
+MAX_EVIDENCE_BYTES = 10_485_760
+
+
+def _unique_object(pairs):
+    # Duplicate JSON keys must not launder a failing field into a passing
+    # one (json.loads silently keeps the last value).
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _loads_evidence(raw: bytes):
+    if len(raw) > MAX_EVIDENCE_BYTES:
+        raise ValueError("evidence file too large")
+    return json.loads(raw, object_pairs_hook=_unique_object,
+                      parse_constant=_reject_constant)
+
+
+def _load_evidence(path):
+    # Bounded read: never materialise an unbounded evidence file.
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_EVIDENCE_BYTES + 1)
+    return _loads_evidence(raw)
+
+
+def _sha256_file(path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _finite(value) -> bool:
     """math.isfinite that never crashes: a huge int (e.g. 10**400 from
     JSON) is invalid evidence/input, not an OverflowError traceback."""
@@ -216,7 +256,7 @@ def main() -> int:
         file = args.directory / f"capacity-{peers}.json"
         if file.is_file():
             try:
-                reports[peers] = json.loads(file.read_text(encoding="utf-8"))
+                reports[peers] = _load_evidence(file)
                 files.append(file)
             except (OSError, ValueError):
                 reports[peers] = None
@@ -229,8 +269,7 @@ def main() -> int:
     if result["passed_offline_consistency"] and args.write_manifest:
         args.write_manifest.write_text(
             "".join(
-                f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
-                for path in sorted(files)
+                f"{_sha256_file(path)}  {path.name}\n" for path in sorted(files)
             ),
             encoding="utf-8",
         )

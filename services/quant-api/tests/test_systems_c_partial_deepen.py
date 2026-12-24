@@ -197,3 +197,10 @@ def test_alert_policy_flap_suppression():
 def test_alert_policy_rejects_malformed(events, kw):
     with pytest.raises(ValueError):
         alert_policy.decide_alerts(events, now=NOW, **kw)
+
+
+def test_calibration_complex_outcome_is_value_error_not_type_error():
+    from decimal import Decimal
+    for bad in (complex(1, 0), complex(0, 0), Decimal(1), "1", None):
+        with pytest.raises(ValueError):
+            signal_calibration.evaluate_calibration([0.5], [bad])

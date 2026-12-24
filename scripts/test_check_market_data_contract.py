@@ -39,4 +39,33 @@ class HugeIntCheckerTests(unittest.TestCase):
         self.assertFalse(check_integrated_paper_release._finite(self.HUGE))
         with self.assertRaises(ValueError):
             check_p2p_load_acceptance._number(self.HUGE, "x")
+
+class CanonicalPriceTests(unittest.TestCase):
+    def test_noncanonical_or_huge_exponent_price_rejected(self):
+        for price in ("1e999999", "1e-999999", "1_000", " 1.25", "+1.25",
+                      "01.25", "1.25 ", True, 10 ** 40, float("inf")):
+            row = MarketDataTests().row(); row["price"] = price
+            with self.subTest(price=price):
+                self.assertTrue(validate([row]))
+
+    def test_credible_prices_still_pass(self):
+        for price in ("0.00000001", "123456.78", "1e6", 42, 1.5):
+            row = MarketDataTests().row(); row["price"] = price
+            with self.subTest(price=price):
+                self.assertEqual(validate([row]), [])
+
+    def test_duplicate_key_and_oversize_evidence_rejected(self):
+        import tempfile
+        from pathlib import Path
+        from check_market_data_contract import _load_evidence, MAX_EVIDENCE_BYTES
+        with tempfile.TemporaryDirectory() as tmp:
+            dup = Path(tmp) / "dup.json"
+            dup.write_text('[{"price": "1", "price": "2"}]')
+            with self.assertRaises(ValueError):
+                _load_evidence(dup)
+            big = Path(tmp) / "big.json"
+            big.write_bytes(b" " * (MAX_EVIDENCE_BYTES + 1))
+            with self.assertRaises(ValueError):
+                _load_evidence(big)
+
 if __name__=="__main__": unittest.main()
