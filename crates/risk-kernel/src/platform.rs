@@ -194,14 +194,18 @@ pub fn strategy_transition(state:&str,target:&str,backtest:bool,risk:bool) -> (b
     (true,"ok")
 }
 pub fn clock_evaluate(offset_ms:f64,max_ms:f64) -> (&'static str,bool) {
+    // Cap the caller-supplied limit (Python default 250ms): an
+    // unbounded max_ms would judge any offset healthy.
     let healthy=offset_ms.is_finite() && max_ms.is_finite() && max_ms>0.0
-        && offset_ms.abs()<=max_ms;
+        && max_ms<=60_000.0 && offset_ms.abs()<=max_ms;
     (if healthy{"healthy"}else{"degraded"},!healthy)
 }
 pub fn quality_score(values:&[f64],fresh:&[bool],z:usize) -> bool {
     // Freshness must cover every value; a single fresh flag previously
     // vouched for arbitrarily many values of unknown freshness.
-    if values.is_empty() || fresh.len()!=values.len() || z==0
+    // Cap z (cf. ocean_anomaly 1..=10): z=usize::MAX made every
+    // outlier check un-fireable and read contaminated data as quality.
+    if values.is_empty() || fresh.len()!=values.len() || !(1..=10).contains(&z)
         || values.iter().any(|v| !v.is_finite()){return false;}
     let mean=values.iter().sum::<f64>()/values.len() as f64;
     let var=values.iter().map(|v|(v-mean).powi(2)).sum::<f64>()/values.len() as f64;
@@ -396,6 +400,16 @@ mod tests {
         assert!(super::brinson(&bm(&[("A",0.5)]),&bm(&[("A",1.0)]),&bm(&[("A",0.1)]),&bm(&[("A",0.08)])).0.is_nan());}
     #[test] fn es_overflow_fails_closed(){
         assert!(historical_es(&[-1e308,-1e308,-1e308],0.5).is_none());}
+    #[test] fn unbounded_thresholds_cannot_suppress_checks(){
+        // z=usize::MAX previously made outlier checks un-fireable.
+        let mut v=[1.0;10]; v[9]=1000.0;
+        assert!(!quality_score(&v,&[true;10],usize::MAX));
+        assert!(!quality_score(&[1.0;10],&[true;10],11));
+        assert!(quality_score(&[1.0;10],&[true;10],10));
+        // An unbounded clock limit judged any offset healthy.
+        assert_eq!(clock_evaluate(1e9,1e12),("degraded",true));
+        assert_eq!(clock_evaluate(10.0,60_000.0),("healthy",false));
+        assert_eq!(clock_evaluate(10.0,60_001.0),("degraded",true));}
     #[test] fn extreme_finite_inputs_never_panic(){
         assert_eq!(historical_var(&[-1e308,1e308],0.95),Some(1e308));
         assert!(historical_var(&[f64::NAN],0.95).is_none());

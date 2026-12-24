@@ -40,6 +40,10 @@ const MAX_HISTORY: usize = 100_000;
 const MAX_PEER_ID_LEN: usize = 128;
 /// Records timestamped further than this into the future are untrusted.
 const MAX_FUTURE_SKEW_SECS: u64 = 300;
+/// Ceiling on caller-configured outage threshold: an unbounded
+/// `outage_ms` (e.g. u64::MAX from the stdin protocol) suppressed
+/// every outage verdict forever.
+const MAX_OUTAGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 fn now_secs() -> Option<u64> {
     SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
@@ -91,7 +95,7 @@ impl NetworkRecoveryManager {
         // No evidence, a broken clock, or an unconfigured threshold all
         // read as outage (fail-closed), never as healthy.
         let Some(now) = now else { return true };
-        if self.outage_ms == 0 {
+        if self.outage_ms == 0 || self.outage_ms > MAX_OUTAGE_MS {
             return true;
         }
         match self.history.iter().rev().find(|h| h.peer_id == peer) {
@@ -170,6 +174,17 @@ mod t {
         assert!(m.detect_outage("p"));
         assert!(m.recover("p", true, 3.0));
         assert!(!m.detect_outage("p"));
+    }
+
+    #[test]
+    fn unbounded_outage_threshold_cannot_suppress_outage() {
+        // u64::MAX outage_ms (stdin protocol) read every peer healthy.
+        let mut m = NetworkRecoveryManager::new(10, u64::MAX);
+        assert!(m.record_at(rec("p", 1_000, PeerStatus::Healthy), Some(1_000)));
+        assert!(m.detect_outage_at("p", Some(1_001)));
+        let mut m = NetworkRecoveryManager::new(10, MAX_OUTAGE_MS + 1);
+        assert!(m.record_at(rec("p", 1_000, PeerStatus::Healthy), Some(1_000)));
+        assert!(m.detect_outage_at("p", Some(1_001)));
     }
 
     #[test]
