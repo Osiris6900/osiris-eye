@@ -25,14 +25,17 @@ function validateDraft(value: unknown): string | null {
     return 'Invalid setup draft.';
   }
   for (const [field, maxLength] of [['broker', 128], ['instruments', 1000]] as const) {
-    if (typeof data[field] !== 'string' || data[field].length > maxLength) return 'Invalid setup details.';
+    // No control characters in a persisted draft: they can only be a
+    // paste accident or planted storage, never a broker/instrument name.
+    if (typeof data[field] !== 'string' || data[field].length > maxLength ||
+        /[\u0000-\u001f\u007f]/.test(data[field])) return 'Invalid setup details.';
   }
   if (typeof data.currency !== 'string' || (data.currency !== '' && !currencies.includes(data.currency))) {
     return 'Choose a supported currency.';
   }
   for (const [field, label] of [['maxOrderAmount', 'Maximum order amount'], ['dailyLossLimit', 'Daily loss limit']] as const) {
     const amount = data[field];
-    if (typeof amount !== 'string' || (amount !== '' &&
+    if (typeof amount !== 'string' || amount.length > 32 || (amount !== '' &&
         (!/^\d+(\.\d{1,8})?$/.test(amount) || !Number.isFinite(Number(amount)) ||
          Number(amount) <= 0 || Number(amount) > Number.MAX_SAFE_INTEGER))) {
       return `${label} must be a positive amount with up to 8 decimal places, or left blank.`;
@@ -48,6 +51,9 @@ function loadDraft(): { draft: Draft; error: string } {
   try {
     const raw = localStorage.getItem(LIVE_SETUP_STORAGE_KEY);
     if (!raw) return { draft: emptyDraft(), error: '' };
+    // A valid draft is a few hundred bytes. Refuse oversized stored
+    // text before JSON.parse materialises a planted megabyte payload.
+    if (raw.length > 4096) throw new Error('oversized draft');
     const parsed: unknown = JSON.parse(raw);
     if (validateDraft(parsed)) throw new Error('invalid draft');
     return { draft: parsed as Draft, error: '' };

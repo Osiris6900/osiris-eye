@@ -49,10 +49,16 @@ export function scrubForDisplay(value: unknown, secret?: string, depth = 0): unk
   // Bound recursion: a deeply nested payload must not overflow the
   // stack and blank the console; over-deep subtrees are dropped.
   if (depth > 32) return null;
-  if (Array.isArray(value)) return value.map(item => scrubForDisplay(item, secret, depth + 1));
+  // Bound fan-out as well as depth: a 2 MiB body can carry hundreds of
+  // thousands of tiny array items/keys, and scrubbing/rendering all of
+  // them on every poll stalls the console. Display caps only; section
+  // parsers still validate the shapes they render.
+  if (Array.isArray(value)) {
+    return value.slice(0, 1000).map(item => scrubForDisplay(item, secret, depth + 1));
+  }
   if (value && typeof value === 'object') {
     const out: JsonObject = {};
-    for (const [key, item] of Object.entries(value as JsonObject)) {
+    for (const [key, item] of Object.entries(value as JsonObject).slice(0, 1000)) {
       const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
       if (SECRET_MARKERS.some(marker => normalized.includes(marker))) continue;
       // defineProperty so a "__proto__" key cannot mutate the
@@ -794,6 +800,13 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
     const next = tokenInput.trim();
     if (!next) {
       setGateNotice('Enter an admin bearer token. It stays in memory for this page only.');
+      return;
+    }
+    // Same credential bounds as the dashboard header builder: one
+    // printable, bounded token. Anything else can never be a valid
+    // Authorization header and must not be sent or scrubbed against.
+    if (next.length > 4096 || !/^[\x21-\x7e]+$/.test(next)) {
+      setGateNotice('That token is not a valid bearer token. Check it and try again.');
       return;
     }
     setGateNotice('');
