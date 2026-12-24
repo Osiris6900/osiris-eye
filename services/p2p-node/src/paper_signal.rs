@@ -220,13 +220,23 @@ impl ReplayGuard {
     pub fn with_capacity(capacity: usize) -> Self {
         ReplayGuard {
             seen: HashMap::new(),
-            capacity,
+            // A caller capacity above the named bound would defeat
+            // it; clamp instead of trusting the unbounded value.
+            capacity: capacity.min(MAX_SEEN_SIGNATURES),
         }
     }
 
     /// Claim a signature until `expires_at` (epoch seconds). Returns
     /// false for a live duplicate or a full cache, both fail-closed.
+    /// An already-expired claim also fails: succeeding would store
+    /// an entry the next claim purges, re-admitting the same
+    /// signature instead of consuming it exactly once. Empty or
+    /// oversized signatures are never stored, so per-entry memory
+    /// stays bounded whatever the caller passes.
     pub fn claim(&mut self, signature: &str, expires_at: u64, now: u64) -> bool {
+        if signature.is_empty() || signature.len() > 128 || expires_at <= now {
+            return false;
+        }
         self.seen.retain(|_, expiry| *expiry > now);
         if self.seen.contains_key(signature) {
             return false;
@@ -748,6 +758,29 @@ mod tests {
         assert!(!guard.claim("c", now + 35, now));
         assert!(!guard.claim("a", now + 35, now));
         assert!(guard.claim("c", now + 71, now + 36));
+    }
+
+    #[test]
+    fn replay_claim_rejects_expired_oversized_and_unbounded_capacity() {
+        let now = 1_000_000;
+        let mut guard = ReplayGuard::new();
+        // An already-expired claim must not succeed: the entry would
+        // be purged on the next claim, re-admitting the same
+        // signature (replay) instead of consuming it once.
+        assert!(!guard.claim("sig", now, now));
+        assert!(!guard.claim("sig", now - 1, now));
+        assert!(guard.claim("sig", now + 35, now));
+        assert!(!guard.claim("sig", now + 35, now));
+        // Empty/oversized signatures are never stored (per-entry
+        // memory stays bounded regardless of caller input).
+        assert!(!guard.claim("", now + 35, now));
+        assert!(!guard.claim(&"x".repeat(129), now + 35, now));
+        // Caller capacity cannot defeat the named bound.
+        let mut guard = ReplayGuard::with_capacity(usize::MAX);
+        for i in 0..MAX_SEEN_SIGNATURES {
+            assert!(guard.claim(&format!("sig-{i}"), now + 35, now));
+        }
+        assert!(!guard.claim("one-too-many", now + 35, now));
     }
 
     #[test]

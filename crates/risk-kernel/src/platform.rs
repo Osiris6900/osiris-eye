@@ -146,7 +146,10 @@ impl ReplayGuard{
     /// re-admit replays) or growing without bound.
     pub const MAX_IDS: usize = 100_000;
     pub fn new()->Self{Self::with_capacity(Self::MAX_IDS)}
-    pub fn with_capacity(capacity:usize)->Self{Self{seen:HashSet::new(),capacity}}
+    pub fn with_capacity(capacity:usize)->Self{
+        // Clamp to MAX_IDS: an unbounded caller capacity would
+        // defeat the bound this guard exists for.
+        Self{seen:HashSet::new(),capacity:capacity.min(Self::MAX_IDS)}}
     pub fn admit(&mut self,id:&str)->bool{
         if id.is_empty()||id.len()>128{return false;}
         if self.seen.contains(id){return false;}
@@ -365,6 +368,12 @@ mod tests {
         assert!(g.admit("a")&&g.admit("b"));
         assert!(!g.admit("c")); // full: reject, never evict
         assert!(!g.admit("a"));}
+    #[test] fn replay_guard_capacity_cannot_defeat_named_bound(){
+        // with_capacity(usize::MAX) previously made the guard
+        // unbounded, defeating MAX_IDS (the Python _MAX_REPLAY_IDS).
+        let mut g=ReplayGuard::with_capacity(usize::MAX);
+        for i in 0..ReplayGuard::MAX_IDS { assert!(g.admit(&format!("id-{i}"))); }
+        assert!(!g.admit("one-too-many"));}
     #[test] fn budget_whitespace_alias_is_one_strategy(){
         assert!(risk_budget(&[("a".into(),0.3),(" a".into(),0.3)],1000.0,0.4).0.is_empty());}
     #[test] fn secrets_empty_required_and_placeholders(){

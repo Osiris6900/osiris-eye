@@ -370,6 +370,7 @@ pub struct SyncPlan {
 /// Strict-majority quorum claim with epoch fencing (#375).
 #[derive(Debug)]
 pub struct QuorumFence {
+    cluster_size: usize,
     quorum: usize,
     lease_ms: u64,
     epoch: u64,
@@ -387,6 +388,7 @@ impl QuorumFence {
             return Err("invalid_lease_ms");
         }
         Ok(Self {
+            cluster_size,
             quorum: cluster_size / 2 + 1,
             lease_ms,
             epoch: 0,
@@ -398,7 +400,13 @@ impl QuorumFence {
 
     /// Claim (or renew) leadership. Needs distinct voters forming a
     /// strict majority and an epoch at least as new as any seen; a
-    /// second leader in the same epoch fences both sides.
+    /// second leader in the same epoch fences both sides. The leader
+    /// must itself be one of the voters, and the distinct voter set
+    /// cannot exceed the cluster size: a leader nobody voted for, or
+    /// more voters than the cluster has members (unconfigured or
+    /// double-counted peers), is impossible input, not a quorum --
+    /// e.g. voter config naming only other peers must fence the
+    /// local node, never let it commit as an unelected leader.
     pub fn claim(
         &mut self,
         leader_id: &str,
@@ -409,9 +417,18 @@ impl QuorumFence {
         if !valid_id(leader_id) || epoch == 0 {
             return Err("invalid_claim");
         }
+        if voters.len() > 1024 {
+            return Err("invalid_voter_set");
+        }
         let distinct: HashSet<&str> = voters.iter().map(String::as_str).collect();
         if distinct.iter().any(|voter| !valid_id(voter)) {
             return Err("invalid_voter");
+        }
+        if distinct.len() > self.cluster_size {
+            return Err("invalid_voter_set");
+        }
+        if !distinct.contains(leader_id) {
+            return Err("leader_not_voter");
         }
         if distinct.len() < self.quorum {
             return Err("no_quorum");
@@ -686,6 +703,31 @@ mod tests {
         assert_eq!(fence.check_write("n1", 1, 1000), Err("not_leader"));
         assert_eq!(fence.check_write("n2", 1, 1000), Err("stale_fencing_token"));
         assert_eq!(fence.claim("n1", 1, &voters, 1000), Err("stale_epoch"));
+    }
+
+    #[test]
+    fn quorum_claim_requires_leader_membership_and_possible_voter_set() {
+        // A leader outside the voter set must not claim on other
+        // members' votes: env config naming only other peers as voters
+        // (cluster_size=1 included) previously let the local node
+        // commit receipts as a leader nobody voted for.
+        let mut fence = QuorumFence::new(1, 30_000).unwrap();
+        assert_eq!(
+            fence.claim("local", 1, &["other".to_owned()], 0),
+            Err("leader_not_voter")
+        );
+        assert_eq!(fence.check_write("local", 1, 0), Err("no_leader"));
+        // More distinct voters than the cluster has is impossible
+        // input (unconfigured/double-counted peers), not a quorum.
+        let mut fence = QuorumFence::new(3, 30_000).unwrap();
+        let voters: Vec<String> = ["n1", "n2", "n3", "n4"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(fence.claim("n1", 1, &voters, 0), Err("invalid_voter_set"));
+        assert_eq!(fence.check_write("n1", 1, 0), Err("no_leader"));
+        // The gate surface fails closed the same way at construction.
+        assert_eq!(
+            ConvergenceGate::new("local".into(), 1, 1, vec!["other".into()], 0).map(|_| ()),
+            Err("leader_not_voter")
+        );
     }
 
     #[test]
