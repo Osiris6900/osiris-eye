@@ -208,7 +208,12 @@ function hasDangerousClaim(value: unknown, depth: number, budget: { n: number })
   const data = object(value);
   if (data) {
     return Object.entries(data).some(([key, item]) =>
-      (DANGEROUS_TRUE.has(key) && item === true) ||
+      // Strict false only: a coerced claim (licensed: "true" / 1 /
+      // "yes" / null) is still a claim, and an unchecked *_verified /
+      // coverage-complete claim must never render as "Yes" — the
+      // backend contract reports every one of these as false.
+      (((DANGEROUS_TRUE.has(key) || key.endsWith('_verified') ||
+        key === 'global_coverage_complete') && item !== false)) ||
       hasDangerousClaim(item, depth + 1, budget));
   }
   if (Array.isArray(value)) {
@@ -230,6 +235,15 @@ export function parseRbacSummary(
 ): RbacSummary | null {
   const data = object(value);
   if (!data || hasDangerousClaim(data, 0, { n: 20_000 })) return null;
+  // A stamped snapshot must be current: a stale/future generated_at
+  // is not present state, however fresh the fetch felt.
+  if (data.generated_at !== undefined) {
+    const generated = typeof data.generated_at === 'string' &&
+      /(?:Z|[+-]\d{2}:\d{2})$/.test(data.generated_at)
+      ? Date.parse(data.generated_at) : NaN;
+    if (!Number.isFinite(generated) || generated > Date.now() + 5000 ||
+        Date.now() - generated > 300_000) return null;
+  }
   const metrics: [string, string][] = [];
   const seen = new Set<string>();
   const addMetric = (label: string, text: string | null) => {

@@ -29,7 +29,7 @@ it('scrubForDisplay bounds array and key fan-out (#413 observability)', () => {
     rows: Array.from({ length: 5000 }, (_, i) => i),
     wide: Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`k${i}`, i])),
   }) as { rows: unknown[]; wide: Record<string, unknown> };
-  expect(scrubbed.rows.length).toBeLessThanOrEqual(1000);
+  expect(scrubbed.rows).toBeNull(); // over-cap: unavailable, not truncated
   expect(Object.keys(scrubbed.wide).length).toBeLessThanOrEqual(1000);
 });
 

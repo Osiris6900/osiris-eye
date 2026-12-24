@@ -120,7 +120,7 @@ it.each(['enroll', 'login'] as const)('ignores an outdated MFA %s response after
   const signal = fetch.mock.calls[0][1].signal;
   fireEvent.change(screen.getByLabelText('Configured admin authorization'), { target: { value: 'Bearer replacement' } });
   expect(signal.aborted).toBe(true);
-  await act(async () => { complete(response(action === 'login' ? { session_token: 's'.repeat(43) } : { secret: 'A'.repeat(32) })); });
+  await act(async () => { complete(response(action === 'login' ? { session_token: 's'.repeat(43), expires_seconds: 900 } : { secret: 'A'.repeat(32), expires_seconds: 600 })); });
   expect(screen.queryByLabelText('Authenticator setup key')).not.toBeInTheDocument();
   expect(screen.getByLabelText('Configured admin authorization')).toHaveValue('Bearer replacement');
   expect(screen.queryByText(/MFA session active/)).not.toBeInTheDocument();
@@ -130,8 +130,8 @@ it.each(['enroll', 'login'] as const)('ignores an outdated MFA %s response after
 
 it('enrolls MFA, replaces the in-memory token and revokes it without browser persistence', async () => {
   const fetch = vi.fn()
-    .mockResolvedValueOnce(response({ secret: 'A'.repeat(32) }))
-    .mockResolvedValueOnce(response({ session_token: 's'.repeat(43) }))
+    .mockResolvedValueOnce(response({ secret: 'A'.repeat(32), expires_seconds: 600 }))
+    .mockResolvedValueOnce(response({ session_token: 's'.repeat(43), expires_seconds: 900 }))
     .mockResolvedValueOnce(response({ revoked: true }));
   vi.stubGlobal('fetch', fetch);
   render(<Security/>);
