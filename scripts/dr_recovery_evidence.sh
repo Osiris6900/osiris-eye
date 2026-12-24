@@ -11,7 +11,13 @@ set -eu
 DB="${1:-./osiris.sqlite3}"; EV="${2:-./dr-evidence}"
 [ -f "$DB" ] || { echo "no db: $DB" >&2; exit 1; }
 [ ! -L "$DB" ] || { echo "refusing symlink db: $DB" >&2; exit 1; }
+if [ -L "$EV" ]; then echo "refusing symlinked evidence dir: $EV" >&2; exit 1; fi
 mkdir -p "$EV"
+for _f in backup.sqlite3 backup.sha256 restored.sqlite3 restored.sha256; do
+  if [ -L "$EV/$_f" ]; then
+    echo "refusing symlinked evidence target: $EV/$_f" >&2; exit 1
+  fi
+done
 cp "$DB" "$EV/backup.sqlite3"
 sha256sum "$EV/backup.sqlite3" > "$EV/backup.sha256"
 cp "$EV/backup.sqlite3" "$EV/restored.sqlite3"

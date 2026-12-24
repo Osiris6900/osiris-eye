@@ -1,5 +1,7 @@
 import hashlib
 import json
+import os
+import tarfile
 import subprocess
 import sys
 import tempfile
@@ -204,6 +206,111 @@ class DeployRecoveryTests(unittest.TestCase):
                 capture_output=True, text=True)
         self.assertEqual(out.returncode, 1)
         self.assertFalse(json.loads(out.stdout)["passed"])
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class OpsShellGuardTests(unittest.TestCase):
+    """Ops/deployment shell scripts must fail closed and never leak keys."""
+
+    def run_sh(self, script, *args, cwd=None, env=None):
+        full_env = dict(os.environ)
+        full_env.update(env or {})
+        return subprocess.run(
+            ["sh", str(ROOT / "scripts" / script), *args],
+            capture_output=True, text=True, cwd=cwd, env=full_env, timeout=60)
+
+    def test_second_host_dr_tar_excludes_private_keys(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            fake = td / "fake-node"
+            fake.write_text(
+                "#!/bin/sh\n"
+                "printf 'peer_id=12D3KooWFake\nlistener_ready address=/ip4/127.0.0.1/tcp/4001\n'\n"
+                "echo secret-node > \"$OSIRIS_NODE_KEY\"\n"
+                "echo secret-transport > \"$OSIRIS_TRANSPORT_KEY\"\n"
+                "echo '{}' > \"$OSIRIS_REVOCATION_REGISTRY\"\n"
+                "dirname \"$OSIRIS_NODE_KEY\" > \"$FAKE_RECORD\"\n"
+                "sleep 3\n")
+            fake.chmod(0o755)
+            record = td / "state-dir.txt"
+            out = self.run_sh(
+                "second_host_evidence.sh", "--seconds", "2", "--dr", cwd=td,
+                env={"OSIRIS_P2P_BINARY": str(fake), "FAKE_RECORD": str(record),
+                     "OSIRIS_LISTEN_PORT": "14099", "OSIRIS_HEALTH_PORT": "19099"})
+            evidence_dirs = list(td.glob("evidence-second-host-*"))
+            self.assertEqual(len(evidence_dirs), 1, out.stdout + out.stderr)
+            tar_path = evidence_dirs[0] / "state-backup.tar"
+            self.assertTrue(tar_path.is_file(), out.stdout + out.stderr)
+            with tarfile.open(tar_path) as tar:
+                names = tar.getnames()
+            self.assertFalse(any(n.endswith(".key") for n in names), names)
+            restored = evidence_dirs[0] / "restore-check"
+            self.assertFalse((restored / "node.key").exists())
+            self.assertFalse((restored / "transport.key").exists())
+            # Ephemeral state dir (which held the private keys) is removed.
+            state_dir = Path(record.read_text().strip())
+            self.assertFalse(state_dir.exists())
+
+    def test_second_host_rejects_non_numeric_seconds(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = self.run_sh("second_host_evidence.sh", "--seconds", "abc",
+                              cwd=td, env={"OSIRIS_P2P_BINARY": "/bin/true"})
+            self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+            self.assertEqual(list(Path(td).glob("evidence-second-host-*")), [])
+
+    def test_two_host_evidence_fails_closed_without_binary(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = subprocess.run(
+                ["bash", str(ROOT / "scripts/p2p_two_host_evidence.sh"),
+                 str(Path(td) / "missing-bin")],
+                capture_output=True, text=True, cwd=td,
+                env={**os.environ, "EV": str(Path(td) / "ev"),
+                     "PORT": "14098", "HEALTH": "19098"}, timeout=60)
+            self.assertNotEqual(out.returncode, 0, out.stdout + out.stderr)
+
+    def test_two_host_evidence_fails_closed_without_health(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            fake = td / "fake-node"
+            fake.write_text("#!/bin/sh\necho peer_id=12D3KooWFake\nsleep 8\n")
+            fake.chmod(0o755)
+            out = subprocess.run(
+                ["bash", str(ROOT / "scripts/p2p_two_host_evidence.sh"), str(fake)],
+                capture_output=True, text=True, cwd=td,
+                env={**os.environ, "EV": str(td / "ev"),
+                     "PORT": "14097", "HEALTH": "19097"}, timeout=60)
+            self.assertNotEqual(out.returncode, 0, out.stdout + out.stderr)
+
+    def test_public_relay_peer_heredoc_is_not_interpolated(self):
+        text = (ROOT / "scripts/p2p_public_relay_peer.sh").read_text()
+        self.assertIn("<<'PYEOF'", text)
+        self.assertNotIn('"""$RECEIVED"""', text)
+
+    def test_verifier_env_file_is_checked_before_sourcing(self):
+        for name in ("quickstart.sh", "start_network.sh"):
+            text = (ROOT / "scripts" / name).read_text()
+            check_at = text.index('pin_rust_verifiers.py" check')
+            source_at = text.index('. "$OSIRIS_RUST_VERIFIERS_ENV_FILE"')
+            self.assertLess(check_at, source_at, name)
+
+    def test_dr_recovery_refuses_symlinked_backup_target(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            db = td / "osiris.sqlite3"
+            db.write_bytes(b"db-bytes")
+            victim = td / "victim.txt"
+            victim.write_bytes(b"victim-original")
+            ev = td / "dr-evidence"
+            ev.mkdir()
+            (ev / "backup.sqlite3").symlink_to(victim)
+            out = subprocess.run(
+                ["bash", str(ROOT / "scripts/dr_recovery_evidence.sh"),
+                 str(db), str(ev)],
+                capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(out.returncode, 0, out.stdout + out.stderr)
+            self.assertEqual(victim.read_bytes(), b"victim-original")
 
 
 if __name__ == "__main__":
