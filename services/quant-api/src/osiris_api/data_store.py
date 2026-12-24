@@ -23,20 +23,76 @@ MAX_PAYLOAD_BYTES = 256 * 1024
 
 
 def _utc_timestamp(value: str) -> str:
+    if not isinstance(value, str) or not value.strip() \
+            or value != value.strip() or any(
+                ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ValueError("timestamp must be ISO-8601 with timezone")
+    text = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as exc:
+        parsed = datetime.fromisoformat(text)
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError("timestamp must include timezone")
+        return parsed.astimezone(timezone.utc).isoformat()
+    except (ValueError, OverflowError) as exc:
         raise ValueError("timestamp must be ISO-8601 with timezone") from exc
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ValueError("timestamp must include timezone")
-    return parsed.astimezone(timezone.utc).isoformat()
+
+
+def _identity(value: object, field: str, limit: int) -> str:
+    """Canonical store identity: writes strip, so reads must strip too,
+    and control characters are provenance/log injection, not identity."""
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a non-empty string")
+    canonical = value.strip()
+    if not canonical or len(canonical) > limit or any(
+            ord(c) < 32 or ord(c) == 127 for c in canonical):
+        raise ValueError(f"{field} must be a non-empty string")
+    return canonical
+
+
+def _limit(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not 1 <= value <= 1000:
+        raise ValueError("limit must be between 1 and 1000")
+    return value
+
+
+def _validate_payload(value: object, depth: int = 0) -> None:
+    """Strict JSON object: non-string keys silently collide in
+    json.dumps ({1: 'a', True: 'b'} loses a field), and non-JSON values
+    must be a clean ValueError, not a TypeError leak."""
+    if depth > 64:
+        raise ValueError("payload nesting too deep")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("payload keys must be strings")
+            _validate_payload(item, depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _validate_payload(item, depth + 1)
+    elif value is None or isinstance(value, (str, bool, int)):
+        return
+    elif isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError("payload numbers must be finite")
+    else:
+        raise ValueError("payload must contain only JSON values")
 
 
 class ResearchStore:
     def __init__(self, database_path: str | None = None):
-        self.database_path = database_path or os.getenv(
-            "OSIRIS_DB_PATH", "data/osiris_research.sqlite3"
-        )
+        if database_path is None:
+            database_path = os.getenv(
+                "OSIRIS_DB_PATH", "data/osiris_research.sqlite3")
+        if isinstance(database_path, os.PathLike):
+            database_path = os.fspath(database_path)
+        # An explicitly empty path (or empty OSIRIS_DB_PATH) must not
+        # silently fall back to a default/ephemeral database the caller
+        # never chose; immutable observations would land elsewhere.
+        if not isinstance(database_path, str) or not database_path.strip() \
+                or "\x00" in database_path:
+            raise ValueError("database_path must be a non-empty path")
+        self.database_path = database_path
         if self.database_path != ":memory:":
             Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
@@ -111,18 +167,20 @@ class ResearchStore:
         source: str, event_time: str, available_at: str, payload: dict[str, Any],
     ) -> dict[str, Any]:
         """Validate and insert using a caller-owned transaction without committing."""
-        dataset, record_key, source = dataset.strip(), record_key.strip(), source.strip()
-        if not all((dataset, record_key, source)):
-            raise ValueError("dataset, record_key and source must be non-empty")
-        if len(dataset) > 100 or len(record_key) > 200 or len(source) > 200:
-            raise ValueError("dataset, record_key or source exceeds length limit")
+        dataset = _identity(dataset, "dataset", 100)
+        record_key = _identity(record_key, "record_key", 200)
+        source = _identity(source, "source", 200)
         event_time = _utc_timestamp(event_time)
         available_at = _utc_timestamp(available_at)
         if datetime.fromisoformat(available_at) < datetime.fromisoformat(event_time):
             raise ValueError("available_at cannot precede event_time")
         if not isinstance(payload, dict):
             raise ValueError("payload must be a JSON object")
-        encoded = json.dumps(payload, allow_nan=False, separators=(",", ":"))
+        _validate_payload(payload)
+        try:
+            encoded = json.dumps(payload, allow_nan=False, separators=(",", ":"))
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise ValueError("payload must be a JSON object") from exc
         if len(encoded.encode("utf-8")) > MAX_PAYLOAD_BYTES:
             raise ValueError("payload exceeds size limit")
         try:
@@ -144,18 +202,23 @@ class ResearchStore:
 
     @staticmethod
     def _serialize(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            payload = json.loads(row["payload_json"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("stored observation payload is corrupt") from exc
+        if not isinstance(payload, dict):
+            raise ValueError("stored observation payload is corrupt")
+        _validate_payload(payload)
         return {
             "id": row["id"], "dataset": row["dataset"], "record_key": row["record_key"],
             "source": row["source"], "event_time": row["event_time"],
             "available_at": row["available_at"], "ingested_at": row["ingested_at"],
-            "payload": json.loads(row["payload_json"]),
+            "payload": payload,
         }
 
     def list(self, dataset: str, limit: int = 100) -> list[dict[str, Any]]:
-        if not dataset.strip():
-            raise ValueError("dataset must be non-empty")
-        if not 1 <= limit <= 1000:
-            raise ValueError("limit must be between 1 and 1000")
+        dataset = _identity(dataset, "dataset", 100)
+        limit = _limit(limit)
         with self._connect() as connection:
             rows = connection.execute("""
                 SELECT id, dataset, record_key, source, event_time, available_at,
@@ -167,11 +230,9 @@ class ResearchStore:
 
     def get(self, dataset: str, source: str, record_key: str) -> dict[str, Any] | None:
         """Return one exact immutable record without scanning the dataset."""
-        if not all(
-            isinstance(value, str) and value.strip()
-            for value in (dataset, source, record_key)
-        ):
-            raise ValueError("dataset, source and record_key must be non-empty strings")
+        dataset = _identity(dataset, "dataset", 100)
+        source = _identity(source, "source", 200)
+        record_key = _identity(record_key, "record_key", 200)
         with self._connect() as connection:
             row = connection.execute("""
                 SELECT id, dataset, record_key, source, event_time, available_at,
@@ -181,10 +242,8 @@ class ResearchStore:
         return None if row is None else self._serialize(row)
 
     def list_as_of(self, dataset: str, as_of: str, limit: int = 100) -> list[dict[str, Any]]:
-        if not dataset.strip():
-            raise ValueError("dataset must be non-empty")
-        if not 1 <= limit <= 1000:
-            raise ValueError("limit must be between 1 and 1000")
+        dataset = _identity(dataset, "dataset", 100)
+        limit = _limit(limit)
         cutoff = _utc_timestamp(as_of)
         with self._connect() as connection:
             rows = connection.execute("""

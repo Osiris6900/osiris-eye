@@ -27,9 +27,26 @@ def enabled() -> bool:
     return ENV in os.environ
 
 
+def _adapter_name(adapter_name: object) -> str:
+    """Canonical revocation identity.
+
+    A whitespace/control variant (" coinbase-public ") must revoke the
+    same adapter admission checks for, not a distinct phantom name that
+    leaves the real adapter admitted.
+    """
+    if not isinstance(adapter_name, str):
+        raise RevocationStoreError("revocation_adapter_invalid")
+    canonical = adapter_name.strip()
+    if not 1 <= len(canonical) <= 128 or any(
+            ord(c) <= 32 or ord(c) == 127 for c in canonical):
+        raise RevocationStoreError("revocation_adapter_invalid")
+    return canonical
+
+
 def _path() -> Path:
     configured = os.getenv(ENV, "")
-    if not configured or configured == ":memory:":
+    if not configured.strip() or configured.strip() == ":memory:" \
+            or "\x00" in configured:
         raise RevocationStoreError("revocation_path_invalid")
     path = Path(configured)
     if not path.is_absolute() or path.is_symlink():
@@ -66,18 +83,20 @@ def _connect() -> sqlite3.Connection:
 def suspended() -> frozenset[str]:
     with closing(_connect()) as conn:
         try:
-            return frozenset(
-                row[0] for row in conn.execute(
-                    "SELECT adapter_name FROM feed_revocations"
-                ).fetchall()
-            )
+            names = [row[0] for row in conn.execute(
+                "SELECT adapter_name FROM feed_revocations"
+            ).fetchall()]
+            # A corrupt/non-canonical stored name cannot prove the real
+            # adapter is not revoked; admission must fail closed.
+            if any(_adapter_name(name) != name for name in names):
+                raise RevocationStoreError("revocation_store_corrupt")
+            return frozenset(names)
         except sqlite3.Error as exc:
             raise RevocationStoreError("revocation_store_unavailable") from exc
 
 
 def set_suspended(adapter_name: str, active: bool) -> None:
-    if not isinstance(adapter_name, str) or not adapter_name:
-        raise RevocationStoreError("revocation_adapter_invalid")
+    adapter_name = _adapter_name(adapter_name)
     if active is not True and active is not False:
         raise RevocationStoreError("revocation_state_invalid")
     timestamp = datetime.now(timezone.utc).isoformat()
