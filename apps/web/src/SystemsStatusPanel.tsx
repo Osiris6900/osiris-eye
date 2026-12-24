@@ -64,9 +64,15 @@ export function parseSystemsStatus(value: unknown): SystemsStatus | null {
     if ((item.health === 'unknown') !== (item.last_run === null)) return null;
     if (item.last_run !== null
       && (!Number.isFinite(instant(item.last_run)) || instant(item.last_run) > generated + 5000)) return null;
+    // Health decays: a run from long ago does not prove the system
+    // is healthy now, so stale "healthy" is shown as stale, never
+    // as current health.
+    const staleHealthy = item.health === 'healthy' && item.last_run !== null &&
+      generated - instant(item.last_run) > 24 * 3_600_000;
     systems.push({
       id: item.id, name: item.name, status: item.status,
-      health: item.health as string, last_run: item.last_run as string | null,
+      health: staleHealthy ? 'stale' : item.health as string,
+      last_run: item.last_run as string | null,
     });
   }
   return {

@@ -16,11 +16,43 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "services" / "qu
 
 from osiris_api.admin_centre import DANGEROUS, PERMISSIONS, authorize  # noqa: E402,F401
 
+MAX_EVIDENCE_BYTES = 1_048_576
+
+
+def _unique_object(pairs):
+    # Duplicate JSON keys must not launder a failing field into a passing
+    # one (json.loads silently keeps the last value).
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _load_evidence(path):
+    # Bounded read: never materialise an unbounded evidence file.
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_EVIDENCE_BYTES + 1)
+    if len(raw) > MAX_EVIDENCE_BYTES:
+        raise ValueError("evidence file too large")
+    return json.loads(raw, object_pairs_hook=_unique_object,
+                      parse_constant=_reject_constant)
+
+MAX_REQUESTS = 10_000
+
 
 def check_requests(requests):
     if not isinstance(requests, list) or not requests:
         return {"passed": False,
                 "errors": ["requests must be a non-empty array"]}
+    if len(requests) > MAX_REQUESTS:
+        return {"passed": False,
+                "errors": ["requests exceeds maximum count"]}
     decisions = []
     for item in requests:
         if not isinstance(item, dict):
@@ -29,11 +61,21 @@ def check_requests(requests):
     return {"passed": True, "allowed": decisions, "denied_count": decisions.count(False)}
 
 
-if __name__ == "__main__":
+def main(argv=None) -> int:
     p = argparse.ArgumentParser()
     p.add_argument("requests", type=Path)
-    a = p.parse_args()
-    result = check_requests(json.loads(a.requests.read_text()))
+    a = p.parse_args(argv)
+    try:
+        result = check_requests(_load_evidence(a.requests))
+    except (OSError, ValueError) as exc:
+        # Malformed/missing evidence is a failed check with a JSON
+        # verdict, never a traceback a CI gate might misread.
+        result = {"passed": False, "errors": [str(exc)],
+                  "allowed": [], "denied_count": 0}
     print(json.dumps(result))
     # A checker that always exits 0 cannot gate anything in CI.
-    raise SystemExit(0 if result["passed"] else 1)
+    return 0 if result["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

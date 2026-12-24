@@ -54,7 +54,10 @@ export function scrubForDisplay(value: unknown, secret?: string, depth = 0): unk
   // them on every poll stalls the console. Display caps only; section
   // parsers still validate the shapes they render.
   if (Array.isArray(value)) {
-    return value.slice(0, 1000).map(item => scrubForDisplay(item, secret, depth + 1));
+    // Over-cap lists are unavailable whole: silently truncating
+    // would present a partial list as the complete state.
+    if (value.length > 1000) return null;
+    return value.map(item => scrubForDisplay(item, secret, depth + 1));
   }
   if (value && typeof value === 'object') {
     const out: JsonObject = {};
@@ -157,16 +160,20 @@ function countOrUnavailable(outbox: JsonObject | undefined, key: string): string
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? String(value) : 'Unavailable';
 }
 
-function rejectionReasons(outbox: JsonObject | undefined): Array<{ reason: string; count: number }> {
-  if (!outbox || outbox.available !== true || !Array.isArray(outbox.rejection_reasons)) return [];
-  return outbox.rejection_reasons.flatMap(item => {
-    if (!item || typeof item !== 'object') return [];
+function rejectionReasons(
+  outbox: JsonObject | undefined,
+): Array<{ reason: string; count: number }> | null {
+  if (!outbox || outbox.available !== true || !Array.isArray(outbox.rejection_reasons)) return null;
+  const reasons: Array<{ reason: string; count: number }> = [];
+  for (const item of outbox.rejection_reasons) {
+    if (!item || typeof item !== 'object') return null;
     const row = item as JsonObject;
     if (typeof row.reason !== 'string' || typeof row.count !== 'number'
-      || !Number.isSafeInteger(row.count) || row.count < 0) return [];
-    if (!/^[a-z0-9_:-]{1,80}$/.test(row.reason)) return [];
-    return [{ reason: row.reason, count: row.count }];
-  });
+      || !Number.isSafeInteger(row.count) || row.count < 0) return null;
+    if (!/^[a-z0-9_:-]{1,80}$/.test(row.reason)) return null;
+    reasons.push({ reason: row.reason, count: row.count });
+  }
+  return reasons;
 }
 
 const NODE_UNAVAILABLE_COPY: Record<string, string> = {
@@ -314,19 +321,23 @@ const TRUST_LABELS: Record<string, string> = {
   unclassified: 'unclassified',
 };
 
-function peerNodes(health: JsonObject | undefined): Array<{ id: string; trust: string; enrolled: string }> {
-  if (!health || health.status !== 'enrolled_registry' || !Array.isArray(health.nodes)) return [];
-  return health.nodes.flatMap(item => {
-    if (!item || typeof item !== 'object') return [];
+function peerNodes(
+  health: JsonObject | undefined,
+): Array<{ id: string; trust: string; enrolled: string }> | null {
+  if (!health || health.status !== 'enrolled_registry' || !Array.isArray(health.nodes)) return null;
+  const nodes: Array<{ id: string; trust: string; enrolled: string }> = [];
+  for (const item of health.nodes) {
+    if (!item || typeof item !== 'object') return null;
     const row = item as JsonObject;
-    if (typeof row.node_id !== 'string' || !/^[0-9a-f]{64}$/.test(row.node_id)) return [];
+    if (typeof row.node_id !== 'string' || !/^[0-9a-f]{64}$/.test(row.node_id)) return null;
     const trust = typeof row.trust_level === 'string' ? TRUST_LABELS[row.trust_level] : undefined;
-    if (!trust) return [];
+    if (!trust) return null;
     const enrolled = typeof row.enrolled_at === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(row.enrolled_at)
       ? row.enrolled_at
       : 'time unavailable';
-    return [{ id: row.node_id, trust, enrolled }];
-  });
+    nodes.push({ id: row.node_id, trust, enrolled });
+  }
+  return nodes;
 }
 
 function registryCount(health: JsonObject | undefined, key: string): string {
@@ -335,16 +346,20 @@ function registryCount(health: JsonObject | undefined, key: string): string {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? String(value) : 'Unavailable';
 }
 
-function fillRows(paper: JsonObject | undefined): Array<{ side: string; symbol: string; quantity: string; price: string }> {
-  if (!paper || !Array.isArray(paper.recent_fills)) return [];
-  return paper.recent_fills.flatMap(item => {
-    if (!item || typeof item !== 'object') return [];
+function fillRows(
+  paper: JsonObject | undefined,
+): Array<{ side: string; symbol: string; quantity: string; price: string }> | null {
+  if (!paper || !Array.isArray(paper.recent_fills)) return null;
+  const fills: Array<{ side: string; symbol: string; quantity: string; price: string }> = [];
+  for (const item of paper.recent_fills) {
+    if (!item || typeof item !== 'object') return null;
     const row = item as JsonObject;
-    if (row.side !== 'BUY' && row.side !== 'SELL') return [];
-    if (typeof row.symbol !== 'string' || !SYMBOL_TEXT.test(row.symbol)) return [];
-    if (!moneyOk(row.quantity) || !moneyOk(row.price)) return [];
-    return [{ side: row.side, symbol: row.symbol, quantity: row.quantity, price: row.price }];
-  });
+    if (row.side !== 'BUY' && row.side !== 'SELL') return null;
+    if (typeof row.symbol !== 'string' || !SYMBOL_TEXT.test(row.symbol)) return null;
+    if (!moneyOk(row.quantity) || !moneyOk(row.price)) return null;
+    fills.push({ side: row.side, symbol: row.symbol, quantity: row.quantity, price: row.price });
+  }
+  return fills;
 }
 
 async function fetchSection(
@@ -576,40 +591,51 @@ function bookOrders(value: unknown): BookOrder[] | null {
   return rows;
 }
 
-function bookFlags(value: unknown): Array<{ kind: string; message: string }> {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap(item => {
-    if (!item || typeof item !== 'object') return [];
+function bookFlags(value: unknown): Array<{ kind: string; message: string }> | null {
+  if (!Array.isArray(value)) return null;
+  const flags: Array<{ kind: string; message: string }> = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') return null;
     const row = item as JsonObject;
-    if (typeof row.kind !== 'string' || typeof row.message !== 'string') return [];
-    if (BOOK_FLAG_MESSAGES[row.kind] !== row.message) return [];
-    return [{ kind: row.kind, message: row.message }];
-  });
+    if (typeof row.kind !== 'string' || typeof row.message !== 'string') return null;
+    // An unrecognised flag is still a flag: dropping it would
+    // fabricate an all-clear book.
+    if (BOOK_FLAG_MESSAGES[row.kind] !== row.message) return null;
+    flags.push({ kind: row.kind, message: row.message });
+  }
+  return flags;
 }
 
-function openPositionRows(paper: JsonObject): Array<{ symbol: string; quantity: string; average: string }> {
-  if (!Array.isArray(paper.open_positions)) return [];
-  return paper.open_positions.flatMap(item => {
-    if (!item || typeof item !== 'object') return [];
+function openPositionRows(
+  paper: JsonObject,
+): Array<{ symbol: string; quantity: string; average: string }> | null {
+  if (!Array.isArray(paper.open_positions)) return null;
+  const positions: Array<{ symbol: string; quantity: string; average: string }> = [];
+  for (const item of paper.open_positions) {
+    if (!item || typeof item !== 'object') return null;
     const row = item as JsonObject;
-    if (typeof row.symbol !== 'string' || !SYMBOL_TEXT.test(row.symbol)) return [];
-    if (typeof row.quantity !== 'string' || typeof row.average_cost !== 'string') return [];
-    if (!/^-?\d+(\.\d+)?$/.test(row.quantity) || !/^-?\d+(\.\d+)?$/.test(row.average_cost)) return [];
-    if (row.quantity.length > 40 || row.average_cost.length > 40) return [];
-    return [{ symbol: row.symbol, quantity: row.quantity, average: row.average_cost }];
-  });
+    if (typeof row.symbol !== 'string' || !SYMBOL_TEXT.test(row.symbol)) return null;
+    if (typeof row.quantity !== 'string' || typeof row.average_cost !== 'string') return null;
+    if (!/^-?\d+(\.\d+)?$/.test(row.quantity) || !/^-?\d+(\.\d+)?$/.test(row.average_cost)) return null;
+    if (row.quantity.length > 40 || row.average_cost.length > 40) return null;
+    positions.push({ symbol: row.symbol, quantity: row.quantity, average: row.average_cost });
+  }
+  return positions;
 }
 
 function OperationsNodes({ nodes }: { nodes: JsonObject | undefined }) {
   if (!nodes || typeof nodes !== 'object') return <p className="muted">Node status unavailable.</p>;
   const local = nodes.local && typeof nodes.local === 'object' ? nodes.local as JsonObject : undefined;
   const enrolled = Array.isArray(nodes.nodes) ? nodes.nodes as JsonObject[] : null;
-  const shown = enrolled?.flatMap(node => {
+  const shown = enrolled === null ? null : enrolled.flatMap(node => {
     const id = typeof node.node_id === 'string' && /^[0-9a-f]{64}$/.test(node.node_id) ? node.node_id : '';
     const trust = typeof node.trust_level === 'string' ? TRUST_LABELS[node.trust_level] : undefined;
-    if (!id || !trust || node.status !== 'enrolled') return [];
+    if (!id || !trust || node.status !== 'enrolled') return [null];
     return [{ id, trust, seen: timeText(node.last_seen_at), version: versionText(node.version) }];
-  }) ?? [];
+  });
+  const shownNodes = shown !== null && shown.every(node => node !== null)
+    ? shown as Array<{ id: string; trust: string; seen: string; version: string }>
+    : null;
   return <>
     <h3>Local node</h3>
     {!local || local.status === 'unavailable'
@@ -629,8 +655,8 @@ function OperationsNodes({ nodes }: { nodes: JsonObject | undefined }) {
         <div className="setting"><span>Enrolled nodes</span><span>{enrolledCount(nodes)}</span></div>
       </div>
       {nodes.nodes_truncated === true && <p className="muted">Node list truncated. The enrolled count includes nodes that are not shown.</p>}
-      {enrolled === null && <p className="muted">Node list unavailable.</p>}
-      {shown.map(node => <p key={node.id} className="muted">{node.trust} · enrolled · {node.id} · last seen {node.seen} · version {node.version}</p>)}
+      {shownNodes === null && <p className="muted">Node list unavailable.</p>}
+      {shownNodes?.map(node => <p key={node.id} className="muted">{node.trust} · enrolled · {node.id} · last seen {node.seen} · version {node.version}</p>)}
       {enrolled?.length === 0 && <p className="muted">No enrolled nodes.</p>}
     </>}
   </>;
@@ -670,9 +696,9 @@ function PaperTradingOperations({ paper }: { paper: JsonObject | null }) {
     {status === 'available' && <>
       <h3>Open paper positions</h3>
       {paper.positions_truncated === true && <p className="muted">Position list truncated. The count includes positions that are not shown.</p>}
-      {positions.map(row => <p key={row.symbol} className="muted">{row.symbol}: {row.quantity} units · average cost {row.average}</p>)}
-      {Array.isArray(paper.open_positions) && positions.length === 0 && <p className="muted">No open paper positions.</p>}
-      {!Array.isArray(paper.open_positions) && <p className="muted">Open paper positions unavailable.</p>}
+      {positions?.map(row => <p key={row.symbol} className="muted">{row.symbol}: {row.quantity} units · average cost {row.average}</p>)}
+      {positions?.length === 0 && <p className="muted">No open paper positions.</p>}
+      {positions === null && <p className="muted">Open paper positions unavailable.</p>}
     </>}
   </>;
 }
@@ -732,7 +758,9 @@ function PaperTradingBook({ book }: { book: JsonObject | undefined }) {
     {status === 'available' && limitState === 'available' && limitValues ? LIMIT_FIELDS.map(([key, label]) => (
       <div className="setting" key={key}><span>{label}</span><span>{moneyText(limitValues[key])}</span></div>
     )) : <p className="muted">{LIMIT_REASONS[limitState] ?? 'Risk limits are unavailable.'}</p>}
-    {flags.map(flag => <p key={flag.kind} className="notice">{flag.message}</p>)}
+    {flags === null
+      ? <p className="notice">Risk flags unavailable. An all-clear state is not assumed.</p>
+      : flags.map(flag => <p key={flag.kind} className="notice">{flag.message}</p>)}
     {status === 'not_initialized' && <p className="muted">Paper ledger not initialized. Positions and orders are unavailable.</p>}
     {status === 'reconciliation_unavailable' && <p role="note">Paper account reconciliation unavailable or failed. Positions, orders, marks and risk limits are unavailable.</p>}
     {status === 'permission_denied' && <Denied />}
@@ -965,9 +993,9 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
               <div className="setting"><span>Public untrusted</span><span>{registryCount(peerHealth, 'public_untrusted_count')}</span></div>
             </div>
             {peerHealth.nodes_truncated === true && <p className="muted">Node list truncated. The enrolled count includes nodes that are not shown.</p>}
-            {enrolledNodes.map(node => <p key={node.id} className="muted">{node.trust} · {node.id} · enrolled {node.enrolled}</p>)}
-            {Array.isArray(peerHealth.nodes) && enrolledNodes.length === 0 && <p className="muted">No enrolled nodes.</p>}
-            {!Array.isArray(peerHealth.nodes) && <p className="muted">Node list unavailable.</p>}
+            {enrolledNodes?.map(node => <p key={node.id} className="muted">{node.trust} · {node.id} · enrolled {node.enrolled}</p>)}
+            {enrolledNodes?.length === 0 && <p className="muted">No enrolled nodes.</p>}
+            {enrolledNodes === null && <p className="muted">Node list unavailable.</p>}
           </> : <p className="muted">{peerUnavailableCopy(peerHealth)}</p>}
           <h3>Live local P2P node</h3>
           {localLiveNode?.status === 'observed' ? <>
@@ -1011,8 +1039,9 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
           </div>
           {outbox?.delivered_meaning === 'local_node_process_not_remote_receipt' && <p className="muted">Delivered counts are local node handoff, not remote peer receipts.</p>}
           <h3>Rejection reasons</h3>
-          {rejectionReasons(outbox).map(reason => <p key={reason.reason} className="muted">{reason.reason}: {reason.count}</p>)}
-          {rejectionReasons(outbox).length === 0 && <p className="muted">{outbox?.available === true ? 'No rejected messages.' : 'Rejection reasons unavailable.'}</p>}
+          {rejectionReasons(outbox)?.map(reason => <p key={reason.reason} className="muted">{reason.reason}: {reason.count}</p>)}
+          {rejectionReasons(outbox)?.length === 0 && <p className="muted">No rejected messages.</p>}
+          {rejectionReasons(outbox) === null && <p className="muted">Rejection reasons unavailable.</p>}
         </>)}
       </section>}
 
@@ -1061,10 +1090,11 @@ export function AdminCentre({ apiBase = '/api' }: { apiBase?: string }) {
           </p>)}
           {positions?.length === 0 && <p className="muted">No open paper positions.</p>}
           <h3>Recent paper fills</h3>
-          {fillRows(paper).map(fill => <p key={`${fill.side}-${fill.symbol}-${fill.quantity}-${fill.price}`} className="muted">
+          {fillRows(paper)?.map(fill => <p key={`${fill.side}-${fill.symbol}-${fill.quantity}-${fill.price}`} className="muted">
             {fill.side} {fill.symbol} {fill.quantity} @ {fill.price}
           </p>)}
-          {fillRows(paper).length === 0 && <p className="muted">{Array.isArray(paper?.recent_fills) ? 'No paper fills recorded.' : 'Recent fills unavailable.'}</p>}
+          {fillRows(paper)?.length === 0 && <p className="muted">No paper fills recorded.</p>}
+          {fillRows(paper) === null && <p className="muted">Recent fills unavailable.</p>}
         </> : <p className="muted">Paper ledger not initialized · cash, positions and P&amp;L unavailable</p>)}
       </section>}
 

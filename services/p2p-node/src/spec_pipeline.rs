@@ -57,7 +57,16 @@ impl Default for PipelineConfig {
 
 /// Parse a public Binance trade message (raw or combined-stream envelope)
 /// into a shared `MarketEvent`. No orders, no private gateways.
+/// Hard cap on one websocket text frame, checked before JSON parsing
+/// so a hostile/broken feed cannot force unbounded allocation (the
+/// tungstenite default admits ~64 MiB messages). Magnitude is already
+/// capped at 1e15 by `MarketEvent::new`.
+pub const MAX_FRAME_BYTES: usize = 64 * 1024;
+
 pub fn parse_ghost_trade(raw: &str, venue: &str) -> Option<MarketEvent> {
+    if raw.len() > MAX_FRAME_BYTES {
+        return None;
+    }
     let envelope: Value = serde_json::from_str(raw).ok()?;
     let trade = envelope.get("data").unwrap_or(&envelope);
     if trade.get("e")?.as_str()? != "trade" {
@@ -426,6 +435,18 @@ mod tests {
         assert!(e.paper_only && !e.synthetic);
         assert!(parse_ghost_trade(r#"{"data":{"e":"depthUpdate"}}"#, "v").is_none());
         assert!(parse_ghost_trade("{}", "v").is_none());
+        // Oversized frame dropped before JSON parse allocation;
+        // magnitude already capped via MarketEvent (1e15), pinned here.
+        let big = format!(
+            r#"{{"e":"trade","s":"BTCUSDT","p":"101.5","q":"2","T":1234,"pad":"{}"}}"#,
+            "x".repeat(70_000)
+        );
+        assert!(parse_ghost_trade(&big, "binance-global").is_none());
+        assert!(parse_ghost_trade(
+            r#"{"e":"trade","s":"BTCUSDT","p":"1e308","q":"2","T":1234}"#,
+            "binance-global"
+        )
+        .is_none());
         // Missing/invalid q or T must drop the frame, never fabricate
         // quantity=0 (a fake WebWeaver wall-vanish) or event_ms=0.
         for raw in [

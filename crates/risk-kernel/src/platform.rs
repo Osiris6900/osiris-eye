@@ -94,7 +94,11 @@ pub fn brinson(wp:&BTreeMap<String,f64>,wb:&BTreeMap<String,f64>,rp:&BTreeMap<St
         let wbi=wb.get(s).copied().unwrap_or(0.0); let rpi=rp.get(s).copied().unwrap_or(0.0); let rbi=rb.get(s).copied().unwrap_or(0.0);
         a+=(wpi-wbi)*(rbi-total_b); se+=wbi*(rpi-rbi); in_+=(wpi-wbi)*(rpi-rbi);
     }
-    (a,se,in_)
+    // Finite inputs can still overflow (return spread near f64::MAX):
+    // an inf component could pass a `> threshold` breach comparison,
+    // so overflow is the same NaN fail-closed sentinel as bad input.
+    if a.is_finite() && se.is_finite() && in_.is_finite() { (a,se,in_) }
+    else { (f64::NAN, f64::NAN, f64::NAN) }
 }
 pub fn amihud(returns:&[f64],volumes:&[f64]) -> f64 {
     // Invalid/no data is infinite illiquidity, not 0.0 (perfectly liquid).
@@ -398,6 +402,18 @@ mod tests {
         // Missing return for a weighted segment / weights not summing to 1.
         assert!(super::brinson(&bm(&[("A",1.0)]),&bm(&[("A",1.0)]),&bm(&[]),&bm(&[("A",0.08)])).0.is_nan());
         assert!(super::brinson(&bm(&[("A",0.5)]),&bm(&[("A",1.0)]),&bm(&[("A",0.1)]),&bm(&[("A",0.08)])).0.is_nan());}
+    #[test] fn brinson_overflow_is_nan_sentinel_not_inf(){
+        // Finite inputs whose return spread overflows: components must
+        // be the NaN fail-closed sentinel, never inf (an inf component
+        // can pass a `> threshold` identity/breach comparison).
+        let (a,s,i)=super::brinson(&bm(&[("A",0.5),("B",0.5)]),&bm(&[("A",0.5),("B",0.5)]),
+            &bm(&[("A",1e308),("B",0.0)]),&bm(&[("A",-1e308),("B",0.0)]));
+        assert!(a.is_nan()&&s.is_nan()&&i.is_nan(), "got ({a},{s},{i})");}
+    #[test] fn budget_extreme_total_stays_finite(){
+        // Allocation is min(share,max_weight)*total with share<=1, so
+        // even total=1e308 cannot overflow to inf.
+        let (alloc,capped)=risk_budget(&[("a".into(),1.0)],1e308,1.0);
+        assert!(!capped&&alloc["a"].is_finite()&&alloc["a"]==1e308);}
     #[test] fn es_overflow_fails_closed(){
         assert!(historical_es(&[-1e308,-1e308,-1e308],0.5).is_none());}
     #[test] fn unbounded_thresholds_cannot_suppress_checks(){

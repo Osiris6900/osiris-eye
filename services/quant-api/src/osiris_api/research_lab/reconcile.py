@@ -34,6 +34,10 @@ def _validate_state(state: Dict) -> None:
         elif isinstance(node, float):
             if not math.isfinite(node):
                 raise ValueError("state_non_finite_number")
+        elif type(node) is int and node.bit_length() > 4096:
+            # Canonical JSON encoding of a huge int crashes on the
+            # int-to-string digit limit; reject it as invalid state.
+            raise ValueError("state_integer_too_large")
         elif type(node) not in (str, int, bool, type(None)):
             raise ValueError("state_json_values_required")
 

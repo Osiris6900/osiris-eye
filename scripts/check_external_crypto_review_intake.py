@@ -22,6 +22,33 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 
+MAX_EVIDENCE_BYTES = 1_048_576
+
+
+def _unique_object(pairs):
+    # Duplicate JSON keys must not launder a failing field into a passing
+    # one (json.loads silently keeps the last value).
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _load_evidence(path):
+    # Bounded read: never materialise an unbounded evidence file.
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_EVIDENCE_BYTES + 1)
+    if len(raw) > MAX_EVIDENCE_BYTES:
+        raise ValueError("evidence file too large")
+    return json.loads(raw, object_pairs_hook=_unique_object,
+                      parse_constant=_reject_constant)
+
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 FIELDS = {
@@ -277,7 +304,7 @@ def main() -> int:
     parser.add_argument("intake", type=Path)
     args = parser.parse_args()
     try:
-        result = check(json.loads(args.intake.read_text(encoding="utf-8")))
+        result = check(_load_evidence(args.intake))
     except (OSError, ValueError) as exc:
         result = {"intake_valid": False, "failures": [str(exc)],
                   "independent_review_verified": False, "t06_accepted": False}

@@ -12,6 +12,35 @@ import argparse
 import json
 from pathlib import Path
 
+MAX_EVIDENCE_BYTES = 1_048_576
+
+
+def _unique_object(pairs):
+    # Duplicate JSON keys must not launder a failing field into a passing
+    # one (json.loads silently keeps the last value).
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _load_evidence(path):
+    # Bounded read: never materialise an unbounded evidence file.
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_EVIDENCE_BYTES + 1)
+    if len(raw) > MAX_EVIDENCE_BYTES:
+        raise ValueError("evidence file too large")
+    return json.loads(raw, object_pairs_hook=_unique_object,
+                      parse_constant=_reject_constant)
+
+MAX_SAMPLES = 100_000
+
 
 def analyze(data: dict, outage_start_ms: int, max_recovery_ms: int) -> dict:
     if type(outage_start_ms) is not int or outage_start_ms < 0:
@@ -21,6 +50,8 @@ def analyze(data: dict, outage_start_ms: int, max_recovery_ms: int) -> dict:
     samples = data.get("samples") if isinstance(data, dict) else None
     if not isinstance(samples, list) or len(samples) < 2:
         raise ValueError("at least two samples required")
+    if len(samples) > MAX_SAMPLES:
+        raise ValueError("too many samples")
     last = -1
     pre_outage = False
     outage_observed = False
@@ -67,7 +98,7 @@ def main() -> int:
     parser.add_argument("--max-recovery-ms", type=int, required=True)
     args = parser.parse_args()
     try:
-        data = json.loads(args.evidence.read_text(encoding="utf-8"))
+        data = _load_evidence(args.evidence)
         result = analyze(data, args.outage_start_ms, args.max_recovery_ms)
     except (ValueError, OSError) as exc:
         print(json.dumps({"status": "fail", "reason": str(exc)}))

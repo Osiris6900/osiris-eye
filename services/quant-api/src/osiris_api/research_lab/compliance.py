@@ -32,6 +32,9 @@ _MIN_GROUP_CANCELS = 3
 MAX_EVENTS = 100_000
 _MAX_EVIDENCE_DEPTH = 32
 _MAX_EVIDENCE_NODES = 200_000
+# Ints beyond this cannot be decimal-encoded safely (digit limit) and
+# are never credible quantities/timestamps/ids in reviewed evidence.
+_MAX_INT_BITS = 4096
 
 
 def _evidence_too_deep(value) -> bool:
@@ -42,12 +45,24 @@ def _evidence_too_deep(value) -> bool:
         visited += 1
         if depth > _MAX_EVIDENCE_DEPTH or visited > _MAX_EVIDENCE_NODES:
             return True
+        if type(node) is int and node.bit_length() > _MAX_INT_BITS:
+            return True
         if isinstance(node, dict):
             pending.extend((v, depth + 1) for v in node.values())
             pending.extend((k, depth + 1) for k in node)
         elif isinstance(node, (list, tuple, set, frozenset)):
             pending.extend((v, depth + 1) for v in node)
     return False
+
+
+def _safe_repr(value) -> str:
+    """repr() that never crashes on a huge int (digit limit)."""
+    if type(value) is int and value.bit_length() > _MAX_INT_BITS:
+        return _canonical(value)
+    try:
+        return repr(value)
+    except ValueError:
+        return "<unrepresentable>"
 
 
 def _canonical(value, _depth=0):
@@ -62,17 +77,26 @@ def _canonical(value, _depth=0):
     if _depth > _MAX_EVIDENCE_DEPTH:
         return "<evidence-too-deep>"
     if isinstance(value, dict):
-        return {repr(k): _canonical(v, _depth + 1) for k, v in
-                sorted(value.items(), key=lambda kv: repr(kv[0]))}
+        return {_safe_repr(k): _canonical(v, _depth + 1) for k, v in
+                sorted(value.items(), key=lambda kv: _safe_repr(kv[0]))}
     if isinstance(value, (list, tuple)):
         return [_canonical(v, _depth + 1) for v in value]
     if isinstance(value, (set, frozenset)):
         return sorted((_canonical(v, _depth + 1) for v in value), key=repr)
     if isinstance(value, float) and not math.isfinite(value):
         return repr(value)
+    if type(value) is int and value.bit_length() > _MAX_INT_BITS:
+        # Bind the digest to the exact huge int without decimal-encoding
+        # it (which crashes on the digit limit): sign, size, and a hash
+        # of its two's-complement bytes distinguish distinct values.
+        raw = value.to_bytes((value.bit_length() + 8) // 8, "big",
+                             signed=True)
+        return ("<bigint:%d:%d:%s>" % (
+            -1 if value < 0 else 1, value.bit_length(),
+            hashlib.sha256(raw).hexdigest()))
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
-    return repr(value)
+    return _safe_repr(value)
 
 
 def _evidence_digest(events, params) -> str:
@@ -134,7 +158,7 @@ def review(events, cancel_ratio_threshold: float = 0.8,
     if not 0.0 <= cancel_ratio_threshold <= 1.0 or burst_window_s < 0 \
             or isinstance(burst_min_events, bool) \
             or not isinstance(burst_min_events, int) \
-            or burst_min_events < 2:
+            or burst_min_events < 2 or burst_min_events > MAX_EVENTS:
         return result(["invalid_input"], len(events))
 
     flags = []

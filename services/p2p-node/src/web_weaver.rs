@@ -7,6 +7,15 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 const LARGE_QTY: f64 = 50.0;
 const FAST_DISAPPEAR: Duration = Duration::from_millis(500);
 const MAX_TRACKED: usize = 40;
+/// Hard cap on one websocket text frame, checked before JSON parsing
+/// so a hostile/broken feed cannot force unbounded allocation (the
+/// tungstenite default admits ~64 MiB messages). Real trade/depth
+/// frames are well under 1 KiB; 64 KiB matches the repo's other
+/// bounded-input caps (paper-signal/receipt verify bins).
+const MAX_FRAME_BYTES: usize = 64 * 1024;
+/// Repo-wide magnitude convention (paper_signal::MAX_MAGNITUDE).
+const MAX_MAGNITUDE: f64 = 1e15;
+
 
 #[derive(Clone, Debug)]
 struct Wall { first_seen: Instant, quantity: f64 }
@@ -23,7 +32,8 @@ fn parse_level(level: &Value) -> Option<(String, f64)> {
     let price = parts.first()?.as_str()?.to_string();
     let qty = parts.get(1)?.as_str()?.parse::<f64>().ok()?;
     let p = price.parse::<f64>().ok()?;
-    if !p.is_finite() || p <= 0.0 || !qty.is_finite() || qty < 0.0 { return None; }
+    if !p.is_finite() || p <= 0.0 || p > MAX_MAGNITUDE
+        || !qty.is_finite() || qty < 0.0 || qty > MAX_MAGNITUDE { return None; }
     Some((price, qty))
 }
 fn observe_side(
@@ -48,6 +58,7 @@ fn observe_side(
     observations
 }
 fn process(tracker: &mut Tracker, payload: &str, now: Instant) -> Option<Vec<Observation>> {
+    if payload.len() > MAX_FRAME_BYTES { return None; }
     let value: Value = serde_json::from_str(payload).ok()?;
     let bids = levels(&value, "bids")?;
     let asks = levels(&value, "asks")?;
@@ -109,5 +120,24 @@ mod tests {
         assert!(process(&mut tracker, "{}", now).is_none());
         process(&mut tracker, r#"{"data":{"bids":[["1","51"]],"asks":[]}}"#, now);
         assert!(process(&mut tracker, r#"{"data":{"bids":[],"asks":[]}}"#, now + Duration::from_secs(1)).unwrap().is_empty());
+    }
+    #[test]
+    fn oversized_and_huge_magnitude_levels_never_track() {
+        let now = Instant::now();
+        // Oversized frame dropped before JSON parse allocation.
+        let mut tracker = Tracker::default();
+        let big = format!(r#"{{"data":{{"bids":[["90000","55"]],"asks":[],"pad":"{}"}}}}"#, "x".repeat(70_000));
+        assert!(process(&mut tracker, &big, now).is_none());
+        // 1e308 price/qty levels are not tracked as walls, so their
+        // disappearance manufactures no observation.
+        for first in [
+            r#"{"data":{"bids":[["1e308","55"]],"asks":[]}}"#,
+            r#"{"data":{"bids":[["90000","1e308"]],"asks":[]}}"#,
+        ] {
+            let mut tracker = Tracker::default();
+            assert!(process(&mut tracker, first, now).unwrap().is_empty());
+            let second = r#"{"data":{"bids":[],"asks":[]}}"#;
+            assert!(process(&mut tracker, second, now + Duration::from_millis(100)).unwrap().is_empty());
+        }
     }
 }
