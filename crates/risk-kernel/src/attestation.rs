@@ -314,8 +314,16 @@ impl SingleUseRegistry {
 
     /// Returns true exactly once per signature within its validity
     /// window; false on replay or when full of live signatures
-    /// (fail closed).
+    /// (fail closed). An already-expired claim also fails:
+    /// succeeding would store an entry the next claim purges,
+    /// re-admitting the same signature instead of consuming it
+    /// exactly once. Empty or oversized signatures are never
+    /// stored, so per-entry memory stays bounded whatever the
+    /// caller passes (real claims are 64/128-char hex).
     pub fn claim(&self, signature: &str, expires_us: i64, now_us: i64) -> bool {
+        if signature.is_empty() || signature.len() > 256 || expires_us <= now_us {
+            return false;
+        }
         let mut seen = match self.seen.lock() {
             Ok(guard) => guard,
             Err(_) => return false, // poisoned lock: fail closed
@@ -499,6 +507,21 @@ mod tests {
         assert!(!registry.claim("one-too-many", 2_000_000, 1_000_000));
         // Once entries expire they are purged and claims succeed again.
         assert!(registry.claim("one-too-many", 4_000_000, 3_000_000));
+    }
+
+    #[test]
+    fn registry_rejects_expired_and_oversized_claims() {
+        let registry = SingleUseRegistry::new();
+        // An already-expired claim must not succeed: the entry would
+        // be purged on the next claim, re-admitting the same
+        // signature (replay) instead of consuming it once.
+        assert!(!registry.claim("sig", 1_000_000, 1_000_000));
+        assert!(!registry.claim("sig", 999_999, 1_000_000));
+        assert!(registry.claim("sig", 2_000_000, 1_000_000));
+        assert!(!registry.claim("sig", 2_000_000, 1_000_000));
+        // Empty/oversized signatures are never stored.
+        assert!(!registry.claim("", 2_000_000, 1_000_000));
+        assert!(!registry.claim(&"x".repeat(257), 2_000_000, 1_000_000));
     }
 
     const SECRET: &[u8] = b"attestation-vector-secret-0123456789";
