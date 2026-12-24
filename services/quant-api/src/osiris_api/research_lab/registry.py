@@ -40,6 +40,11 @@ def _canonical(value, _depth=0):
         return [_canonical(v, _depth + 1) for v in value]
     if isinstance(value, float) and not math.isfinite(value):
         raise ValueError("config/metrics numbers must be finite")
+    if isinstance(value, int) and not isinstance(value, bool) \
+            and value.bit_length() > 1024:
+        # A >4300-digit int crashes json.dumps (int_max_str_digits)
+        # instead of being rejected as invalid config/metrics.
+        raise ValueError("config/metrics integer too large")
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     raise ValueError("config/metrics must be JSON data")
@@ -108,8 +113,12 @@ class ExperimentRegistry:
         eid = self._id(cfg)
         legacy_id = eid[:_LEGACY_ID_LEN]
         existing = self.store.get(eid)
+        if existing is not None and not isinstance(existing, dict):
+            raise ValueError("experiment_record_tampered")
         if existing is None and legacy_id in self.store:
             legacy = self.store[legacy_id]
+            if not isinstance(legacy, dict):
+                raise ValueError("experiment_record_tampered")
             if json.dumps(legacy.get("config"), sort_keys=True) == \
                     json.dumps(cfg, sort_keys=True):
                 # Check immutability BEFORE migrating: a conflicting
@@ -118,8 +127,24 @@ class ExperimentRegistry:
                         json.dumps(metrics, sort_keys=True):
                     raise ValueError(
                         "experiment already recorded with different metrics (immutable)")
+                # A sealed legacy record must verify under its legacy
+                # key before migration; an unsealed one is the pre-seal
+                # format and migrates only because the caller just
+                # re-supplied identical config+metrics above.
+                if isinstance(legacy, dict) \
+                        and legacy.get("record_sha256") is not None:
+                    try:
+                        sealed = legacy["record_sha256"] == \
+                            _record_seal(legacy_id, legacy)
+                    except (KeyError, ValueError, TypeError):
+                        sealed = False
+                    if not sealed:
+                        raise ValueError("experiment_record_tampered")
                 # Same experiment recorded under a truncated ID: migrate.
+                # Reseal under the full ID: carrying the legacy-key seal
+                # over made every migrated record fail get() as tampered.
                 existing = self.store[eid] = self.store.pop(legacy_id)
+                existing["record_sha256"] = _record_seal(eid, existing)
             # else: truncated-ID collision with a different config; the
             # legacy record is left untouched and this experiment gets its
             # own full-hash key instead of being merged into it.
@@ -132,8 +157,16 @@ class ExperimentRegistry:
                     json.dumps(metrics, sort_keys=True):
                 raise ValueError(
                     "experiment already recorded with different metrics (immutable)")
-            if "record_sha256" not in existing:
-                existing["record_sha256"] = _record_seal(eid, existing)
+            # Never reseal an existing full-ID record: deleting the
+            # seal after mutating metrics, then re-recording the
+            # mutated metrics, laundered them into a sealed record.
+            try:
+                sealed = existing.get("record_sha256") == \
+                    _record_seal(eid, existing)
+            except (KeyError, ValueError, TypeError, AttributeError):
+                sealed = False
+            if not sealed:
+                raise ValueError("experiment_record_tampered")
             return {"experiment_id": eid,
                     "experiment_id_version": EXPERIMENT_ID_VERSION,
                     "legacy_experiment_id": legacy_id,
@@ -168,7 +201,21 @@ class ExperimentRegistry:
         full_id = experiment_id_for(config)
         if full_id != key and full_id[:_LEGACY_ID_LEN] != key:
             raise ValueError("experiment_record_tampered")
+        metrics = record.get("metrics")
+        recorded_at = record.get("recorded_at")
+        if not isinstance(metrics, dict) or not metrics \
+                or isinstance(recorded_at, bool) \
+                or not isinstance(recorded_at, (int, float)) \
+                or (isinstance(recorded_at, float)
+                    and not math.isfinite(recorded_at)):
+            raise ValueError("experiment_record_tampered")
         seal = record.get("record_sha256")
+        if seal is None and len(key) == 64:
+            # A v2 (full-ID) record is always sealed at record() time;
+            # a missing seal means it was stripped, so mutated metrics
+            # must not be served. Pre-seal records exist only under a
+            # legacy 16-char key and migrate via record().
+            raise ValueError("experiment_record_tampered")
         if seal is not None:
             try:
                 valid = seal == _record_seal(key, record)

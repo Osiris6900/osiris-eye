@@ -49,10 +49,16 @@ def _canonical(value, _depth=0):
         if any(not isinstance(k, str) for k in value):
             raise ValueError("payload keys must be strings")
         return {k: _canonical(v, _depth + 1) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list):
         return [_canonical(v, _depth + 1) for v in value]
     if isinstance(value, float) and not math.isfinite(value):
         raise ValueError("payload numbers must be finite")
+    if isinstance(value, int) and not isinstance(value, bool) \
+            and value.bit_length() > 1024:
+        # >4300-digit ints crash json.dumps instead of being rejected.
+        raise ValueError("payload integer too large")
+    # Tuples are not JSON: silently converting (1,) to [1] merged two
+    # distinct payloads under one unique key / run hash.
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     raise ValueError("payload must be JSON data")
@@ -145,7 +151,17 @@ class DurableResearchStore:
     def append(self, namespace: str, record_key: str, payload,
                *, unique_key: bool = False) -> dict:
         """Append one entry; unique keys are idempotent/conflict-safe."""
-        if not namespace or not record_key:
+        if not isinstance(namespace, str) or not namespace.strip() \
+                or namespace != namespace.strip() or len(namespace) > 128 \
+                or not isinstance(record_key, str) \
+                or not record_key.strip() \
+                or record_key != record_key.strip() \
+                or len(record_key) > 512 \
+                or any(ord(c) < 32 or ord(c) == 127
+                       for c in namespace + record_key):
+            # Non-strings crashed the hash join; control chars (NUL is
+            # the hash-body separator) let ("a\x00b","c") and
+            # ("a","b\x00c") collide in the entry hash.
             raise ValueError("durable_namespace_and_key_required")
         payload_json = _payload_json(payload)
         with self._lock, self._connect() as db:
@@ -229,7 +245,15 @@ class DurableReplayGuard:
             raise ValueError("invalid replay guard capacity")
         self.store = store
         self.capacity = capacity
-        self._seen = {p["msg_id"] for p in store.load("replay_guard")}
+        seen = set()
+        for payload in store.load("replay_guard"):
+            msg_id = payload.get("msg_id") \
+                if isinstance(payload, dict) else None
+            if not isinstance(msg_id, str) or not msg_id \
+                    or msg_id != msg_id.strip() or len(msg_id) > 128:
+                raise ValueError("durable_replay_guard_tampered")
+            seen.add(msg_id)
+        self._seen = seen
         self._lock = threading.Lock()
 
     @property
@@ -264,8 +288,20 @@ class DurableExperimentRegistry:
         self.store = store
         self._inner = ExperimentRegistry()
         for payload in store.load("experiments"):
+            if not isinstance(payload, dict) \
+                    or not isinstance(payload.get("experiment_id"), str) \
+                    or not isinstance(payload.get("record"), dict):
+                raise ValueError("durable_experiment_registry_tampered")
             self._inner.store[payload["experiment_id"]] = \
                 copy.deepcopy(payload["record"])
+        # A migrated legacy record leaves its old payload in the
+        # append-only log; on reload the full-ID record wins instead
+        # of resurrecting the truncated-ID copy alongside it.
+        for key in list(self._inner.store):
+            if len(key) == 16 and any(
+                    len(other) == 64 and other.startswith(key)
+                    for other in self._inner.store):
+                del self._inner.store[key]
         # Re-verify every restored record's seal/id before serving it.
         for eid in list(self._inner.store):
             self._inner.get(eid)
@@ -357,6 +393,14 @@ class DurableStrategyRegistry:
         snapshots = store.load("strategy_registry")
         if snapshots:
             latest = snapshots[-1]
+            if not isinstance(latest, dict) \
+                    or not isinstance(latest.get("audit"), list) \
+                    or not isinstance(latest.get("records"), list) \
+                    or any(not isinstance(r, dict)
+                           or not isinstance(r.get("strategy_id"), str)
+                           or not isinstance(r.get("version"), str)
+                           for r in latest["records"]):
+                raise ValueError("durable_strategy_registry_tampered")
             verdict = StrategyRegistry.verify_audit(
                 latest["audit"], latest.get("audit_head_hash"))
             if not verdict.get("valid"):

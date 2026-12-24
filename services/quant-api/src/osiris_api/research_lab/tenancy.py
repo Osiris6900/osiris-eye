@@ -58,16 +58,39 @@ class TenantGuard:
         self.audit_log.append(entry)
 
     def verify_audit_log(self, entries=None) -> Dict:
-        """Re-verify the hash chain; truncation is reported, not hidden."""
+        """Re-verify the hash chain; truncation is reported, not hidden.
+
+        An empty log is no evidence (a log deleted to nothing must not
+        verify clean), and a copy missing the tail this guard has
+        already recorded is reported ``truncated`` just like one
+        missing the head: previously only head truncation was flagged,
+        so dropping the most recent (e.g. denied) entries verified as
+        a complete log.
+        """
         rows = self.audit_log if entries is None else entries
         if not isinstance(rows, (list, tuple)):
             return {"pass": False, "reason": "invalid_log", "entries": 0,
                     "truncated": False, "live_trading_authorized": False}
+        if not rows:
+            return {"pass": False, "reason": "empty_audit_log",
+                    "entries": 0,
+                    "truncated": bool(self.audit_log),
+                    "head": None, "live_trading_authorized": False}
         prev_hash, prev_seq = None, None
         for row in rows:
             if not isinstance(row, dict) or not all(
                     k in row for k in ("seq", "tenant", "action", "allowed",
                                        "reason", "prev_hash", "entry_hash")):
+                return {"pass": False, "reason": "malformed_entry",
+                        "entries": len(rows), "truncated": False,
+                        "live_trading_authorized": False}
+            if type(row["seq"]) is not int or row["seq"] < 1 \
+                    or not isinstance(row["allowed"], bool) \
+                    or not all(isinstance(row[k], str) for k in
+                               ("tenant", "action", "reason",
+                                "prev_hash", "entry_hash")):
+                # Strict types: seq=True == 1 and allowed="yes" must not
+                # pass as a genuine entry even with a recomputed hash.
                 return {"pass": False, "reason": "malformed_entry",
                         "entries": len(rows), "truncated": False,
                         "live_trading_authorized": False}
@@ -81,11 +104,26 @@ class TenantGuard:
                         "entries": len(rows), "truncated": False,
                         "live_trading_authorized": False}
             prev_hash, prev_seq = row["entry_hash"], row["seq"]
-        truncated = bool(rows) and (rows[0]["seq"] != 1
-                                    or rows[0]["prev_hash"] != "GENESIS")
-        return {"pass": True, "reason": "ok", "entries": len(rows),
+        truncated = (rows[0]["seq"] != 1
+                     or rows[0]["prev_hash"] != "GENESIS"
+                     or (bool(self.audit_log)
+                         and (rows[-1]["seq"] != self._audit_seq
+                              or rows[-1]["entry_hash"]
+                              != self._audit_head)))
+        return {"pass": True,
+                "reason": "truncated" if truncated else "ok",
+                "entries": len(rows),
                 "truncated": truncated,
                 "head": prev_hash, "live_trading_authorized": False}
+
+    @staticmethod
+    def _finite_number(value) -> bool:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        try:
+            return math.isfinite(value)
+        except OverflowError:  # huge int is invalid, never a crash
+            return False
 
     def register(self, tenant: str, quotas: Dict[str, float]) -> Dict:
         def deny(reason):
@@ -101,9 +139,8 @@ class TenantGuard:
             return deny("quotas_required")
         for resource, limit in quotas.items():
             if not isinstance(resource, str) or not resource.strip() \
-                    or isinstance(limit, bool) \
-                    or not isinstance(limit, (int, float)) \
-                    or not math.isfinite(limit) or limit < 0:
+                    or resource != resource.strip() or len(resource) > 128 \
+                    or not self._finite_number(limit) or limit < 0:
                 return deny("invalid_quota")
         self._quotas[tenant] = {r: float(v) for r, v in quotas.items()}
         self._usage[tenant] = {r: 0.0 for r in quotas}
@@ -138,9 +175,7 @@ class TenantGuard:
         if not isinstance(resource, str) \
                 or resource not in self._quotas[tenant]:
             return deny("unknown_resource")
-        if isinstance(amount, bool) \
-                or not isinstance(amount, (int, float)) \
-                or not math.isfinite(amount) or amount <= 0:
+        if not self._finite_number(amount) or amount <= 0:
             return deny("invalid_amount")
         used = self._usage[tenant][resource]
         limit = self._quotas[tenant][resource]
@@ -159,8 +194,10 @@ class TenantGuard:
         if not isinstance(tenant, str) or tenant not in self._quotas:
             self._log(tenant, "scoped_key", False, "unknown_tenant")
             raise ValueError("unknown tenant")
-        if not isinstance(key, str) or not _KEY_RE.match(key) \
-                or ".." in key.split("/") or "//" in key \
+        if not isinstance(key, str) or len(key) > 512 \
+                or not _KEY_RE.match(key) \
+                or ".." in key.split("/") or "." in key.split("/") \
+                or "//" in key or key.endswith("/") \
                 or key.startswith("/") or ":" in key:
             self._log(tenant, "scoped_key", False, "invalid_key")
             raise ValueError("invalid key")
@@ -180,8 +217,10 @@ class TenantGuard:
             return {"allowed": False, "reason": "foreign_or_unscoped_key",
                     "fail_closed": True, "live_trading_authorized": False}
         key = scoped[len(prefix):]
-        if not _KEY_RE.match(key) or ".." in key.split("/") \
-                or "//" in key or key.startswith("/") or ":" in key:
+        if len(key) > 512 or not _KEY_RE.match(key) \
+                or ".." in key.split("/") or "." in key.split("/") \
+                or "//" in key or key.endswith("/") \
+                or key.startswith("/") or ":" in key:
             self._log(tenant, "parse_scoped_key", False, "invalid_key")
             return {"allowed": False, "reason": "invalid_key",
                     "fail_closed": True, "live_trading_authorized": False}
