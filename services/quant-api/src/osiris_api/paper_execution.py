@@ -1183,7 +1183,29 @@ def _order_breaks(conn: sqlite3.Connection) -> list[str]:
     return breaks
 
 
+# Stored values that cannot even be parsed/compared (non-numeric cash,
+# NaN/Infinity marks, ...) are a corrupt book.  Every caller of
+# _reconcile_breaks -- the order integrity gate and the collateral /
+# counterparty / asset-exposure / stress / surveillance / attribution /
+# strategy-P&L reports -- treats a non-empty break list as fail-closed,
+# but none of them catches InvalidOperation/OverflowError, so a corrupt
+# stored value used to escape as a 500 (and, on the submit path, as an
+# unhandled exception instead of a rejection).  Convert it to a break
+# here, at the one choke point, mirroring paper_capital's handling.
+_CORRUPT_BOOK_ERRORS = (
+    ValueError, ArithmeticError, TypeError, KeyError, AttributeError,
+    IndexError,
+)
+
+
 def _reconcile_breaks(conn: sqlite3.Connection) -> list[str]:
+    try:
+        return _reconcile_breaks_inner(conn)
+    except _CORRUPT_BOOK_ERRORS:
+        return ["corrupt_book"]
+
+
+def _reconcile_breaks_inner(conn: sqlite3.Connection) -> list[str]:
     account = conn.execute("SELECT * FROM paper_exec_meta WHERE id=1").fetchone()
     if account is None:
         return []
@@ -3251,14 +3273,34 @@ def _build_reconciliation_report(conn: sqlite3.Connection, account: sqlite3.Row)
         unmarked: list[str] = []
         expected_unrealized, unmarked = _expected_unrealized(
             positions, _marks(conn), exact=_closing_settlement_enabled(conn))
-    except ValueError:
+    except _CORRUPT_BOOK_ERRORS:
         cash = realized = expected_unrealized = None
         positions = {}
         unmarked = []
-    recorded_positions = {
-        row["symbol"]: (Decimal(row["quantity"]), Decimal(row["average_cost"]))
-        for row in conn.execute("SELECT * FROM paper_exec_positions")
-    }
+    try:
+        recorded_positions = {
+            row["symbol"]: (Decimal(row["quantity"]), Decimal(row["average_cost"]))
+            for row in conn.execute("SELECT * FROM paper_exec_positions")
+        }
+        recorded_unrealized = Decimal(account["unrealized_pnl"])
+        recorded_cash = Decimal(account["cash"])
+        recorded_realized = Decimal(account["realized_pnl"])
+        if not all(value.is_finite() for value in (
+                recorded_unrealized, recorded_cash, recorded_realized)):
+            raise ValueError("non_finite_recorded_balance")
+        if any(not qty.is_finite() or not avg.is_finite()
+               for qty, avg in recorded_positions.values()):
+            raise ValueError("non_finite_recorded_position")
+    except _CORRUPT_BOOK_ERRORS:
+        # A corrupt recorded balance is a failed reconciliation with the
+        # corrupt_book break, never an exception escaping the report.
+        if "corrupt_book" not in breaks:
+            breaks = [*breaks, "corrupt_book"]
+        cash = realized = expected_unrealized = None
+        positions = {}
+        recorded_positions = {}
+        recorded_unrealized = recorded_cash = recorded_realized = Decimal("0")
+        unmarked = []
     position_rows = []
     if cash is not None:
         for symbol in sorted(set(positions) | set(recorded_positions)):
@@ -3272,14 +3314,13 @@ def _build_reconciliation_report(conn: sqlite3.Connection, account: sqlite3.Row)
                 "recorded_average_cost": None if recorded is None else _canonical(recorded[1]),
                 "match": expected == recorded,
             })
-    recorded_unrealized = Decimal(account["unrealized_pnl"])
     fields = []
     if cash is None or realized is None or expected_unrealized is None:
         mismatches = [{"field": "ledger", "expected": "recomputable", "recorded": "recompute_failed"}]
     else:
         fields = [
-            _money_field("cash", cash, Decimal(account["cash"])),
-            _money_field("realized_pnl", realized, Decimal(account["realized_pnl"])),
+            _money_field("cash", cash, recorded_cash),
+            _money_field("realized_pnl", realized, recorded_realized),
             _money_field("unrealized_pnl", expected_unrealized, recorded_unrealized),
         ]
         mismatches = [row for row in fields if not row["match"]]
