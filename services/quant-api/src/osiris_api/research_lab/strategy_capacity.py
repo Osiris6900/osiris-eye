@@ -119,6 +119,8 @@ def _cost_bps(rows: list[dict], aum: float, impact_coefficient: float) -> float:
     for row in rows:
         participation = (row["weight"] * aum
                          / (row["adv_notional"] * row["horizon_days"]))
+        if not math.isfinite(participation):
+            raise ValueError("participation result is not finite")
         impact = (impact_coefficient * row["volatility_bps"]
                   * math.sqrt(participation))
         total += row["weight"] * (row["spread_bps"] / 2.0 + impact)
@@ -152,6 +154,8 @@ def strategy_capacity(instruments, *, current_aum, gross_alpha_bps,
     for row in rows:
         participation = (row["weight"] * aum
                          / (row["adv_notional"] * row["horizon_days"]))
+        if not math.isfinite(participation):
+            raise ValueError("participation result is not finite")
         breached = participation > row["participation_limit"]
         if breached:
             breaches.append(row["instrument"])
@@ -166,6 +170,8 @@ def strategy_capacity(instruments, *, current_aum, gross_alpha_bps,
 
     cost_now = _cost_bps(rows, aum, coefficient)
     net_now = gross - cost_now
+    if not math.isfinite(net_now):
+        raise ValueError("net alpha result is not finite")
 
     # Alpha-decay limit: cost(AUM) = fixed + k*sqrt(AUM); solve for the
     # AUM where net alpha hits the floor.  If even AUM=0 cannot clear the
@@ -179,7 +185,15 @@ def strategy_capacity(instruments, *, current_aum, gross_alpha_bps,
     else:
         # k = d(cost)/d(sqrt(AUM)); recover it from cost at AUM=1.
         k = _cost_bps(rows, 1.0, coefficient) - fixed_cost
-        alpha_capacity_aum = (headroom / k) ** 2 if k > 0.0 else math.inf
+        if k > 0.0 and math.isfinite(headroom):
+            try:
+                alpha_capacity_aum = (headroom / k) ** 2
+            except OverflowError:
+                alpha_capacity_aum = math.inf
+        else:
+            # Unbounded alpha capacity (incl. headroom overflow): the
+            # participation capacity still binds via recommended below.
+            alpha_capacity_aum = math.inf
     recommended = min(capacity_aum, alpha_capacity_aum)
     if not math.isfinite(recommended):
         raise ValueError("capacity result is not finite")
@@ -188,6 +202,9 @@ def strategy_capacity(instruments, *, current_aum, gross_alpha_bps,
     for multiple in _DECAY_MULTIPLES:
         point_aum = capacity_aum * multiple
         point_cost = _cost_bps(rows, point_aum, coefficient)
+        if not math.isfinite(point_aum) \
+                or not math.isfinite(gross - point_cost):
+            raise ValueError("capacity decay result is not finite")
         decay_curve.append({
             "aum": point_aum,
             "capacity_multiple": multiple,
@@ -195,6 +212,9 @@ def strategy_capacity(instruments, *, current_aum, gross_alpha_bps,
             "estimated_net_alpha_bps": gross - point_cost,
         })
 
+    utilization = aum / capacity_aum if capacity_aum > 0.0 else None
+    if utilization is not None and not math.isfinite(utilization):
+        raise ValueError("capacity utilization is not finite")
     within = not breaches and net_now >= floor
     return {
         "schema": "osiris.strategy-capacity.v1",
@@ -205,8 +225,7 @@ def strategy_capacity(instruments, *, current_aum, gross_alpha_bps,
         "alpha_capacity_aum": (None if math.isinf(alpha_capacity_aum)
                                else alpha_capacity_aum),
         "current_aum": aum,
-        "capacity_utilization": (aum / capacity_aum
-                                 if capacity_aum > 0.0 else None),
+        "capacity_utilization": utilization,
         "participation_breaches": breaches,
         "per_instrument": per_instrument,
         "gross_alpha_bps": gross,

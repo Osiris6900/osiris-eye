@@ -38,12 +38,18 @@ def _validate(spot, strike, years, rate, vol, dividend_yield, kind):
         if isinstance(value, bool) or not isinstance(value, (int, float)) \
                 or not _finite(value):
             raise ValueError(f"{name} must be a finite number")
-    if spot <= 0 or strike <= 0:
-        raise ValueError("spot and strike must be > 0")
-    if years < 0:
-        raise ValueError("years to expiry must be >= 0")
-    if vol < 0:
-        raise ValueError("vol must be >= 0")
+    # Domain matches the only production caller (options_chain) and the
+    # implied-vol search ceiling: outside it exp()/log() overflowed to
+    # inf/NaN or crashed instead of failing closed, and vol >> 5 gave a
+    # silently wrong price (d1 overflow) rather than an error.
+    if not 1e-12 <= spot <= 1e12 or not 1e-12 <= strike <= 1e12:
+        raise ValueError("spot and strike must be in [1e-12, 1e12]")
+    if not 0 <= years <= 100:
+        raise ValueError("years to expiry must be in [0, 100]")
+    if not -1.0 <= rate <= 1.0 or not -1.0 <= dividend_yield <= 1.0:
+        raise ValueError("rate and dividend_yield must be in [-1, 1]")
+    if not 0 <= vol <= 5.0:
+        raise ValueError("vol must be in [0, 5]")
     if kind not in ("call", "put"):
         raise ValueError("kind must be 'call' or 'put'")
 
@@ -70,8 +76,8 @@ def price_and_greeks(spot, strike, years, rate, vol,
                 "vega": 0.0, "theta": 0.0, "rho": 0.0, "kind": kind,
                 "expired": True, "live_execution": False,
                 "live_trading_authorized": False}
-    if vol == 0.0:
-        # Deterministic forward: discounted intrinsic of the forward price.
+    if vol == 0.0 or vol * math.sqrt(years) == 0.0:
+        # Deterministic forward (also the vol*sqrt(T) underflow limit): discounted intrinsic of the forward price.
         forward = spot * math.exp((rate - q) * years)
         price = math.exp(-rate * years) * expiration_payoff(
             forward, strike, kind)
@@ -83,7 +89,7 @@ def price_and_greeks(spot, strike, years, rate, vol,
                 "live_execution": False, "live_trading_authorized": False}
 
     sqrt_t = math.sqrt(years)
-    d1 = (math.log(spot / strike)
+    d1 = ((math.log(spot) - math.log(strike))
           + (rate - q + 0.5 * vol * vol) * years) / (vol * sqrt_t)
     d2 = d1 - vol * sqrt_t
     disc_q, disc_r = math.exp(-q * years), math.exp(-rate * years)
@@ -96,6 +102,9 @@ def price_and_greeks(spot, strike, years, rate, vol,
              - sign * rate * strike * disc_r * _norm_cdf(sign * d2)
              + sign * q * spot * disc_q * _norm_cdf(sign * d1))
     rho = sign * strike * years * disc_r * _norm_cdf(sign * d2)
+    if not all(math.isfinite(v) for v in
+               (price, delta, gamma, vega, theta, rho)):
+        raise ValueError("derivatives result is not finite")
     return {"price": price, "delta": delta, "gamma": gamma, "vega": vega,
             "theta": theta, "rho": rho, "kind": kind, "expired": False,
             "live_execution": False, "live_trading_authorized": False}
@@ -108,8 +117,11 @@ def put_call_parity_residual(spot, strike, years, rate,
                             dividend_yield, "call")["price"]
     put = price_and_greeks(spot, strike, years, rate, vol,
                            dividend_yield, "put")["price"]
-    return call - put - (spot * math.exp(-dividend_yield * years)
-                         - strike * math.exp(-rate * years))
+    residual = call - put - (spot * math.exp(-dividend_yield * years)
+                             - strike * math.exp(-rate * years))
+    if not math.isfinite(residual):
+        raise ValueError("parity residual is not finite")
+    return residual
 
 
 def implied_vol(market_price, spot, strike, years, rate,
