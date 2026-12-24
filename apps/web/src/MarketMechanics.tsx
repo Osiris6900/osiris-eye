@@ -13,13 +13,16 @@ type MechanicsModule = {
 function isModule(value: unknown): value is MechanicsModule {
   if (!value || typeof value !== 'object') return false;
   const item = value as Partial<MechanicsModule>;
-  return typeof item.id === 'string' && typeof item.name === 'string'
+  const bounded = (x: unknown, max: number) => typeof x === 'string' && x.length > 0 && x.length <= max;
+  return bounded(item.id, 128) && bounded(item.name, 200)
     && typeof item.endpoint === 'string'
     && /^\/research\/market-mechanics\/[a-z-]+$/.test(item.endpoint)
-    && typeof item.evidence_strength === 'string' && typeof item.mechanism === 'string'
-    && Array.isArray(item.limitations) && item.limitations.every(x => typeof x === 'string')
+    && bounded(item.evidence_strength, 100) && bounded(item.mechanism, 2000)
+    && Array.isArray(item.limitations) && item.limitations.length <= 50
+    && item.limitations.every(x => bounded(x, 1000))
     && !!item.sample_input && typeof item.sample_input === 'object'
-    && !Array.isArray(item.sample_input);
+    && !Array.isArray(item.sample_input)
+    && JSON.stringify(item.sample_input).length <= 100_000;
 }
 
 async function readResponse(response: Response): Promise<unknown> {
@@ -32,9 +35,12 @@ async function readResponse(response: Response): Promise<unknown> {
   if (!response.ok) {
     const detail = body?.detail;
     if (Array.isArray(detail)) {
-      throw new Error(detail.slice(0, 4).map(item =>
-        `${Array.isArray(item.loc) ? item.loc.join('.') : 'Input'}: ${item.msg || 'invalid value'}`
-      ).join('; '));
+      throw new Error(detail.slice(0, 4).map(item => {
+        const loc = Array.isArray(item?.loc)
+          ? item.loc.slice(0, 8).map((part: unknown) => String(part).slice(0, 64)).join('.') : 'Input';
+        const msg = typeof item?.msg === 'string' ? item.msg.slice(0, 200) : 'invalid value';
+        return `${loc}: ${msg}`;
+      }).join('; '));
     }
     throw new Error(typeof detail === 'string' && detail.length <= 300
       ? detail : `API request failed (${response.status}).`);
@@ -87,7 +93,8 @@ export default function MarketMechanics() {
       .then(body => {
         if (disposed) return;
         const items = (body as { modules?: unknown })?.modules;
-        if (!Array.isArray(items) || items.length === 0 || !items.every(isModule)) {
+        if (!Array.isArray(items) || items.length === 0 || items.length > 200 || !items.every(isModule) ||
+            new Set(items.map(item => item.id)).size !== items.length) {
           throw new Error('The API returned an invalid market mechanics catalog.');
         }
         setModules(items);
@@ -111,6 +118,7 @@ export default function MarketMechanics() {
     invalidateRun();
     let payload: unknown;
     try {
+      if (input.length > 200_000) throw new Error('Input is too large (200k characters maximum).');
       payload = JSON.parse(input);
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
         throw new Error('Input must be a JSON object.');
@@ -185,7 +193,7 @@ export default function MarketMechanics() {
     </>}
     <details className="mechanics-auth"><summary>API access · optional bearer token</summary>
       <label htmlFor="mechanics-token">Token for a protected research API</label>
-      <div><input id="mechanics-token" type="password" autoComplete="off" value={tokenDraft} onChange={event => setTokenDraft(event.target.value)} placeholder="Bearer token" /><button type="button" onClick={() => { invalidateRun(); setToken(tokenDraft.trim()); setTokenDraft(''); setRetry(value => value + 1); }}>Apply & load catalog</button></div>
+      <div><input id="mechanics-token" type="password" autoComplete="off" value={tokenDraft} onChange={event => setTokenDraft(event.target.value)} placeholder="Bearer token" /><button type="button" onClick={() => { invalidateRun(); const next = tokenDraft.trim().replace(/^Bearer\s+/i, ''); setToken(/^\S{1,4096}$/.test(next) ? next : ''); setTokenDraft(''); setRetry(value => value + 1); }}>Apply & load catalog</button></div>
       <small>Kept in this page's memory only. Sent to the same research API for catalog and diagnostic requests.</small>
     </details>
   </section>;

@@ -14,7 +14,8 @@
 export function pollWhenVisible(callback: () => void, intervalMs: number): () => void {
   // Fail closed on a bogus interval: setInterval(0/NaN) would spin the
   // callback (and its fetches) as fast as the browser allows.
-  const interval = Number.isFinite(intervalMs) ? Math.max(1000, intervalMs) : 30_000;
+  const interval = Number.isFinite(intervalMs)
+    ? Math.min(300_000, Math.max(1000, intervalMs)) : 30_000;
   const timer = setInterval(() => {
     if (document.visibilityState !== 'hidden') callback();
   }, interval);

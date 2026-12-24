@@ -48,10 +48,17 @@ export default function LiveCryptoTape() {
         current.onmessage = event => {
           if (disposed) return;
           try {
+            // Bounded, strict-decimal frames only (as in angel.ts):
+            // Number() would otherwise accept hex/exponent/whitespace
+            // spellings ('0x10', '1e3', ' 10 ') as a fabricated price,
+            // and an unbounded frame/change could stall rendering.
+            if (typeof event.data !== 'string' || event.data.length > 8192) return;
             const d = JSON.parse(event.data)?.data;
-            if (!d || !symbols.includes(d.s) || typeof d.c !== 'string' || !d.c.trim()
-              || typeof d.P !== 'string' || !d.P.trim()) return;
+            if (!d || !symbols.includes(d.s)
+              || typeof d.c !== 'string' || d.c.length > 32 || !/^\d+(\.\d+)?$/.test(d.c)
+              || typeof d.P !== 'string' || d.P.length > 32 || !/^-?\d+(\.\d+)?$/.test(d.P)) return;
             const price = Number(d.c), change = Number(d.P), receivedAt = Date.now();
+            if (!Number.isFinite(change) || Math.abs(change) > 100_000) return;
             // Shared market-data gate: trusted source, positive finite
             // price, fresh event time. The +5s clock-skew allowance is
             // folded into the policy window so the accepted event-time
@@ -60,7 +67,7 @@ export default function LiveCryptoTape() {
               { symbol: d.s, source: 'binance-spot', price, timestampMs: d.E },
               { nowMs: receivedAt + 5000, maxAgeMs: staleAfterMs + 5000, trustedSources: ['binance-spot'] },
             );
-            if (!gated.accepted || !Number.isFinite(change)) return;
+            if (!gated.accepted) return;
             attempts = 0;
             armWatchdog();
             setNow(receivedAt);
