@@ -26,9 +26,13 @@ class PaperOrderContext:
     current_gross_exposure: float | None = None
 
 
+# 9999-12-31T23:59:59.999Z: the largest instant a datetime can name.
+_MAX_TIME_MS = 253402300799000
+
+
 def _as_of(decision_time_ms: int) -> str | None:
     """Decision instant for the instrument session. An unusable clock is omitted."""
-    if decision_time_ms > 253402300799000:
+    if decision_time_ms > _MAX_TIME_MS:
         return None
     try:
         return datetime.fromtimestamp(decision_time_ms / 1000, timezone.utc).isoformat()
@@ -69,6 +73,11 @@ def authorize_paper_order(
         or context.observation_time_ms < 0
         or context.decision_time_ms < 0
         or context.max_feed_age_ms < 0
+        # Beyond the largest nameable instant _as_of() omits the session
+        # clock, and a 24/7 instrument then authorized on an absurd
+        # (e.g. year-33658) feed timestamp instead of failing closed.
+        or context.observation_time_ms > _MAX_TIME_MS
+        or context.decision_time_ms > _MAX_TIME_MS
     ):
         return False, "invalid_feed_timestamp"
     age = context.decision_time_ms - context.observation_time_ms

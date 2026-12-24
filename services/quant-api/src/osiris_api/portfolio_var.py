@@ -158,6 +158,12 @@ def evaluate_portfolio_var(payload: Any) -> dict[str, Any]:
     confidences = sorted({finite(c, "confidences[]") for c in raw_conf})
     if any(not 0.5 < c < 0.999 for c in confidences):
         raise ValueError("each confidence must be in (0.5, 0.999)")
+    # Results are keyed at 4 decimal places; two distinct confidences
+    # rounding to the same key (0.95001 and 0.95004) silently overwrote
+    # each other, dropping a requested risk level from the report.
+    if len({f"{c:.4f}" for c in confidences}) != len(confidences):
+        raise ValueError(
+            "confidences must be distinct at 4 decimal places")
 
     horizon = integer(payload.get("horizon_days", 1), "horizon_days",
                       minimum=1)

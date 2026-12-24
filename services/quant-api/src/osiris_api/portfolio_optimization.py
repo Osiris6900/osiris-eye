@@ -172,7 +172,12 @@ def optimize_portfolio(payload: Any) -> dict[str, Any]:
     if not 0.0 <= cost_bps <= 10_000.0:
         raise ValueError("transaction_cost_bps must be in [0, 10000]")
 
-    bounds_raw = payload.get("bounds") or {}
+    # Only an absent/null bounds means "no bounds". A falsy non-object
+    # ([], 0, False, "") is a malformed constraint the caller supplied;
+    # `or {}` silently dropped it and published an unconstrained proposal.
+    bounds_raw = payload.get("bounds")
+    if bounds_raw is None:
+        bounds_raw = {}
     if not isinstance(bounds_raw, dict):
         raise ValueError("bounds must be an object")
     unknown_bounds = set(bounds_raw) - set(assets)
@@ -194,7 +199,11 @@ def optimize_portfolio(payload: Any) -> dict[str, Any]:
     if sum(lo) > 1.0 + 1e-12 or sum(hi) < 1.0 - 1e-12:
         raise ValueError("bounds are infeasible for a fully-invested portfolio")
 
-    current_raw = payload.get("current_weights") or {}
+    # Same rule as bounds: a falsy non-object current_weights must not be
+    # silently read as "holding nothing", understating turnover/cost.
+    current_raw = payload.get("current_weights")
+    if current_raw is None:
+        current_raw = {}
     if not isinstance(current_raw, dict):
         raise ValueError("current_weights must be an object")
     unknown = set(current_raw) - set(assets)
