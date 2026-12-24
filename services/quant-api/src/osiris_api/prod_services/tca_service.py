@@ -111,12 +111,13 @@ def tca_estimate(qty: float, adv: float, sigma: float, k: float = 0.5,
     calibrated = not reasons
     participation = qty / adv
     impact = k * sigma * math.sqrt(participation)
-    if not (math.isfinite(participation) and math.isfinite(impact)):
-        # Finite inputs can still overflow (qty/adv, k*sigma): an inf
-        # impact_bps is not a publishable cost estimate.
+    impact_bps = impact * 1e4
+    if not (math.isfinite(participation) and math.isfinite(impact_bps)):
+        # Finite inputs can still overflow (qty/adv, k*sigma, bps scaling):
+        # an inf impact_bps is not a publishable cost estimate.
         raise ValueError("tca result is not finite")
     return {
-        "impact_bps": impact * 1e4,
+        "impact_bps": impact_bps,
         "participation": participation,
         "participation_exceeds_adv": participation > 1,
         "model_validity": ("extrapolated_participation_above_adv"

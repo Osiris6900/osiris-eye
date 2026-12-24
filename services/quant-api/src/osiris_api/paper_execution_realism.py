@@ -14,7 +14,7 @@ Live trading is never authorized by this module.
 """
 from __future__ import annotations
 
-from decimal import ROUND_UP, Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from math import isqrt
 from typing import Any
@@ -45,11 +45,11 @@ PROFILES: dict[str, dict[str, Any]] = {
     },
 }
 
-_FEE_QUANTUM = Decimal("0.00000001")
-
 
 def _decimal(value: Any, field: str, *, positive: bool = False) -> Decimal:
     if isinstance(value, bool) or not isinstance(value, (str, int, Decimal)):
+        raise ValueError(f"invalid_{field}")
+    if isinstance(value, str) and len(value) > 128:
         raise ValueError(f"invalid_{field}")
     try:
         number = Decimal(str(value))
@@ -86,10 +86,13 @@ def _sqrt_fraction(value: Fraction) -> Fraction:
 
 def _fee(profile: dict[str, Any], notional: Fraction) -> Decimal:
     raw = notional * Fraction(Decimal(profile["fee_bps"])) / 10_000
-    fee = Decimal(raw.numerator) / Decimal(raw.denominator)
-    fee = max(fee, Decimal(profile["min_fee"]))
-    # Fees round UP: a scenario may never understate its own costs.
-    return fee.quantize(_FEE_QUANTUM, rounding=ROUND_UP)
+    raw = max(raw, Fraction(Decimal(profile["min_fee"])))
+    # Fees round UP: a scenario may never understate its own costs. Exact
+    # integer ceiling to the quantum: Decimal division/quantize under the
+    # default 28-digit context raised InvalidOperation (and could round
+    # down) once qty*price pushed the fee past 28 significant digits.
+    units = -(-raw.numerator * 10**8 // raw.denominator)
+    return Decimal(f"{units // 10**8}.{units % 10**8:08d}")
 
 
 def _ms(value: Any, field: str) -> int | None:
@@ -194,7 +197,13 @@ def evaluate_scenario(
         return rejected("negative_balance_prevented")
 
     def dec(value: Fraction) -> str:
-        return format((Decimal(value.numerator) / Decimal(value.denominator)).normalize(), "f")
+        # 60-digit context: the default 28 truncated huge notionals/cash.
+        from decimal import localcontext
+        with localcontext() as ctx:
+            ctx.prec = 60
+            return format(
+                (Decimal(value.numerator) / Decimal(value.denominator)).normalize(),
+                "f")
 
     return {
         **base,

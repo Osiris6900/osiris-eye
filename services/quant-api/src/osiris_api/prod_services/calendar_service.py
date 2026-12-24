@@ -25,13 +25,19 @@ def next_open_day(d: date, holidays: set, exchange: str) -> dict:
         raise ValueError("date required")
     if not isinstance(exchange, str) or not exchange.strip():
         raise ValueError("exchange required")
+    # Bounded like research_lab.next_business_day: a holiday set covering
+    # every future weekday must fail closed, not pin a worker to date.max.
+    n = d
     try:
-        n = d + timedelta(days=1)
-        while not is_open(n, holidays):
+        for _ in range(3660):
             n += timedelta(days=1)
+            if is_open(n, holidays):
+                break
+        else:
+            raise ValueError("no open day within search bound")
     except OverflowError as exc:  # date.max: fail closed, never crash
         raise ValueError("date out of range") from exc
-    return {"next_open": n.isoformat(), "exchange": exchange,
+    return {"next_open": n.isoformat(), "exchange": exchange.strip(),
             "days_skip": (n - d).days, "live_trading_authorized": False}
 
 
