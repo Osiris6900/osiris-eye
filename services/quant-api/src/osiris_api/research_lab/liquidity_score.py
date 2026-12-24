@@ -122,6 +122,7 @@ def evaluate_liquidity(observations, *, order_value,
         if any(as_of - t > max_age for t in observed):
             raise ValueError("stale liquidity observation (age exceeds "
                              "max_age_ms)")
+    median_amihud = statistics.median(amihud)
     median_traded = statistics.median(traded)
     median_spread = statistics.median(spreads)
     median_depth = statistics.median(depths)
@@ -129,7 +130,7 @@ def evaluate_liquidity(observations, *, order_value,
     daily_capacity = participation * median_traded
     days_to_liquidate = order / daily_capacity
     if not all(math.isfinite(v) for v in (
-            median_traded, median_spread, median_depth,
+            median_traded, median_spread, median_depth, median_amihud,
             depth_coverage, daily_capacity, days_to_liquidate)):
         raise ValueError("liquidity result is not finite")
 
@@ -162,7 +163,7 @@ def evaluate_liquidity(observations, *, order_value,
         "order_value": order,
         "median_traded_value": median_traded,
         "median_spread_bps": median_spread,
-        "median_amihud_ratio": statistics.median(amihud),
+        "median_amihud_ratio": median_amihud,
         "median_displayed_depth_value": median_depth,
         "depth_coverage_ratio": depth_coverage,
         "max_participation_rate": participation,

@@ -96,9 +96,18 @@ def validate_spec(spec) -> Dict:
             "live_trading_authorized": False}
 
 
+MAX_SAMPLE = 100_000
+MAX_PERMUTATIONS = 100_000
+# Shuffle work budget: permutations * pooled size.  Without it a caller
+# could hang the worker with permutations=10**12 or huge samples.
+MAX_PERMUTATION_WORK = 20_000_000
+
+
 def _sample(name, values):
     if not isinstance(values, (list, tuple)) or len(values) < 2:
         raise ValueError(f"{name} needs at least 2 observations")
+    if len(values) > MAX_SAMPLE:
+        raise ValueError(f"{name} exceeds {MAX_SAMPLE} observations")
     out = []
     for value in values:
         if isinstance(value, bool) or not isinstance(value, (int, float)) \
@@ -118,19 +127,40 @@ def _permutation_pvalue(treated, control, observed, seed, permutations):
             chosen = set(idx)
             t = [pooled[i] for i in idx]
             c = [pooled[i] for i in range(total) if i not in chosen]
-            if abs(sum(t) / len(t) - sum(c) / len(c)) >= abs(observed) \
+            if abs(_mean(t) - _mean(c)) >= abs(observed) \
                     - 1e-12:
                 extreme += 1
         return extreme / combos, "exact"
+    if permutations * total > MAX_PERMUTATION_WORK:
+        raise ValueError("permutation work budget exceeded; "
+                         "reduce permutations or sample size")
     rng = random.Random(seed)
     extreme = 0
     for _ in range(permutations):
         shuffled = pooled[:]
         rng.shuffle(shuffled)
         t, c = shuffled[:n_treated], shuffled[n_treated:]
-        if abs(sum(t) / len(t) - sum(c) / len(c)) >= abs(observed):
+        if abs(_mean(t) - _mean(c)) >= abs(observed):
             extreme += 1
     return (extreme + 1) / (permutations + 1), "permutation"
+
+
+def _mean(values):
+    # Scaled mean: sum()/fmean overflow on same-sign extremes such as
+    # [1e308, 1e308] even though the mean itself is representable.
+    scale = max(abs(v) for v in values)
+    if scale == 0.0:
+        return 0.0
+    return scale * (sum(v / scale for v in values) / len(values))
+
+
+def _effect(treated, control):
+    # A genuine difference beyond float range fails closed instead of
+    # returning inf with a no_effect_detected verdict.
+    effect = _mean(treated) - _mean(control)
+    if not math.isfinite(effect):
+        raise ValueError("effect size is not finite")
+    return effect
 
 
 def estimate_effect(treated, control, *, placebo_treated=None,
@@ -143,9 +173,18 @@ def estimate_effect(treated, control, *, placebo_treated=None,
             or not 0.0 < alpha < 1.0:
         raise ValueError("alpha must be in (0, 1)")
     if isinstance(permutations, bool) \
-            or not isinstance(permutations, int) or permutations < 99:
-        raise ValueError("permutations must be an integer >= 99")
-    effect = sum(treated) / len(treated) - sum(control) / len(control)
+            or not isinstance(permutations, int) \
+            or not 99 <= permutations <= MAX_PERMUTATIONS:
+        raise ValueError(
+            f"permutations must be an integer in [99, {MAX_PERMUTATIONS}]")
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError("seed must be an integer")
+    if permutations * (len(treated) + len(control)) \
+            > MAX_PERMUTATION_WORK and math.comb(
+                len(treated) + len(control), len(treated)) > 2000:
+        raise ValueError("permutation work budget exceeded; "
+                         "reduce permutations or sample size")
+    effect = _effect(treated, control)
     pvalue, method = _permutation_pvalue(treated, control, effect, seed,
                                          permutations)
     out = {"effect": effect, "p_value": pvalue, "method": method,
@@ -158,7 +197,7 @@ def estimate_effect(treated, control, *, placebo_treated=None,
     if placebo_treated is not None:
         pt = _sample("placebo_treated", placebo_treated)
         pc = _sample("placebo_control", placebo_control)
-        placebo_effect = sum(pt) / len(pt) - sum(pc) / len(pc)
+        placebo_effect = _effect(pt, pc)
         placebo_p, _ = _permutation_pvalue(pt, pc, placebo_effect, seed,
                                            permutations)
         out["placebo"] = {"effect": placebo_effect, "p_value": placebo_p,
