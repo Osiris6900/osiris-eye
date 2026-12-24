@@ -10,6 +10,16 @@ import math
 import re
 from pathlib import Path
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 REQUIRED = (
     "p2p_cross_host_passed",
     "crypto_negative_tests_passed",
@@ -55,7 +65,7 @@ def validate(record):
         errors.append("artifact_sha256s must be unique SHA-256 digests of retained evidence bytes")
     for key in ("measured_rto_seconds", "measured_rpo_seconds"):
         value = record.get(key)
-        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        if type(value) not in (int, float) or not _finite(value) or value < 0:
             errors.append(f"{key} must be a finite non-negative measurement")
     signoff = record.get("independent_signoff")
     if not isinstance(signoff, dict) or set(signoff) != {"reviewer", "organization", "decision"}:

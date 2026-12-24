@@ -52,6 +52,17 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
+
 _SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _PEER_IN_ADDR = re.compile(r"/p2p/([A-Za-z0-9]+)")
@@ -147,7 +158,7 @@ def _is_int(value) -> bool:
 
 def _is_num(value) -> bool:
     return (isinstance(value, (int, float))
-            and not isinstance(value, bool) and math.isfinite(value))
+            and not isinstance(value, bool) and _finite(value))
 
 
 def _placeholder_hex(value: str) -> bool:

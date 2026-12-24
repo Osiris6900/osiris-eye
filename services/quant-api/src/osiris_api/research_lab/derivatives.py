@@ -10,6 +10,16 @@ no-arbitrage bounds instead of extrapolating.
 import math
 from typing import Dict
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 _SQRT2 = math.sqrt(2.0)
 
 
@@ -26,7 +36,7 @@ def _validate(spot, strike, years, rate, vol, dividend_yield, kind):
                         ("years", years), ("rate", rate), ("vol", vol),
                         ("dividend_yield", dividend_yield)):
         if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                or not math.isfinite(value):
+                or not _finite(value):
             raise ValueError(f"{name} must be a finite number")
     if spot <= 0 or strike <= 0:
         raise ValueError("spot and strike must be > 0")
@@ -108,7 +118,7 @@ def implied_vol(market_price, spot, strike, years, rate,
     _validate(spot, strike, years, rate, 0.0, dividend_yield, kind)
     if isinstance(market_price, bool) \
             or not isinstance(market_price, (int, float)) \
-            or not math.isfinite(market_price) or market_price < 0:
+            or not _finite(market_price) or market_price < 0:
         raise ValueError("market_price must be finite and >= 0")
     if years == 0.0:
         raise ValueError("implied vol is undefined at expiry")

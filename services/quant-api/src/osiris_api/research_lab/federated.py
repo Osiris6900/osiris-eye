@@ -17,6 +17,16 @@ import math
 import statistics
 from typing import Dict, List
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 
 def _vector(value):
     if not isinstance(value, (list, tuple)) or not value:
@@ -24,7 +34,7 @@ def _vector(value):
     out = []
     for item in value:
         if isinstance(item, bool) or not isinstance(item, (int, float)) \
-                or not math.isfinite(item):
+                or not _finite(item):
             return None
         out.append(float(item))
     return out
@@ -49,7 +59,7 @@ def aggregate(updates, authorized, *, method="median", max_norm=10.0,
     for name, value in (("max_norm", max_norm),
                         ("trim_fraction", trim_fraction)):
         if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                or not math.isfinite(value):
+                or not _finite(value):
             return fail(f"invalid_{name}")
     if max_norm <= 0 or not 0.0 <= trim_fraction < 0.5:
         return fail("invalid_parameters")
@@ -128,7 +138,7 @@ def poisoning_screen(updates, *, max_distance) -> Dict:
     """
     if isinstance(max_distance, bool) \
             or not isinstance(max_distance, (int, float)) \
-            or not math.isfinite(max_distance) or max_distance < 0:
+            or not _finite(max_distance) or max_distance < 0:
         raise ValueError("max_distance must be finite and >= 0")
     if not isinstance(updates, (list, tuple)) or not updates:
         return {"pass": False, "reason": "empty", "flagged": [],

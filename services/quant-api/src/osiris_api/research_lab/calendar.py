@@ -22,8 +22,14 @@ def _holidays(holidays) -> set:
         return set()
     if isinstance(holidays, (str, bytes, dict)):
         raise ValueError("holidays must be dates")
+    # Bounded materialisation: an unbounded/infinite iterable would pin
+    # a worker; more holidays than the max range can never matter.
+    result = set()
     try:
-        result = set(holidays)
+        for count, holiday in enumerate(holidays, 1):
+            if count > _MAX_RANGE_DAYS:
+                raise ValueError("too many holidays")
+            result.add(holiday)
     except TypeError as exc:
         raise ValueError("holidays must be dates") from exc
     if any(isinstance(h, datetime) or not isinstance(h, date) for h in result):

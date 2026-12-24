@@ -30,6 +30,16 @@ import random
 import statistics
 from typing import Dict, List
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 _PAPER = {"live_execution": False, "live_trading_authorized": False,
           "paper_only": True}
 _NORM = statistics.NormalDist()
@@ -37,7 +47,7 @@ _NORM = statistics.NormalDist()
 
 def _num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) \
-        and math.isfinite(v)
+        and _finite(v)
 
 
 def _out(ok, **kw):

@@ -11,6 +11,16 @@ import json
 import math
 from pathlib import Path
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 def timestamp(value):
     if not isinstance(value, str):
         raise ValueError("timestamp must be a string")
@@ -27,7 +37,7 @@ def validate(rows, max_delay_seconds=300):
     # (delay > NaN is False; delay > inf is False), so reject non-finite.
     if (not isinstance(max_delay_seconds, (int, float))
             or isinstance(max_delay_seconds, bool)
-            or not math.isfinite(max_delay_seconds)
+            or not _finite(max_delay_seconds)
             or max_delay_seconds < 0):
         return ["max_delay_seconds must be finite and nonnegative"]
     for index, row in enumerate(rows):

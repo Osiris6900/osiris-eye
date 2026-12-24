@@ -20,6 +20,16 @@ from urllib.parse import urlparse
 
 from check_p2p_outage_recovery import analyze as analyze_outage
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 POLICY_PATH = Path(__file__).resolve().parents[1] / "config" / "p2p_load_acceptance_policy.json"
 POLICY_SCHEMA = "osiris.p2p_load_acceptance_policy.v1"
 EVIDENCE_SCHEMA = "osiris.p2p_load_acceptance.v1"
@@ -35,8 +45,11 @@ POLICY_FIELDS = {
 def _number(value: object, name: str, *, positive: bool = False) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a finite number")
-    value = float(value)
-    if not math.isfinite(value) or value < 0 or (positive and value <= 0):
+    try:
+        value = float(value)
+    except OverflowError:  # huge int is invalid evidence, never a crash
+        raise ValueError(f"{name} must be a finite number") from None
+    if not _finite(value) or value < 0 or (positive and value <= 0):
         qualifier = "positive" if positive else "nonnegative"
         raise ValueError(f"{name} must be a finite {qualifier} number")
     return value

@@ -28,8 +28,12 @@ _TOL = 1e-9
 
 
 def _finite(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) \
-        and math.isfinite(value)
+    # Huge int is invalid input, never an OverflowError crash.
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) \
+            and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def check_trace(events, max_exposure) -> Dict:
