@@ -61,7 +61,7 @@ export function SourceViews({ kind, authorization }: { kind: 'options' | 'news';
     {loading && <p role="status">Loading source snapshots…</p>}{error && <p role="alert">{error}</p>}
     {/* Not-loaded, unavailable and available-but-empty are different
         states; only a validated empty snapshot may say "no records". */}
-    {!loading && !error && !data && <p role="status">No snapshot loaded yet. Load a snapshot to see recorded source data; nothing is assumed available.</p>}
+    {!loading && !error && !data && <p role="status">{kind === 'options' ? 'Options chain unavailable' : 'News and sentiment unavailable'} until a snapshot is loaded. Nothing is assumed available before then.</p>}
     {!loading && data?.status === 'unavailable' && <p>{kind === 'options' ? 'Options chain unavailable.' : 'News and sentiment unavailable.'} An allowed source must supply a current snapshot. No sample values replace missing data.</p>}
     {!loading && data?.status === 'available' && records.length === 0 && <p>No records in this snapshot. The source answered, but recorded nothing for this entity.</p>}
     {data && <p>Query as of: {textValue(data.as_of)} · {records.length} records · {textValue(data.reason, 'Available')}

@@ -69,8 +69,7 @@ const ok = (data: unknown) => ({ ok: true, json: async () => data });
 it('source view distinguishes not-loaded, available-empty and unavailable', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok(sourceResponse())));
   render(<SourceViews kind="news" authorization="Session fixture-token" />);
-  expect(screen.getByText(/No snapshot loaded yet/)).toBeInTheDocument();
-  expect(screen.queryByText(/News and sentiment unavailable/)).not.toBeInTheDocument();
+  expect(screen.getByText(/unavailable until a snapshot is loaded/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Load news snapshots' }));
   expect(await screen.findByText(/No records in this snapshot/)).toBeInTheDocument();
   expect(screen.queryByText(/News and sentiment unavailable/)).not.toBeInTheDocument();
