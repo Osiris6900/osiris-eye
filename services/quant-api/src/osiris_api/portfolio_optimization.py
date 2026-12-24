@@ -23,6 +23,11 @@ from ._systems_a_common import PAPER_ONLY, aligned_series, finite, mapping, mean
 
 _MAX_ASSETS = 64
 _MAX_OBSERVATIONS = 20_000
+# Estimate magnitudes: unbounded mu/covariance (1e308) underflowed the
+# solver step to ~0 and published the starting weights as a proposal.
+_MAX_ABS_EXPECTED_RETURN = 10.0
+_MAX_ABS_COVARIANCE = 10.0
+_MAX_ABS_CURRENT_WEIGHT = 2.0
 
 
 def _require_finite_result(value: Any, label: str) -> None:
@@ -50,6 +55,9 @@ def estimate_covariance(returns: Any, *, shrinkage: float = 0.1) -> dict[str, An
         raise ValueError("returns assets must be unique ignoring case")
     if len(assets) > _MAX_ASSETS:
         raise ValueError(f"at most {_MAX_ASSETS} assets")
+    for asset in assets:
+        if any(r < -1.0 for r in data[asset]):
+            raise ValueError(f"returns.{asset} has a return < -100%")
     n = len(next(iter(data.values())))
     if n > _MAX_OBSERVATIONS:
         raise ValueError(f"at most {_MAX_OBSERVATIONS} observations")
@@ -83,7 +91,11 @@ def _validate_covariance(raw: Any, assets: list[str]) -> list[list[float]]:
         row_map = mapping(cov_map[a], f"covariance.{a}")
         if sorted(row_map) != assets:
             raise ValueError("covariance must be square over the same assets")
-        matrix.append([finite(row_map[b], f"covariance.{a}.{b}") for b in assets])
+        row = [finite(row_map[b], f"covariance.{a}.{b}") for b in assets]
+        if any(abs(v) > _MAX_ABS_COVARIANCE for v in row):
+            raise ValueError(f"covariance.{a} entries must be within "
+                             f"[-{_MAX_ABS_COVARIANCE}, {_MAX_ABS_COVARIANCE}]")
+        matrix.append(row)
     for i, a in enumerate(assets):
         if matrix[i][i] < 0:
             raise ValueError(f"covariance variance for {a} must be >= 0")
@@ -152,6 +164,9 @@ def optimize_portfolio(payload: Any) -> dict[str, Any]:
     if len(assets) > _MAX_ASSETS:
         raise ValueError(f"at most {_MAX_ASSETS} assets")
     mu = [finite(mu_map[a], f"expected_returns.{a}") for a in assets]
+    if any(abs(v) > _MAX_ABS_EXPECTED_RETURN for v in mu):
+        raise ValueError("expected_returns entries must be within "
+                         f"[-{_MAX_ABS_EXPECTED_RETURN}, {_MAX_ABS_EXPECTED_RETURN}]")
     if payload.get("covariance") is not None:
         cov = _validate_covariance(payload["covariance"], assets)
         cov_source = "caller_supplied"
@@ -210,6 +225,9 @@ def optimize_portfolio(payload: Any) -> dict[str, Any]:
     if unknown:
         raise ValueError(f"current_weights has unknown assets: {sorted(unknown)}")
     w0 = [finite(current_raw.get(a, 0.0), f"current_weights.{a}") for a in assets]
+    if any(abs(v) > _MAX_ABS_CURRENT_WEIGHT for v in w0):
+        raise ValueError("current_weights entries must be within "
+                         f"[-{_MAX_ABS_CURRENT_WEIGHT}, {_MAX_ABS_CURRENT_WEIGHT}]")
 
     n = len(assets)
     # Lipschitz bound for the smooth part via Gershgorin row sums.

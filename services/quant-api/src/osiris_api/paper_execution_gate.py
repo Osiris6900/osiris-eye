@@ -28,6 +28,9 @@ class PaperOrderContext:
 
 # 9999-12-31T23:59:59.999Z: the largest instant a datetime can name.
 _MAX_TIME_MS = 253402300799000
+# One day, matching paper_execution_realism's ms cap: an unbounded age
+# budget let a caller declare any stale feed fresh.
+_MAX_FEED_AGE_MS = 86_400_000
 
 
 def _as_of(decision_time_ms: int) -> str | None:
@@ -73,6 +76,7 @@ def authorize_paper_order(
         or context.observation_time_ms < 0
         or context.decision_time_ms < 0
         or context.max_feed_age_ms < 0
+        or context.max_feed_age_ms > _MAX_FEED_AGE_MS
         # Beyond the largest nameable instant _as_of() omits the session
         # clock, and a 24/7 instrument then authorized on an absurd
         # (e.g. year-33658) feed timestamp instead of failing closed.

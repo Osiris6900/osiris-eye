@@ -48,7 +48,7 @@ def test_var_confidences_and_case_duplicate_assets_bounded():
 
 
 def test_covariance_overflow_and_size_bounds_fail_closed():
-    with pytest.raises(ValueError, match="not finite"):
+    with pytest.raises(ValueError, match="-100%"):
         estimate_covariance({"A": [1e308, -1e308, 0.0]})
     with pytest.raises(ValueError, match="at most 64 assets"):
         estimate_covariance({f"A{i}": [0.01, 0.02, 0.03]
@@ -73,10 +73,10 @@ def test_optimization_ignored_inputs_fail_closed():
         optimize_portfolio({**_OPT, "bounds": {"ZZZ": [0.0, 0.5]}})
     with pytest.raises(ValueError, match="unknown fields"):
         optimize_portfolio({**_OPT, "live": True})
-    with pytest.raises(ValueError, match="not finite"):
+    with pytest.raises(ValueError, match="current_weights"):
         optimize_portfolio({**_OPT, "transaction_cost_bps": 10_000.0,
                             "current_weights": {"A": 1e308}})
-    with pytest.raises(ValueError, match="constraints"):
+    with pytest.raises(ValueError, match="expected_returns"):
         optimize_portfolio({**_OPT, "expected_returns":
                             {"A": 1e308, "B": 1e308}})
 

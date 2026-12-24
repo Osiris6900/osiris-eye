@@ -26,6 +26,10 @@ PAPER_SCHEMA = "osiris.paper_intent.v1"
 PAPER_SOURCE = "paper:observation-bridge"
 DEFAULT_MAX_AGE_SECONDS = 300.0
 DEFAULT_MAX_FUTURE_SKEW_SECONDS = 60.0
+# Caps, not just defaults: an unbounded caller budget (1e12s) silently
+# disabled the staleness/future-dating gates this bridge exists to enforce.
+MAX_AGE_SECONDS = 86_400.0
+MAX_FUTURE_SKEW_SECONDS = 3_600.0
 _DATETIME_TYPE = datetime
 
 
@@ -84,11 +88,13 @@ def _reference_price(payload: dict[str, Any]) -> float:
         if field not in payload:
             continue
         value = payload[field]
-        if isinstance(value, bool):
+        # No string coercion: float() accepts "1_000"/" 1e3 " spellings a
+        # stored JSON number never produces; other paper modules reject str.
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise PaperBridgeRefused("stored_observation_price_invalid")
         try:
             number = float(value)
-        except (TypeError, ValueError, OverflowError) as exc:
+        except OverflowError as exc:
             raise PaperBridgeRefused("stored_observation_price_invalid") from exc
         if not math.isfinite(number) or number <= 0:
             raise PaperBridgeRefused("stored_observation_price_invalid")
@@ -150,9 +156,22 @@ def evaluate_stored_observation(
         )
     except OverflowError:
         valid_bounds = False
-    if not valid_bounds or max_age_seconds <= 0 or max_future_skew_seconds < 0:
+    if (not valid_bounds or max_age_seconds <= 0
+            or max_age_seconds > MAX_AGE_SECONDS
+            or max_future_skew_seconds < 0
+            or max_future_skew_seconds > MAX_FUTURE_SKEW_SECONDS):
         raise PaperBridgeRefused("invalid_freshness_bounds")
-    providers = {str(item).strip() for item in allowed_providers if str(item).strip()}
+    # A bare string would iterate as single-character providers, and
+    # str(item) coerced 123 into an authorized "123" provider.
+    if isinstance(allowed_providers, (str, bytes)) or allowed_providers is None:
+        raise PaperBridgeRefused("invalid_allowed_providers")
+    try:
+        provider_items = list(allowed_providers)
+    except TypeError as exc:
+        raise PaperBridgeRefused("invalid_allowed_providers") from exc
+    if any(not isinstance(item, str) for item in provider_items):
+        raise PaperBridgeRefused("invalid_allowed_providers")
+    providers = {item.strip() for item in provider_items if item.strip()}
     if not providers:
         raise PaperBridgeRefused("no_authorized_providers")
 
