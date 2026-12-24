@@ -1,11 +1,12 @@
-from typing import Any
+from typing import Annotated, Any
 import hmac
 import os
 import re
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from .auth_floor import previous_token_acceptable, shared_token_misconfiguration
 from .auth_throttle import SHARED_AUTH_THROTTLE, credential_presented
@@ -108,6 +109,28 @@ async def _redacted_http_exception(request: Request, exc: HTTPException):
 async def _redacted_unhandled_exception(request: Request, exc: Exception):
     """Unhandled errors return a stable code, never exception text."""
     return JSONResponse(status_code=500, content={"detail": "internal_error"})
+
+
+@app.exception_handler(RequestValidationError)
+async def _sanitized_validation_exception(request: Request,
+                                          exc: RequestValidationError):
+    """422 without echoing submitted input.
+
+    FastAPI's default validation body echoes the offending input,
+    which both leaks submitted values back and crashes JSON
+    serialisation (500) when that input is Infinity/NaN -- exactly
+    the non-finite values the route models now refuse. Location,
+    type and message are enough for a client to fix its request.
+    """
+    errors = [
+        {"loc": [str(part) for part in error.get("loc", ())],
+         "type": str(error.get("type", "validation_error")),
+         "msg": redact_text(str(error.get("msg", "invalid input")))}
+        for error in exc.errors()[:50]
+    ]
+    return JSONResponse(status_code=422, content={"detail": errors})
+
+
 app.include_router(verified_paper_gate_router)
 app.include_router(signed_paper_signal_router)
 app.include_router(intelligence_router)
@@ -239,6 +262,28 @@ def _require_security(request: Request) -> dict:
     return _require_scope(request, "security")
 
 
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+
+def _auth_rejection(status_code: int, detail: str,
+                    headers: dict | None = None) -> JSONResponse:
+    """Auth rejection with the baseline security headers.
+
+    ``require_api_token`` is registered after ``security_headers``,
+    so Starlette runs it outermost: its 401/429/503 short-circuits
+    never pass through the headers middleware. The most sensitive
+    responses must not be the ones missing nosniff/no-store.
+    """
+    merged = {**_SECURITY_HEADERS, **(headers or {})}
+    return JSONResponse(status_code=status_code,
+                        content={"detail": detail}, headers=merged)
+
+
 @app.middleware("http")
 async def require_api_token(request: Request, call_next):
     """Protect API routes when configured; production fails closed without a token."""
@@ -273,16 +318,15 @@ async def require_api_token(request: Request, call_next):
     production = not is_development_env()
     if not configured_token:
         if production:
-            return JSONResponse(
-                status_code=503,
-                content={"detail": "API unavailable: OSIRIS_API_TOKEN must be configured in production"},
-            )
+            return _auth_rejection(
+                503,
+                "API unavailable: OSIRIS_API_TOKEN must be configured in production")
         return await call_next(request)
 
     if is_weak_token(configured_token):
-        return JSONResponse(status_code=503, content={"detail": "API unavailable: OSIRIS_API_TOKEN is weak or a placeholder"})
+        return _auth_rejection(503, "API unavailable: OSIRIS_API_TOKEN is weak or a placeholder")
     if shared_token_misconfiguration(os.environ):
-        return JSONResponse(status_code=503, content={"detail": "API unavailable: OSIRIS_API_TOKEN must not be shared with an admin role token"})
+        return _auth_rejection(503, "API unavailable: OSIRIS_API_TOKEN must not be shared with an admin role token")
     import time as _time
 
     peer = request.client.host if request.client else None
@@ -292,11 +336,9 @@ async def require_api_token(request: Request, call_next):
     if retry_after is not None:
         # Locked out after repeated failures (#373): refuse even a
         # correct token so the lockout is not a validity oracle.
-        return JSONResponse(
-            status_code=429,
-            content={"detail": "Too many failed authentication attempts"},
-            headers={"Retry-After": str(max(1, int(retry_after + 0.999)))},
-        )
+        return _auth_rejection(
+            429, "Too many failed authentication attempts",
+            headers={"Retry-After": str(max(1, int(retry_after + 0.999)))})
     supplied = request.headers.get("authorization", "")
     # compare_digest rejects non-ASCII strings. Compare bytes so malformed
     # header text remains an authentication failure instead of raising a 500.
@@ -314,95 +356,107 @@ async def require_api_token(request: Request, call_next):
     if not accepted:
         if presented:
             _auth_throttle.record_failure(peer, now=now)
-        return JSONResponse(status_code=401, content={"detail": "Invalid or missing bearer token"})
+        return _auth_rejection(401, "Invalid or missing bearer token")
     _auth_throttle.record_success(peer)
     return await call_next(request)
 
 
-class DataAuditIn(BaseModel):
+# Route-boundary types: a JSON bool or numeric string is not a
+# number, Infinity/NaN are refused here instead of reaching
+# downstream handlers, and unknown fields are refused rather than
+# silently ignored (a spoofed live_trading_authorized field must
+# never ride along unnoticed). Ints remain valid floats.
+FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
+
+
+class _RouteModel(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
+class DataAuditIn(_RouteModel):
     records: list[dict[str, Any]] = Field(min_length=1, max_length=10000)
-    as_of: str
-    max_age_seconds: float = Field(default=300.0, ge=0)
+    as_of: str = Field(min_length=1, max_length=64)
+    max_age_seconds: FiniteFloat = Field(default=300.0, ge=0)
 
 
-class BacktestIn(BaseModel):
-    signals: list[float] = Field(min_length=2, max_length=100000)
-    asset_returns: list[float] = Field(min_length=2, max_length=100000)
-    cost_bps_per_unit_turnover: float = Field(default=0.0, ge=0)
+class BacktestIn(_RouteModel):
+    signals: list[FiniteFloat] = Field(min_length=2, max_length=100000)
+    asset_returns: list[FiniteFloat] = Field(min_length=2, max_length=100000)
+    cost_bps_per_unit_turnover: FiniteFloat = Field(default=0.0, ge=0)
 
 
-class OrderCheck(BaseModel):
-    quantity: float = Field(gt=0)
-    price: float = Field(gt=0)
-    current_position_notional: float = Field(ge=0, default=0)
-    daily_pnl: float = 0
+class OrderCheck(_RouteModel):
+    quantity: FiniteFloat = Field(gt=0)
+    price: FiniteFloat = Field(gt=0)
+    current_position_notional: FiniteFloat = Field(ge=0, default=0)
+    daily_pnl: FiniteFloat = 0
 
 
-class ObservationIn(BaseModel):
+class ObservationIn(_RouteModel):
     dataset: str = Field(min_length=1, max_length=100)
     record_key: str = Field(min_length=1, max_length=200)
     source: str = Field(min_length=1, max_length=200)
-    event_time: str
-    available_at: str
+    event_time: str = Field(min_length=1, max_length=64)
+    available_at: str = Field(min_length=1, max_length=64)
     payload: dict[str, Any]
 
 
-class WeightsIn(BaseModel):
-    volatilities: list[float] = Field(min_length=1, max_length=500)
+class WeightsIn(_RouteModel):
+    volatilities: list[FiniteFloat] = Field(min_length=1, max_length=500)
 
 
-class ReturnsIn(BaseModel):
-    returns: list[float] = Field(min_length=1, max_length=100000)
+class ReturnsIn(_RouteModel):
+    returns: list[FiniteFloat] = Field(min_length=1, max_length=100000)
     periods_per_year: int = Field(default=252, ge=1, le=100000)
 
 
-class HistoricalRiskIn(BaseModel):
-    returns: list[float] = Field(min_length=1, max_length=100000)
-    confidence: float = Field(default=0.95, gt=0, lt=1)
+class HistoricalRiskIn(_RouteModel):
+    returns: list[FiniteFloat] = Field(min_length=1, max_length=100000)
+    confidence: FiniteFloat = Field(default=0.95, gt=0, lt=1)
 
 
-class DriftIn(BaseModel):
-    reference: list[float] = Field(min_length=2, max_length=100000)
-    current: list[float] = Field(min_length=1, max_length=100000)
+class DriftIn(_RouteModel):
+    reference: list[FiniteFloat] = Field(min_length=2, max_length=100000)
+    current: list[FiniteFloat] = Field(min_length=1, max_length=100000)
     bins: int = Field(default=10, ge=2, le=100)
 
 
-class MacroRegimeIn(BaseModel):
-    realized_volatility: float
-    inflation_change: float
-    rates_change: float
-    vol_threshold: float = Field(default=0.30, gt=0)
+class MacroRegimeIn(_RouteModel):
+    realized_volatility: FiniteFloat
+    inflation_change: FiniteFloat
+    rates_change: FiniteFloat
+    vol_threshold: FiniteFloat = Field(default=0.30, gt=0)
 
 
-class FlowIn(BaseModel):
-    bid_volume: float = Field(ge=0)
-    ask_volume: float = Field(ge=0)
+class FlowIn(_RouteModel):
+    bid_volume: FiniteFloat = Field(ge=0)
+    ask_volume: FiniteFloat = Field(ge=0)
 
 
-class AlternativeEventIn(BaseModel):
-    source: str
-    event_time: str
-    published_at: str
-    category: str
-    sentiment: float
+class AlternativeEventIn(_RouteModel):
+    source: str = Field(min_length=1, max_length=200)
+    event_time: str = Field(min_length=1, max_length=64)
+    published_at: str = Field(min_length=1, max_length=64)
+    category: str = Field(min_length=1, max_length=200)
+    sentiment: FiniteFloat
 
 
-class HealthCheckIn(BaseModel):
-    component: str
+class HealthCheckIn(_RouteModel):
+    component: str = Field(min_length=1, max_length=200)
     healthy: bool
-    detail: str = ""
+    detail: str = Field(default="", max_length=1000)
 
 
-class AgentTaskIn(BaseModel):
-    role: str
-    objective: str
+class AgentTaskIn(_RouteModel):
+    role: str = Field(min_length=1, max_length=64)
+    objective: str = Field(min_length=1, max_length=4000)
     requires_human_approval: bool = True
 
 
-class ExecutionCostIn(BaseModel):
-    half_spread_bps: float = Field(ge=0)
-    slippage_bps: float = Field(ge=0)
-    impact_bps: float = Field(default=0, ge=0)
+class ExecutionCostIn(_RouteModel):
+    half_spread_bps: FiniteFloat = Field(ge=0)
+    slippage_bps: FiniteFloat = Field(ge=0)
+    impact_bps: FiniteFloat = Field(default=0, ge=0)
 
 
 def guarded(fn, *args, **kwargs):
@@ -695,7 +749,10 @@ def macro_regime_label(request: MacroRegimeIn):
 
 
 @app.post("/research/options-iv")
-def options_iv(target_iv: float, peer_ivs: list[float] = Query(...)):
+def options_iv(
+        target_iv: Annotated[float, Query(allow_inf_nan=False)],
+        peer_ivs: Annotated[list[FiniteFloat],
+                            Query(min_length=1, max_length=1000)]):
     return {"iv_zscore": guarded(relative_iv_zscore, target_iv, peer_ivs)}
 
 
@@ -715,7 +772,12 @@ def vol_spread(implied_vol: float, forecast_realized_vol: float):
 
 
 @app.post("/research/lead-lag")
-def lead_lag(x: list[float], y: list[float], lag: int = 0):
+def lead_lag(
+        x: Annotated[list[FiniteFloat],
+                     Body(min_length=2, max_length=100000)],
+        y: Annotated[list[FiniteFloat],
+                     Body(min_length=2, max_length=100000)],
+        lag: Annotated[StrictInt, Body(ge=-100000, le=100000)] = 0):
     return {"lagged_correlation": guarded(lagged_correlation, x, y, lag)}
 
 

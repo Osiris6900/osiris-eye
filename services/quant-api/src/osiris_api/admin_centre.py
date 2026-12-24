@@ -95,6 +95,29 @@ _MIN_TOKEN_LENGTH = 16
 _MIN_REDACTION_LENGTH = 8
 
 
+def _strict_token_map(raw: str) -> dict | None:
+    """Parse an admin token map, refusing duplicate keys.
+
+    ``json.loads`` resolves duplicate keys last-wins, so a map like
+    ``{"viewer": "<old>", "viewer": "<new>"}`` would silently
+    configure whichever credential came last. An ambiguous
+    credential map is a misconfiguration: fail closed instead of
+    guessing which token the operator meant to honour.
+    """
+    def no_duplicates(pairs: list) -> dict:
+        result: dict = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate_admin_token_key")
+            result[key] = value
+        return result
+
+    try:
+        parsed = json.loads(raw, object_pairs_hook=no_duplicates)
+    except (json.JSONDecodeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
 class AdminAuth:
     """Resolve a bearer token to an admin role.
 
@@ -162,11 +185,8 @@ class AdminAuth:
         if not math.isfinite(expires_at) or expires_at <= now \
                 or expires_at - now > MAX_ROTATION_OVERLAP_SECONDS:
             return {}
-        try:
-            parsed = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
-            return {}
-        if not isinstance(parsed, dict) or not parsed:
+        parsed = _strict_token_map(raw)
+        if not parsed:
             return {}
         current_values = {token.encode("utf-8") for token in current.values()}
         previous: dict[str, str] = {}
@@ -190,11 +210,8 @@ class AdminAuth:
         raw = env.get(TOKENS_ENV, "")
         if not isinstance(raw, str) or not raw.strip():
             return cls({}, False)
-        try:
-            parsed = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
-            return cls({}, False)
-        if not isinstance(parsed, dict) or not parsed:
+        parsed = _strict_token_map(raw)
+        if not parsed:
             return cls({}, False)
         shared = cls._shared_credentials(env)
         tokens: dict[str, str] = {}
