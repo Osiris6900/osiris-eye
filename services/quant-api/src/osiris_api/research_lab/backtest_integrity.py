@@ -51,17 +51,65 @@ def _finite_nonnegative(value) -> bool:
         and value >= 0
 
 
+_PLACEHOLDER_REFS = frozenset({
+    "todo", "tbd", "placeholder", "unknown", "none", "null", "n/a",
+    "changeme", "example", "dummy", "latest", "main", "master", "head",
+})
+_MAX_CONFIG_DEPTH = 32
+_MAX_CONFIG_NODES = 10_000
+
+
+def _validate_config(value, depth=0, counter=None) -> None:
+    """Strict JSON-shaped config only.
+
+    ``json.dumps(..., default=str)`` laundered distinct configs into one
+    fingerprint: int keys collided with string keys ({1: "a"} vs
+    {"1": "a"}), tuples with lists, and arbitrary objects with their
+    repr; NaN/Infinity were emitted as non-JSON tokens.  A fingerprint
+    that two different runs can share proves nothing, so anything that
+    is not exactly JSON-shaped (string keys, finite numbers) fails.
+    """
+    if counter is None:
+        counter = [0]
+    counter[0] += 1
+    if counter[0] > _MAX_CONFIG_NODES or depth > _MAX_CONFIG_DEPTH:
+        raise ValueError("config is too large or nested too deeply")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("config keys must be strings")
+            _validate_config(item, depth + 1, counter)
+    elif isinstance(value, list):
+        for item in value:
+            _validate_config(item, depth + 1, counter)
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("config numbers must be finite")
+    elif value is None or isinstance(value, (bool, int, str)):
+        pass
+    else:
+        raise ValueError("config must contain only JSON values")
+
+
 def reproducibility_fingerprint(config, dataset_hash, code_version) -> str:
     """SHA-256 over canonical config + dataset hash + code version."""
-    if not isinstance(config, dict):
-        raise ValueError("config must be a dict")
+    if not isinstance(config, dict) or not config:
+        raise ValueError("config must be a non-empty dict")
+    _validate_config(config)
     for name, value in (("dataset_hash", dataset_hash),
                         ("code_version", code_version)):
-        if not isinstance(value, str) or not value.strip():
+        if not isinstance(value, str) or not value \
+                or value != value.strip() or len(value) > 256 \
+                or any(ord(ch) <= 32 or ord(ch) == 127 for ch in value):
             raise ValueError(f"{name} required")
+        # A placeholder / floating ref ("TODO", "latest", "main") pins
+        # nothing: the fingerprint would claim reproducibility for a
+        # dataset/code state that can change underneath it.
+        if value.casefold() in _PLACEHOLDER_REFS:
+            raise ValueError(f"{name} must not be a placeholder")
     blob = json.dumps({"config": config, "dataset_hash": dataset_hash,
                        "code_version": code_version},
-                      sort_keys=True, default=str)
+                      sort_keys=True, allow_nan=False)
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -91,8 +139,13 @@ def audit(universe, trades, features=(), *, config=None,
             violate("universe", "membership row needs a symbol")
             continue
         start = _parse(row.get("member_from"))
-        end = _parse(row["member_to"]) if row.get("member_to") else None
-        if start is None or (row.get("member_to") and end is None) \
+        # Only an absent/null member_to means "still a member".  A
+        # corrupt falsy value (0, False, "", [], {}) was laundered into
+        # open-ended membership, so trades after delisting passed the
+        # survivorship audit.
+        raw_end = row.get("member_to")
+        end = None if raw_end is None else _parse(raw_end)
+        if start is None or (raw_end is not None and end is None) \
                 or (end is not None and end < start):
             violate("universe",
                     f"invalid membership interval for {row['symbol']}")
@@ -126,10 +179,21 @@ def audit(universe, trades, features=(), *, config=None,
             elif not _finite_nonnegative(trade[field]):
                 violate("costs",
                         f"trade {i} ({symbol}) {field} must be finite >= 0")
-            elif field == "fee":
-                total_fees += float(trade[field])
             else:
-                total_slippage += float(trade[field])
+                # Individually finite costs can overflow the total
+                # (1e308 + 1e308); publishing total=inf with pass=True
+                # is not a cost audit.  Keep the last finite total and
+                # record the overflow as a violation.
+                current = total_fees if field == "fee" else total_slippage
+                updated = current + float(trade[field])
+                if not math.isfinite(updated):
+                    violate("costs",
+                            f"trade {i} ({symbol}) {field} total "
+                            "overflowed finite range")
+                elif field == "fee":
+                    total_fees = updated
+                else:
+                    total_slippage = updated
 
     if not isinstance(features, (list, tuple)):
         violate("features", "features must be a sequence")
