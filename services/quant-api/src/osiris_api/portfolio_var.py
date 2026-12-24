@@ -36,6 +36,9 @@ _NORM = NormalDist()
 _MAX_ASSETS = 64
 _MAX_OBSERVATIONS = 20_000
 _MAX_CONFIDENCES = 20
+# Per-weight leverage cap (parity with optimizer bounds hi=2): weights
+# summing to 1 at 1e6/-999999 published a VaR for absurd leverage.
+_MAX_ABS_WEIGHT = 2.0
 
 
 def _require_finite_result(value: Any) -> None:
@@ -145,6 +148,9 @@ def evaluate_portfolio_var(payload: Any) -> dict[str, Any]:
     if sorted(weight_map) != assets:
         raise ValueError("weights assets must match returns_history assets")
     weights = {a: finite(weight_map[a], f"weights.{a}") for a in assets}
+    if any(abs(w) > _MAX_ABS_WEIGHT for w in weights.values()):
+        raise ValueError(f"weights entries must be within "
+                         f"[-{_MAX_ABS_WEIGHT}, {_MAX_ABS_WEIGHT}]")
     weight_sum = sum(weights.values())
     if abs(weight_sum - 1.0) > 1e-6:
         raise ValueError("weights must sum to 1 (shorts allowed, "
