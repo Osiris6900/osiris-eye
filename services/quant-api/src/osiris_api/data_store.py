@@ -41,11 +41,11 @@ def _identity(value: object, field: str, limit: int) -> str:
     """Canonical store identity: writes strip, so reads must strip too,
     and control characters are provenance/log injection, not identity."""
     if not isinstance(value, str):
-        raise ValueError(f"{field} must be a non-empty string")
+        raise ValueError(f"{field} must be non-empty strings")
     canonical = value.strip()
     if not canonical or len(canonical) > limit or any(
             ord(c) < 32 or ord(c) == 127 for c in canonical):
-        raise ValueError(f"{field} must be a non-empty string")
+        raise ValueError(f"{field} must be non-empty strings")
     return canonical
 
 
