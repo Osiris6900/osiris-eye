@@ -11,5 +11,5 @@ python scripts/issue_close_readiness.py
 The checker validates fail-closed and prepares draft close comments for
 human approval (`--prepare-close-comments <dir>`); it never posts or
 closes anything. This README is not evidence. Until real files land here,
-the honest state is 0/32 open issues close-ready and PAPER-ONLY
+the honest state is 0/27 open issues close-ready and PAPER-ONLY
 (`live_trading_authorized=false`).

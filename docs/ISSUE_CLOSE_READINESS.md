@@ -1,12 +1,10 @@
 # Issue-close readiness automation
 
-Code for the 32 open issues has largely merged (speed rounds from #716
-through #887 on `main` @ `d501b11`, 2026-12-24; 0 PRs open at that
-point),
-but **0/32 open issues are close-ready** (the checker registry in
-`scripts/issue_close_readiness.py` still lists 33 issues including
-#380, which has since closed on GitHub, so the checker's printed
-denominator remains 33 until that registry is pruned in code):
+Code for the 27 open issues has largely merged (speed rounds from #716
+through #895 on `main` @ `c5a4e67`, 2026-12-24; 0 PRs open at that
+point; #377, #380, #386, #396, #414 and #415 have since closed),
+but **0/27 open issues are close-ready** (the checker registry in
+`scripts/issue_close_readiness.py` lists exactly those 27 open issues):
 every issue still has acceptance items that only external evidence
 can satisfy — a genuine independent second host, an
 independent reviewer, a vendor licence, an owner signoff, or a real
@@ -31,7 +29,7 @@ python scripts/issue_close_readiness.py --prepare-close-comments /tmp/drafts
 ```
 
 With no evidence present the output ends with
-`close-ready: 0/33 (live_trading_authorized=false)` and lists, per issue,
+`close-ready: 0/27 (live_trading_authorized=false)` and lists, per issue,
 each missing item with its evidence type and rejection reasons.
 
 Exit codes: `0` scan completed; `1` `--require-ready` given and nothing is
