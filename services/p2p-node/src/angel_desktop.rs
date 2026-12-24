@@ -19,12 +19,19 @@ mod desktop {
             Self { price: None, quantity: None, connected: false, last_trade: None }
         }
     }
+    /// Frame cap checked before JSON parsing (unbounded-allocation
+    /// guard; tungstenite default admits ~64 MiB) and the repo-wide
+    /// 1e15 magnitude convention (paper_signal::MAX_MAGNITUDE).
+    const MAX_FRAME_BYTES: usize = 64 * 1024;
+    const MAX_MAGNITUDE: f64 = 1e15;
     fn parse_trade(text: &str) -> Option<(f64, f64)> {
+        if text.len() > MAX_FRAME_BYTES { return None; }
         let v: Value = serde_json::from_str(text).ok()?;
         if v.get("e")?.as_str()? != "trade" || v.get("s")?.as_str()? != "BTCUSDT" { return None; }
         let price = v.get("p")?.as_str()?.parse::<f64>().ok()?;
         let quantity = v.get("q")?.as_str()?.parse::<f64>().ok()?;
-        (price.is_finite() && price > 0.0 && quantity.is_finite() && quantity >= 0.0)
+        (price.is_finite() && price > 0.0 && price <= MAX_MAGNITUDE
+            && quantity.is_finite() && quantity >= 0.0 && quantity <= MAX_MAGNITUDE)
             .then_some((price, quantity))
     }
     struct AngelApp { state: Arc<Mutex<MarketState>> }
@@ -97,6 +104,12 @@ mod desktop {
         fn validates_trades() {
             assert_eq!(parse_trade(r#"{"e":"trade","s":"BTCUSDT","p":"90000","q":"0.1"}"#), Some((90000.0, 0.1)));
             assert!(parse_trade(r#"{"e":"trade","s":"BTCUSDT","p":"NaN","q":"0.1"}"#).is_none());
+            // Magnitude cap (repo convention 1e15): 1e308 must not pass.
+            assert!(parse_trade(r#"{"e":"trade","s":"BTCUSDT","p":"1e308","q":"0.1"}"#).is_none());
+            assert!(parse_trade(r#"{"e":"trade","s":"BTCUSDT","p":"90000","q":"1e308"}"#).is_none());
+            // Oversized frame rejected before JSON parse allocation.
+            let big = format!(r#"{{"e":"trade","s":"BTCUSDT","p":"90000","q":"0.1","pad":"{}"}}"#, "x".repeat(70_000));
+            assert!(parse_trade(&big).is_none());
         }
     }
 }

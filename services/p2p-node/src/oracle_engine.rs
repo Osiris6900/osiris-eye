@@ -22,12 +22,21 @@ impl Venue {
 }
 #[derive(Debug)]
 struct Tick { venue: Venue, symbol: String, price: f64, received: Instant }
+/// Hard cap on one websocket text frame, checked before JSON parsing
+/// so a hostile/broken feed cannot force unbounded allocation (the
+/// tungstenite default admits ~64 MiB messages). Real trade/depth
+/// frames are well under 1 KiB; 64 KiB matches the repo's other
+/// bounded-input caps (paper-signal/receipt verify bins).
+const MAX_FRAME_BYTES: usize = 64 * 1024;
+/// Repo-wide magnitude convention (paper_signal::MAX_MAGNITUDE).
+const MAX_MAGNITUDE: f64 = 1e15;
 fn parse_tick(venue: Venue, raw: &str) -> Option<Tick> {
+    if raw.len() > MAX_FRAME_BYTES { return None; }
     let json: Value = serde_json::from_str(raw).ok()?;
     if json.get("e")?.as_str()? != "trade" { return None; }
     let symbol = json.get("s")?.as_str()?.to_string();
     let price = json.get("p")?.as_str()?.parse::<f64>().ok()?;
-    if symbol != "BTCUSDT" || !price.is_finite() || price <= 0.0 { return None; }
+    if symbol != "BTCUSDT" || !price.is_finite() || price <= 0.0 || price > MAX_MAGNITUDE { return None; }
     Some(Tick { venue, symbol, price, received: Instant::now() })
 }
 fn discrepancy(state: &HashMap<Venue, Tick>, now: Instant) -> Option<f64> {
@@ -97,6 +106,9 @@ mod tests {
         assert!(parse_tick(Venue::Global, "{}").is_none());
         assert!(parse_tick(Venue::Global, r#"{"e":"trade","s":"BTCUSDT","p":"NaN"}"#).is_none());
         assert!(parse_tick(Venue::Global, r#"{"e":"trade","s":"BTCUSDT","p":"100"}"#).is_some());
+        assert!(parse_tick(Venue::Global, r#"{"e":"trade","s":"BTCUSDT","p":"1e308"}"#).is_none());
+        let big = format!(r#"{{"e":"trade","s":"BTCUSDT","p":"100","pad":"{}"}}"#, "x".repeat(70_000));
+        assert!(parse_tick(Venue::Global, &big).is_none());
     }
     #[test]
     fn only_compares_fresh_distinct_venues() {

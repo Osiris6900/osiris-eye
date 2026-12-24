@@ -4,12 +4,21 @@ use serde_json::Value;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
+/// Hard cap on one websocket text frame, checked before JSON parsing
+/// so a hostile/broken feed cannot force unbounded allocation (the
+/// tungstenite default admits ~64 MiB messages). Real trade/depth
+/// frames are well under 1 KiB; 64 KiB matches the repo's other
+/// bounded-input caps (paper-signal/receipt verify bins).
+const MAX_FRAME_BYTES: usize = 64 * 1024;
+/// Repo-wide magnitude convention (paper_signal::MAX_MAGNITUDE).
+const MAX_MAGNITUDE: f64 = 1e15;
 fn parse_price_safe(value: &Value) -> Option<f64> {
     let price = value.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| value.as_f64())?;
-    (price.is_finite() && price > 0.0).then_some(price)
+    (price.is_finite() && price > 0.0 && price <= MAX_MAGNITUDE).then_some(price)
 }
 
 fn best_bid(payload: &str) -> Option<f64> {
+    if payload.len() > MAX_FRAME_BYTES { return None; }
     let json: Value = serde_json::from_str(payload).ok()?;
     parse_price_safe(json.get("data")?.get("bids")?.as_array()?.first()?.as_array()?.first()?)
 }
@@ -68,11 +77,15 @@ mod tests {
         assert_eq!(parse_price_safe(&json!(123.45)), Some(123.45));
         assert_eq!(parse_price_safe(&json!("NaN")), None);
         assert_eq!(parse_price_safe(&json!(-1)), None);
+        assert_eq!(parse_price_safe(&json!("1e308")), None);
+        assert_eq!(parse_price_safe(&json!(1e308)), None);
     }
     #[test]
     fn parses_combined_depth_message() {
         assert_eq!(best_bid(r#"{"data":{"bids":[["90000.1","2"]],"asks":[]}}"#), Some(90000.1));
         assert_eq!(best_bid("{}"), None);
         assert_eq!(best_bid(r#"{"data":{"bids":[]}}"#), None);
+        let big = format!(r#"{{"data":{{"bids":[["90000.1","2"]],"pad":"{}"}}}}"#, "x".repeat(70_000));
+        assert_eq!(best_bid(&big), None);
     }
 }
