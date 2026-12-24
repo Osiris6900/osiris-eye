@@ -30,6 +30,10 @@ pub const CLAIM_SCHEMA: &str = "osiris.receipt-claim.v1";
 const MAX_IDENTIFIER_LEN: usize = 256;
 const MAX_OBSERVATION_KEY_LEN: usize = 512;
 const MAX_AGE_LIMIT_SECONDS: i64 = 86_400;
+/// Canonical amounts are decimal strings; an unbounded digit string is
+/// not a plausible paper quantity/price/fee and only forces downstream
+/// big-decimal work. 64 chars is far beyond f64/Decimal paper precision.
+const MAX_AMOUNT_LEN: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -123,7 +127,7 @@ fn hex64(value: &str) -> bool {
 /// Canonical amount, same rules as quant-api `_amount`: no sign, no
 /// leading zeros, no trailing fractional zero, at most one dot.
 fn canonical_amount(value: &str, positive: bool) -> bool {
-    if value.is_empty() || value.starts_with('+') {
+    if value.is_empty() || value.len() > MAX_AMOUNT_LEN || value.starts_with('+') {
         return false;
     }
     if !value.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.') {
@@ -396,6 +400,20 @@ mod tests {
                 "quantity {quantity:?}"
             );
         }
+    }
+
+    #[test]
+    fn oversized_amount_refused_even_when_canonical() {
+        // A 65-digit canonical quantity is not a plausible paper amount;
+        // accepting it only forces downstream big-decimal work.
+        let mut claim = valid_claim();
+        claim.quantity = "1".repeat(MAX_AMOUNT_LEN + 1);
+        claim.claim_digest = claim_digest(&claim);
+        assert_eq!(validate_claim(&claim), Err("receipt_claim_amount_invalid"));
+        let mut claim = valid_claim();
+        claim.price = format!("0.{}1", "0".repeat(MAX_AMOUNT_LEN));
+        claim.claim_digest = claim_digest(&claim);
+        assert_eq!(validate_claim(&claim), Err("receipt_claim_amount_invalid"));
     }
 
     #[test]

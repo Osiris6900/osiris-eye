@@ -28,8 +28,9 @@ const SENSITIVE: &[&str] = &[
 
 fn is_sensitive(name: &str) -> bool {
     if SENSITIVE.contains(&name)
-        || ["api-key", "api_key", "apikey", "access-key", "private-key",
-            "signing-key", "encryption-key"]
+        || ["api-key", "api_key", "apikey", "access-key", "access_key",
+            "private-key", "private_key", "signing-key", "signing_key",
+            "encryption-key", "encryption_key", "secret-key", "secret_key"]
             .iter()
             .any(|needle| name.contains(needle))
     {
@@ -41,8 +42,9 @@ fn is_sensitive(name: &str) -> bool {
         matches!(
             segment,
             "authorization" | "cookie" | "token" | "secret" | "password"
-                | "passwd" | "credential" | "credentials" | "auth"
-                | "session" | "jwt" | "bearer" | "signature"
+                | "passwd" | "pwd" | "credential" | "credentials" | "auth"
+                | "session" | "jwt" | "bearer" | "signature" | "key"
+                | "otp" | "private"
         )
     })
 }
@@ -173,6 +175,8 @@ mod tests {
             "X-Access-Token", "refresh-token", "id-token", "X-Auth",
             "apikey", "X-ApiKey", "private-key", "session-id",
             "x-signing-key", "client-credential", "x-jwt", "passwd",
+            "x-signing_key", "private_key", "access_key", "secret_key",
+            "encryption_key", "x-key", "x-otp", "user-pwd",
         ] {
             let cleaned = sanitize_headers([(name, "s3cr3t-value")]);
             assert_eq!(cleaned.len(), 1, "{name}");

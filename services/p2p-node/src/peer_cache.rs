@@ -130,6 +130,14 @@ impl PeerCache {
             }
         }
         let encoded = merged.join("\n");
+        // Clock rollback: an observation stamped before the stored
+        // last_seen must not regress it. Writing first_seen > last_seen
+        // would make validate_stored_rows refuse the whole cache at the
+        // next open, bricking restart rejoin over a wall-clock step.
+        let last_seen = existing
+            .as_ref()
+            .map(|(_, _, stored_last_seen, _)| last_seen.max(*stored_last_seen))
+            .unwrap_or(last_seen);
         let first_seen = existing.map(|(_, first_seen, _, _)| first_seen).unwrap_or(last_seen);
         transaction.execute(
             "INSERT INTO peer_cache(peer_id, addresses, first_seen, last_seen, source)
@@ -167,15 +175,23 @@ impl PeerCache {
         max_age_secs: u64,
         now: u64,
     ) -> Result<Vec<CachedPeer>, Box<dyn Error>> {
+        if max_peers == 0 {
+            return Ok(Vec::new());
+        }
         let cutoff = i64::try_from(now.saturating_sub(max_age_secs)).unwrap_or(i64::MAX);
-        let limit = i64::try_from(max_peers.clamp(1, MAX_CACHED_PEERS as usize)).unwrap_or(MAX_CACHED_PEERS);
+        // Future bound in SQL, not only in the row filter below: a
+        // future-dated row sorts newest-first and would otherwise
+        // consume a LIMIT slot, starving honest peers out of the page.
+        let future_bound =
+            i64::try_from(now.saturating_add(MAX_FUTURE_SKEW_SECS)).unwrap_or(i64::MAX);
+        let limit = i64::try_from(max_peers.min(MAX_CACHED_PEERS as usize)).unwrap_or(MAX_CACHED_PEERS);
         let mut statement = self.connection.prepare(
             "SELECT peer_id, addresses, last_seen, source FROM peer_cache
-             WHERE last_seen >= ?1
+             WHERE last_seen >= ?1 AND last_seen <= ?2
              ORDER BY last_seen DESC
-             LIMIT ?2"
+             LIMIT ?3"
         )?;
-        let mut rows = statement.query(params![cutoff, limit])?;
+        let mut rows = statement.query(params![cutoff, future_bound, limit])?;
         let mut peers = Vec::new();
         while let Some(row) = rows.next()? {
             let peer_id: String = row.get(0)?;
@@ -477,6 +493,39 @@ mod tests {
             ).unwrap();
         }
         assert!(PeerCache::open(path.clone()).is_err());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn clock_rollback_does_not_brick_cache_or_regress_last_seen() {
+        let path = temp_path("rollback");
+        {
+            let mut cache = PeerCache::open(path.clone()).unwrap();
+            cache.remember(&peer_id(12), &[addr(4001)], "dht", 1_000).unwrap();
+            // Wall clock steps backwards before the next observation.
+            cache.remember(&peer_id(12), &[addr(4002)], "dht", 10).unwrap();
+            let peers = cache.load_recent(10, 10_000, 1_000).unwrap();
+            assert_eq!(peers.len(), 1);
+            assert_eq!(peers[0].last_seen, 1_000);
+        }
+        // Reopen must not fail closed on a row remember() itself wrote.
+        let cache = PeerCache::open(path.clone()).unwrap();
+        assert_eq!(cache.load_recent(10, 10_000, 1_000).unwrap().len(), 1);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn future_row_does_not_consume_load_recent_limit_slot() {
+        let path = temp_path("future-limit");
+        let mut cache = PeerCache::open(path.clone()).unwrap();
+        cache.remember(&peer_id(13), &[addr(4001)], "dht", 900).unwrap();
+        cache.remember(&peer_id(14), &[addr(4002)], "dht", 100_000).unwrap();
+        // Limit 1: the far-future row sorts first but must not starve
+        // the honest peer out of the page.
+        let peers = cache.load_recent(1, 10_000, 1_000).unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].peer_id, peer_id(13));
+        assert!(cache.load_recent(0, 10_000, 1_000).unwrap().is_empty());
         cleanup(&path);
     }
 
