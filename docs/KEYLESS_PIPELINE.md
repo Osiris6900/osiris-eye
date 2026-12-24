@@ -7,7 +7,7 @@ Live public ingest → local archive → dashboard, paper-only.
   bounded read-only fetch per provider/symbol through the market gateway's
   public adapters. Default providers are Coinbase and Kraken (the two with
   seeded BTC-USD/ETH-USD mappings); default symbols BTC-USD and ETH-USD.
-  14 keyless providers are registered in total
+  19 keyless providers are registered in total
   (`KEYLESS_PROVIDERS` in
   `services/quant-api/src/osiris_api/keyless_connection.py`): the two
   defaults above plus, for explicit selection (probe, dashboard
@@ -20,6 +20,10 @@ Live public ingest → local archive → dashboard, paper-only.
   (live-probed 2026-12-23, explicit selection only): `kucoin-public`
   and `gate-public` (`BTC-USDT`), `htx-public` and `mexc-public`
   (`BTCUSDT`), and `bitfinex-public` (`BTC-USD`, a genuine USD pair).
+  Further expansion sources (explicit selection only): `bitget-public`
+  and `poloniex-public` (`BTCUSDT`), `cryptocom-public` and
+  `bingx-public` (`BTC-USDT`), and `upbit-public` (`BTC-KRW`, a genuine
+  KRW pair, never relabelled as a USD market).
   Bybit geo-blocks some regions (HTTP 403) and Binance returns HTTP 451
   in some regions; those probes fail closed as
   `keyless_connection_unavailable`, never fake-connected.
