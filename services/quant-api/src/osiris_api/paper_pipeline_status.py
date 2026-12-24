@@ -60,11 +60,16 @@ def _validate_run(result: object) -> None:
     if any(not isinstance(result.get(field), str)
            for field in ("symbol", "provider", "decision_time")):
         raise ValueError("paper_pipeline_status_invalid")
+    raw_age = result["market"].get("max_age_seconds", 300)
+    if isinstance(raw_age, bool):
+        raise ValueError("paper_pipeline_status_invalid")
     try:
-        max_age = float(result["market"].get("max_age_seconds", 300))
+        max_age = float(raw_age)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("paper_pipeline_status_invalid") from exc
-    if not math.isfinite(max_age) or max_age <= 0:
+    # A recorded run cannot widen freshness past the one-day ceiling;
+    # otherwise its stale feed would still report "valid" and value marks.
+    if not math.isfinite(max_age) or not 0 < max_age <= 86_400:
         raise ValueError("paper_pipeline_status_invalid")
 
 

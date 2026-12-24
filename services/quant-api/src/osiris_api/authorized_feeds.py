@@ -213,9 +213,14 @@ def ingest_adapter_ticks(
         raise FeedAdapterRejection("adapter_not_registered")
     if is_adapter_suspended(name):
         raise FeedAdapterRejection("adapter_suspended")
-    instrument_list = [str(i).strip() for i in instruments if str(i).strip()]
-    if not instrument_list or len(instrument_list) > 1_000:
+    # A bare string would iterate per character and a generator could be
+    # consumed without bound; non-strings must not coerce to identities.
+    if not isinstance(instruments, (list, tuple)) \
+            or not 1 <= len(instruments) <= 1_000 \
+            or any(not isinstance(i, str) or not i.strip()
+                   or len(i.strip()) > MAX_TEXT_LENGTH for i in instruments):
         raise FeedAdapterRejection("instruments_required_bounded")
+    instrument_list = [i.strip() for i in instruments]
     current = now or datetime.now(timezone.utc)
     if current.tzinfo is None or current.utcoffset() is None:
         raise FeedAdapterRejection("ingest_time_missing_timezone")
