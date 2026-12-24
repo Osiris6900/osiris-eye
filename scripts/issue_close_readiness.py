@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Issue-close readiness checker: which open issues may honestly close?
 
-Code for the 32 open issues below has largely merged (speed rounds
+Code for the 27 open issues below has largely merged (speed rounds
 #716-#750 and later), but every issue still has acceptance items that
-only external evidence can satisfy: a genuine independent second host, an independent
-reviewer, a vendor licence, an owner signoff, or a real deployment. This
+only external evidence can satisfy: a genuine independent second
+host, an independent reviewer, a vendor licence, an owner signoff, or
+a real deployment. This
 checker is the automation for the day that evidence arrives:
 
 * ``REGISTRY`` lists every open issue, a summary of the merged code, and
@@ -24,7 +25,7 @@ checker is the automation for the day that evidence arrives:
 
 PAPER-ONLY: ``live_trading_authorized`` stays false. Evidence claiming
 live trading is authorized is rejected, never honoured. With no evidence
-present the honest result is 0/32 close-ready.
+present the honest result is 0/27 close-ready.
 
 Exit codes:
     0  scan completed (any number of issues may be close-ready)
@@ -71,24 +72,14 @@ def _issue(title: str, merged: str, items: list[dict]) -> dict:
     return {"title": title, "merged_code_summary": merged, "items": items}
 
 
-# Registry of the 32 issues open at main d501b11 (after merged PR
-# #887). Closed issue #380 was pruned on 2026-12-24 so the checker
-# denominator matches the live open-issue set; pruning claims nothing
-# about any remaining issue. Summaries name merged work only; nothing
-# here claims the external acceptance in "items" has happened.
+# Registry of the 27 issues open on 2026-12-24 (branched from main
+# d501b11, after merged PR #887). Closed issues #380 and, under the
+# owner's keyless/no-licence decision, #377/#386/#396/#414/#415
+# (closed not-planned, acceptance not claimed) were pruned so the
+# checker denominator matches the live open-issue set; pruning claims
+# nothing about any remaining issue. Summaries name merged work only;
+# nothing here claims the external acceptance in "items" has happened.
 REGISTRY: dict[int, dict] = {
-    415: _issue(
-        "Advanced R&D: distributed/federated AI, causal research, adversarial simulation, agents, marketplace, acceleration, zero trust, lineage, formal methods",
-        "Future/institutional R&D slices merged (#750, #744 durable AI, #730 AI); research modules are paper-only prototypes.",
-        [_item("multi-host-research-run", "independent_host", _HOST),
-         _item("research-review", "independent_reviewer", _REVIEW),
-         _item("scope-and-funding-decision", "owner_signoff", _OWNER)]),
-    414: _issue(
-        "Platform expansion: exchanges, derivatives, arbitrage, alternative data, regime, simulation, treasury, tenancy, IAM, compliance, billing, reporting",
-        "Expansion endpoints and modules merged (#728, #747, #750); gated, paper-only.",
-        [_item("venue-and-altdata-licences", "vendor_licence", _LICENCE),
-         _item("expansion-review", "independent_reviewer", _REVIEW),
-         _item("tenancy-billing-go-live-decision", "owner_signoff", _OWNER)]),
     413: _issue(
         "Institutional hardening: backtests, ML lifecycle, routing, optimization, microstructure, events, storage, DR, security and observability",
         "Hardening slices merged (#726 ops, #727 trading, #731/#734 DR, #743 security, #740 release).",
@@ -121,11 +112,6 @@ REGISTRY: dict[int, dict] = {
         "Reconciliation/convergence code merged and wired into the P2P runtime (#738).",
         [_item("multi-host-reconciliation-run", "independent_host", _HOST),
          _item("reconciliation-acceptance", "owner_signoff", _OWNER)]),
-    396: _issue(
-        "[Advanced platform] Liquidity intelligence",
-        "Liquidity/signal modules merged (#727 trading, #728 expansion); keyless stream validation merged (#739, licensed:false).",
-        [_item("licensed-liquidity-data", "vendor_licence", _LICENCE),
-         _item("liquidity-acceptance", "owner_signoff", _OWNER)]),
     395: _issue(
         "[Advanced platform] Portfolio attribution",
         "Attribution modules merged in expansion/trading rounds (#727, #728).",
@@ -161,11 +147,6 @@ REGISTRY: dict[int, dict] = {
         "Stress/risk code merged (#727 trading, #733 kill-switch failure tests).",
         [_item("risk-method-review", "independent_reviewer", _REVIEW),
          _item("stress-scenario-acceptance", "owner_signoff", _OWNER)]),
-    386: _issue(
-        "[Advanced platform] Global market calendar",
-        "Calendar modules merged (#728 expansion); calendar data is keyless/unlicensed.",
-        [_item("licensed-calendar-data", "vendor_licence", _LICENCE),
-         _item("calendar-acceptance", "owner_signoff", _OWNER)]),
     384: _issue(
         "[Platform hardening] Deployment control centre",
         "Deployment/ops code merged (#726 ops, #740 release).",
@@ -196,11 +177,6 @@ REGISTRY: dict[int, dict] = {
         "Clock/ordering code merged (#729 network, #738 convergence).",
         [_item("multi-host-clock-evidence", "independent_host", _HOST),
          _item("ordering-acceptance", "owner_signoff", _OWNER)]),
-    377: _issue(
-        "[Platform hardening] Data quality engine",
-        "Data-quality code merged (#739 keyless stream validation, USDT!=USD); feeds remain licensed:false.",
-        [_item("licensed-feed-validation", "vendor_licence", _LICENCE),
-         _item("data-quality-acceptance", "owner_signoff", _OWNER)]),
     374: _issue(
         "[Platform hardening] Secrets and key management",
         "Secrets/key code merged (#722 security, #743); no real KMS/HSM provisioned.",
