@@ -51,8 +51,9 @@ def _number(name, item):
 
 
 def _finite_map(name, value):
-    if not isinstance(value, dict) or not value:
-        raise ValueError(f"{name} must be a non-empty dict")
+    if not isinstance(value, dict) or not value or len(value) > 10_000:
+        raise ValueError(f"{name} must be a non-empty dict of at most "
+                         "10000 entries")
     out = {}
     for key, item in value.items():
         if not isinstance(key, str) or not key.strip():
@@ -120,17 +121,20 @@ def _evaluate(portfolio, expanded, loss_limit):
 def stress_scenarios(portfolio: dict, scenarios: dict,
                      loss_limit: float | None = None) -> dict:
     portfolio = _finite_map("portfolio", portfolio)
-    if not isinstance(scenarios, dict) or not scenarios:
-        raise ValueError("scenarios must be a non-empty dict")
+    if not isinstance(scenarios, dict) or not scenarios \
+            or len(scenarios) > 500:
+        raise ValueError("scenarios must be a non-empty dict of at most "
+                         "500 entries")
     loss_limit = _loss_limit(loss_limit)
     expanded, seen = {}, set()
     for name, shocks in scenarios.items():
         if not isinstance(name, str) or not name.strip():
             raise ValueError("scenario names must be non-empty strings")
         name = name.strip()
-        if name in seen:
+        # "Crash"/"crash" are one scenario name in a breach report.
+        if name.casefold() in seen:
             raise ValueError(f"duplicate scenario {name!r}")
-        seen.add(name)
+        seen.add(name.casefold())
         shocks = _finite_map(f"scenarios[{name!r}]", shocks)
         if any(shock < -1.0 for shock in shocks.values()):
             raise ValueError("shocks must be >= -1.0 (-100%)")

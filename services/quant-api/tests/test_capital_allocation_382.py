@@ -210,3 +210,32 @@ def test_drawdown_and_headroom_are_exact(book):
     assert report["drawdown_from_inception"] == "0.001"
     assert report["gross_exposure"] == "900"
     assert math.isfinite(float(report["exposure_headroom"]))
+
+
+def test_case_variant_strategy_cannot_double_the_cap():
+    with pytest.raises(ValueError, match="duplicate strategy"):
+        allocate_risk_budget(
+            [{"strategy": "S1", "risk_adjusted_score": 1},
+             {"strategy": "s1", "risk_adjusted_score": 1}], 100, 0.4)
+
+
+def test_case_variant_name_merges_before_single_name_limit():
+    out = monitor_portfolio_risk(
+        [{"asset": "AAPL", "market_value": 20},
+         {"asset": "aapl", "market_value": 20}], 100)
+    assert out["status"] == "breach"
+    assert out["asset_weights"] == {"AAPL": 0.4}
+    assert out["new_risk_allowed"] is False
+    governed = portfolio_risk_governor(
+        [{"asset": "AAPL", "nav": 100, "market_value": 20},
+         {"asset": "aapl", "nav": 100, "market_value": 20}],
+        2.0, 0.25, 0.0, 0.1)
+    assert governed["status"] == "blocked"
+    assert governed["largest_name_weight"] == 0.4
+
+
+def test_huge_int_governor_input_fails_closed_not_crash():
+    with pytest.raises(ValueError, match="finite"):
+        portfolio_risk_governor(
+            [{"asset": "A", "nav": 10 ** 400, "market_value": 1}],
+            2.0, 0.25, 0.0, 0.1)

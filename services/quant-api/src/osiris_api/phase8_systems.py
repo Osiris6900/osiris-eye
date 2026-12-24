@@ -4,9 +4,14 @@ from math import isfinite
 
 
 def _num(x, name, lo=None, hi=None):
-    if isinstance(x, bool) or not isinstance(x, (int, float)) or not isfinite(x):
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
         raise ValueError(f"{name} must be finite")
-    x = float(x)
+    try:
+        x = float(x)
+    except OverflowError:  # huge int is invalid input, never a crash
+        raise ValueError(f"{name} must be finite") from None
+    if not isfinite(x):
+        raise ValueError(f"{name} must be finite")
     if lo is not None and x < lo or hi is not None and x > hi:
         raise ValueError(f"{name} outside allowed range")
     return x
@@ -71,7 +76,9 @@ def portfolio_risk_governor(positions, max_gross_exposure, max_single_name_weigh
         if not isinstance(p, dict) or not isinstance(p.get("asset"), str) \
                 or not p["asset"].strip():
             raise ValueError("each position requires asset")
-        asset = p["asset"].strip()  # "A" and " A" are one name, one limit
+        # "A", " A" and "a" are one name, one limit (case variants
+        # split a breaching name into under-cap slices).
+        asset = p["asset"].strip().casefold()
         nav_values.append(_num(p.get("nav"), "nav", 0))
         market_value = _num(p.get("market_value"), "market_value", 0)
         asset_values[asset] = asset_values.get(asset, 0.0) + market_value
@@ -85,6 +92,8 @@ def portfolio_risk_governor(positions, max_gross_exposure, max_single_name_weigh
         raise ValueError("exposure overflow")
     gross = gross_value / nav
     largest = max(asset_values.values()) / nav if asset_values else 0.0
+    if not isfinite(gross) or not isfinite(largest):
+        raise ValueError("exposure overflow")
     breaches = []
     if gross > gross_limit: breaches.append("gross_exposure_limit")
     if largest > name_limit: breaches.append("single_name_concentration_limit")

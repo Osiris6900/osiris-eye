@@ -87,7 +87,9 @@ def _telemetry(db: Database) -> tuple[list[dict], list[dict]]:
                     or not isinstance(payload["attributes"], list) \
                     or not isinstance(payload["status"], dict) \
                     or not all(isinstance(payload[k], str)
+                               and payload[k].isascii()
                                and payload[k].isdigit()
+                               and len(payload[k]) <= 20
                                for k in ("startTimeUnixNano",
                                          "endTimeUnixNano")) \
                     or int(payload["endTimeUnixNano"]) \
@@ -145,10 +147,16 @@ def _node_health(db: Database, incidents: dict, now: float) -> dict:
         raise ValueError("command_centre_telemetry_truncated")
     for row in metric_rows:
         value = row["value"]
+        duration = value.get("duration_ms") if isinstance(value, dict) \
+            else None
+        try:
+            duration_finite = type(duration) in (int, float) \
+                and math.isfinite(duration)
+        except OverflowError:  # huge int stored metric is corrupt, not a crash
+            duration_finite = False
         if not isinstance(value, dict) or set(value) != {"count", "duration_ms"} \
                 or type(value["count"]) is not int or value["count"] < 0 \
-                or type(value["duration_ms"]) not in (int, float) \
-                or not math.isfinite(value["duration_ms"]) \
+                or not duration_finite \
                 or value["duration_ms"] < 0:
             raise ValueError("command_centre_telemetry_corrupt")
         metrics[row["id"]] = value
@@ -172,7 +180,11 @@ def command_centre_snapshot(db: Database, *, role: str,
     correlation = valid_trace_id(trace_id) if trace_id is not None \
         else secrets.token_hex(16)
     now = clock()
-    if type(now) not in (int, float) or not math.isfinite(now) or now < 0:
+    try:
+        clock_finite = type(now) in (int, float) and math.isfinite(now)
+    except OverflowError:  # huge int clock is invalid, never a crash
+        clock_finite = False
+    if not clock_finite or now < 0:
         raise ValueError("invalid_command_centre_clock")
     incidents = IncidentService(db).status()
     alerts, traces = _telemetry(db)

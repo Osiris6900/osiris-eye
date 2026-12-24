@@ -148,11 +148,16 @@ def trade_surveillance(events, cancel_ratio_threshold=0.8, burst_window_seconds=
     cannot clear activity whose governing jurisdiction is unknown.
     Indicators only; never a misconduct or legal determination.
     """
-    if not isinstance(events, list) or not events:
-        raise ValueError("events must be a non-empty list")
+    if not isinstance(events, list) or not events or len(events) > 100_000:
+        raise ValueError("events must be a non-empty list of at most 100000")
     for value in (cancel_ratio_threshold, burst_window_seconds):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                or not math.isfinite(value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("invalid surveillance thresholds")
+        try:
+            finite_value = math.isfinite(value)
+        except OverflowError:  # huge int is invalid, never a crash
+            finite_value = False
+        if not finite_value:
             raise ValueError("invalid surveillance thresholds")
     if not 0 < cancel_ratio_threshold <= 1 or burst_window_seconds <= 0:
         raise ValueError("invalid surveillance thresholds")
@@ -175,24 +180,45 @@ def trade_surveillance(events, cancel_ratio_threshold=0.8, burst_window_seconds=
         action = e.get("action")
         ts = e.get("timestamp_seconds")
         qty = e.get("quantity", 0)
+        def _finite_number(value):
+            if isinstance(value, bool) \
+                    or not isinstance(value, (int, float)):
+                return False
+            try:
+                return math.isfinite(value)
+            except OverflowError:
+                return False
+
         if not isinstance(order_id, str) or not order_id.strip() \
                 or not isinstance(action, str) \
                 or action.lower() not in {"submit", "modify", "cancel", "fill"} \
-                or isinstance(ts, bool) or not isinstance(ts, (int, float)) \
-                or isinstance(qty, bool) or not isinstance(qty, (int, float)) \
-                or not all(math.isfinite(x) for x in [ts, qty]) \
+                or not _finite_number(ts) or not _finite_number(qty) \
                 or ts < 0 or qty < 0:
             raise ValueError(f"invalid surveillance event at index {i}")
+        for identity_field in ("account", "symbol"):
+            identity = e.get(identity_field)
+            if identity is not None and (not isinstance(identity, str)
+                                         or not identity.strip()):
+                raise ValueError(
+                    f"invalid surveillance event at index {i}")
         action = action.lower()
         ts = float(ts)
         if previous_ts is not None and ts < previous_ts:
             flags.append({"indicator": "events_out_of_order", "index": i})
         previous_ts = ts
-        by_order.setdefault(order_id, []).append((ts, action, float(qty)))
+        # "O1"/" o1 " are one order and "ACC1"/"aapl" variants are one
+        # (account, symbol) group: raw-string identity let a cancel
+        # pattern split across case/whitespace variants, each slice
+        # below the pattern minimum, and report no_indicators.
+        by_order.setdefault(order_id.strip().casefold(), []).append(
+            (ts, action, float(qty)))
         account, symbol = e.get("account"), e.get("symbol")
         groups.setdefault(("all", "all"), []).append(action)
         if account is not None or symbol is not None:
-            groups.setdefault((repr(account), repr(symbol)), []).append(action)
+            key = tuple(
+                value.strip().casefold() if isinstance(value, str) else None
+                for value in (account, symbol))
+            groups.setdefault(key, []).append(action)
     for (account, symbol), actions in sorted(groups.items()):
         cancels = actions.count("cancel")
         submits = actions.count("submit")

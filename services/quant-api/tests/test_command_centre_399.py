@@ -180,3 +180,55 @@ def test_full_telemetry_page_fails_closed_not_undercounted(tmp_path):
         db.put("metrics", f"m{i}", {"count": 1, "duration_ms": 1})
     with pytest.raises(ValueError, match="command_centre_telemetry_truncated"):
         command_centre_snapshot(db, role="operator")
+
+
+def test_duplicate_module_and_service_identity_fails_closed():
+    from osiris_api.prod_services import command_service
+    with pytest.raises(ValueError, match="duplicate module"):
+        command.snapshot({"api": "ok", " API ": "ok"})
+    with pytest.raises(ValueError, match="duplicate service"):
+        command_service.aggregate_health(
+            [{"name": "API", "status": "ok"},
+             {"name": "api", "status": "ok"}])
+
+
+def test_ops_triage_huge_int_ratio_and_duplicate_id_fail_closed():
+    from osiris_api.command_centre_ops import evaluate_command_centre_ops
+    with pytest.raises(ValueError, match="finite"):
+        evaluate_command_centre_ops({"now_epoch_s": 10 ** 400,
+                                     "incidents": []})
+    incident = {"id": "INC-1", "component": "Api", "severity": "low",
+                "status": "open", "opened_at_epoch_s": 0}
+    with pytest.raises(ValueError, match="duplicate incident"):
+        evaluate_command_centre_ops({
+            "now_epoch_s": 100,
+            "incidents": [incident, {**incident, "id": "inc-1"}]})
+    with pytest.raises(ValueError, match="sla ratio"):
+        evaluate_command_centre_ops({
+            "now_epoch_s": 1e308, "incidents": [incident],
+            "sla_seconds": {"low": 5e-324}})
+    out = evaluate_command_centre_ops({
+        "now_epoch_s": 100,
+        "incidents": [incident, {**incident, "id": "INC-2",
+                                 "component": "api"}]})
+    assert out["duplicate_groups"] == [
+        {"component": "api", "severity": "low", "active_count": 2}]
+
+
+def test_stored_huge_int_and_unicode_span_fail_closed(tmp_path):
+    db = Database(str(tmp_path / "c.db"))
+    with pytest.raises(ValueError, match="invalid_command_centre_clock"):
+        command_centre_snapshot(db, role="operator", clock=lambda: 10 ** 400)
+    db.put("metrics", "m1", {"count": 1, "duration_ms": 10 ** 400})
+    with pytest.raises(ValueError, match="command_centre_telemetry_corrupt"):
+        command_centre_snapshot(db, role="operator")
+    db2 = Database(str(tmp_path / "d.db"))
+    db2.put("telemetry-outbox", "a" * 32,
+            {"kind": "trace",
+             "payload": {"traceId": "a" * 32, "spanId": "b" * 16,
+                         "name": "op", "startTimeUnixNano": "²",
+                         "endTimeUnixNano": "9", "attributes": [],
+                         "status": {}},
+             "delivered": False})
+    with pytest.raises(ValueError, match="command_centre_telemetry_corrupt"):
+        command_centre_snapshot(db2, role="operator")

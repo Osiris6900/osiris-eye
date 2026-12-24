@@ -32,7 +32,6 @@ from ._systems_a_common import (
     finite,
     integer,
     mapping,
-    mean,
     name,
 )
 
@@ -47,12 +46,17 @@ def calibrate_joint_scenarios(returns: Any, *, tail_count: int = 5) -> dict[str,
         if any(v < -1.0 for v in values):
             raise ValueError(
                 f"returns.{asset} below -100% cannot be a price return")
+    if len({a.casefold() for a in data}) != len(data):
+        raise ValueError("returns assets must be unique ignoring case")
     assets = sorted(data)
     n = len(next(iter(data.values())))
     tail = integer(tail_count, "tail_count", minimum=1)
     if tail > n:
         raise ValueError("tail_count must not exceed observations")
-    equal_weight = [mean([data[a][t] for a in assets]) for t in range(n)]
+    # Scaled mean: sum() of huge-but-finite returns overflowed to inf,
+    # making every date tie as "worst" and the tail arbitrary.
+    equal_weight = [sum(data[a][t] / len(assets) for a in assets)
+                    for t in range(n)]
     worst = sorted(range(n), key=lambda t: equal_weight[t])[:tail]
     scenarios = [
         {"name": f"historical_joint_t{t}",
@@ -65,9 +69,13 @@ def calibrate_joint_scenarios(returns: Any, *, tail_count: int = 5) -> dict[str,
     for i, a in enumerate(assets):
         for b in assets[i + 1:]:
             try:
-                correlations[f"{a}|{b}"] = correlation(data[a], data[b])
+                value = correlation(data[a], data[b])
             except ValueError:
-                correlations[f"{a}|{b}"] = None  # constant series: honestly unknown
+                value = None  # constant series: honestly unknown
+            # Overflow in the correlation sums yields nan; publishing
+            # nan as a measured dependence is not honest either.
+            correlations[f"{a}|{b}"] = value if value is not None \
+                and math.isfinite(value) else None
     return {
         "system": 15, **PAPER_ONLY,
         "assets": assets, "observations": n, "scenarios": scenarios,
@@ -86,6 +94,9 @@ def _scenario(raw: Any, index: int, held: set[str]) -> dict[str, Any]:
     if extra:
         raise ValueError(f"scenarios[{index}] unknown fields: {sorted(extra)}")
     shocks_map = mapping(raw.get("shocks"), f"scenarios[{index}].shocks")
+    if len({a.casefold() for a in shocks_map}) != len(shocks_map):
+        raise ValueError(
+            f"scenarios[{index}].shocks assets must be unique ignoring case")
     shocks = {a: finite(v, f"scenarios[{index}].shocks.{a}")
               for a, v in shocks_map.items()}
     for a, shock in shocks.items():
@@ -125,6 +136,10 @@ def stress_portfolio(payload: Any) -> dict[str, Any]:
     positions_map = mapping(payload.get("positions"), "positions")
     if len(positions_map) > 10_000:
         raise ValueError("at most 10000 positions per evaluation")
+    if len({a.casefold() for a in positions_map}) != len(positions_map):
+        # "AAPL"/"aapl" are one held asset; as two rows each could take
+        # a different shock and fabricate or hide the stressed P&L.
+        raise ValueError("positions assets must be unique ignoring case")
     positions = {a: finite(v, f"positions.{a}") for a, v in positions_map.items()}
     if any(v == 0.0 for v in positions.values()):
         raise ValueError("positions must be non-zero (drop zero holdings)")
@@ -181,9 +196,12 @@ def stress_portfolio(payload: Any) -> dict[str, Any]:
             raise ValueError("expected P&L is not finite (overflow)")
         # Probability-weighted mean of losing scenarios only.
         losing = [(r["probability"], r["pnl"]) for r in results if r["pnl"] < 0]
-        if losing:
+        losing_mass = sum(p for p, _ in losing)
+        if losing and losing_mass > 0:
+            # Zero-probability losing scenarios have no probability-
+            # weighted mean; dividing by their zero mass crashed.
             expected_shortfall = (
-                sum(p * pnl for p, pnl in losing) / sum(p for p, _ in losing))
+                sum(p * pnl for p, pnl in losing) / losing_mass)
     loss_limit = payload.get("loss_limit")
     limit = None if loss_limit is None else finite(loss_limit, "loss_limit")
     if limit is not None and limit < 0:

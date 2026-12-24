@@ -241,3 +241,42 @@ def test_kubernetes_target_rejects_bad_port_and_namespace():
     with pytest.raises(ValueError, match="dns_label"):
         KubernetesTarget(Transport(), "https://cluster.invalid",
                          "Prod_NS", "osiris-research-api", "research", "T")
+
+
+def _rollout_payload(candidate="2.0", incumbent="1.0", latency=10):
+    import hashlib
+    import json
+
+    from osiris_api.deployment_rollout_engine import evaluate_deployment_rollout
+    manifest = {"model": "alpha"}
+    digest = hashlib.sha256(json.dumps(
+        manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return evaluate_deployment_rollout({
+        "candidate_version": candidate, "incumbent_version": incumbent,
+        "artifact": {"digest_sha256": digest, "manifest": manifest},
+        "compatibility": {"candidate_schema_version": 1,
+                          "incumbent_schema_version": 1,
+                          "migration_reversible": True,
+                          "feature_flag_kill_switch": True},
+        "stages": [{"name": "canary", "paper_traffic_percent": 5,
+                    "min_samples": 10, "max_error_rate": 0.5,
+                    "max_latency_p95_ms": 100, "min_soak_seconds": 0}],
+        "observations": [{"stage": "canary", "samples": 1000, "errors": 0,
+                          "latency_p95_ms": latency, "soak_seconds": 0}],
+    })
+
+
+def test_rollout_downgrade_candidate_never_ready_for_promotion():
+    for candidate, incumbent in (("0.9", "1.0"), ("1.0", "v1"),
+                                 ("1.9.0", "1.10.0")):
+        out = _rollout_payload(candidate, incumbent)
+        assert out["decision"] == "do_not_start"
+        assert "candidate_not_newer_than_incumbent" in out["blockers"]
+        assert out["deployed"] is False
+        assert out["live_trading_authorized"] is False
+
+
+def test_rollout_huge_int_observation_rejected_not_crash():
+    from osiris_api.deployment_rollout_engine import RolloutRejected
+    with pytest.raises(RolloutRejected):
+        _rollout_payload(latency=10 ** 400)
