@@ -35,6 +35,7 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -350,14 +351,57 @@ def run_drill(output: Path, key: bytes, rto_target_s: float | None = None,
     return report
 
 
+REPORT_KEYS = {
+    "schema", "status", "commit_sha", "scope", "measurement_class",
+    "temporary_fixture_only", "independent_hosts_verified",
+    "independent_host_drill_pending",
+    "production_service_recovery_verified", "real_dr_failover_tested",
+    "encrypted_backup_tested", "cipher", "key_id",
+    "wrong_key_restore_rejected", "tampered_ciphertext_restore_rejected",
+    "plaintext_retained_in_artifacts", "live_execution",
+    "live_trading_authorized", "broker_order_submitted", "backup_file",
+    "backup_sha256", "backup_plaintext_sha256",
+    "restored_plaintext_sha256", "fills_at_backup",
+    "fills_before_failure", "fills_restored",
+    "fills_after_recovery_commit", "backup_completed_at_utc",
+    "failure_injected_at_utc", "rto_measured_s_local_only",
+    "rpo_measured_events_local_only", "rpo_measured_time_s_local_only",
+    "rto_target_s_declared", "rpo_target_events_declared",
+    "rto_target_met_local_only", "rpo_target_met_local_only",
+    "rto_slo_certified", "rpo_slo_certified", "split_brain_check",
+    "external_crypto_review_verified", "release_signoff_accepted",
+    "t18_release_gate_accepted",
+}
+_SPLIT_KEYS = {
+    "stale_primary_incarnation_rejected",
+    "book_unchanged_after_stale_attempt", "epoch_at_backup",
+    "epoch_after_recovery", "lease_expiry_simulated_clock", "quorum",
+    "copied_database_same_token_detected",
+    "independent_host_partition_tested",
+}
+_HEX16 = re.compile(r"[0-9a-f]{16}\Z")
+_HEX64 = re.compile(r"[0-9a-f]{64}\Z")
+
+
 def verify_report(report: object) -> list[str]:
-    """Reject promoted claims and inconsistent RTO/RPO arithmetic."""
+    """Reject promoted claims and inconsistent RTO/RPO arithmetic.
+
+    Exact-shape, mirroring verify_encrypted_dr_artifacts: checking a
+    subset let a forged report add a promoted claim (e.g.
+    ``independent_drill_passed``), assert target-met verdicts that
+    contradict its own numbers, carry non-finite measurements, garbage
+    digests, or reversed timestamps and still verify (#371/#379).
+    """
     if not isinstance(report, dict):
         return ["invalid_report"]
     errors: list[str] = []
+    if set(report) != REPORT_KEYS:
+        errors.append("invalid_report_fields")
     expected = {
         "schema": SCHEMA,
         "status": "passed",
+        "scope": "single-host-temporary-sqlite-paper-ledger-"
+                 "encrypted-backup-stale-writer-rejoin",
         "measurement_class": "same_host_local_only",
         "temporary_fixture_only": True,
         "independent_hosts_verified": False,
@@ -372,6 +416,7 @@ def verify_report(report: object) -> list[str]:
         "live_execution": False,
         "live_trading_authorized": False,
         "broker_order_submitted": False,
+        "backup_file": "local-paper-backup.sqlite3.enc",
         "rto_slo_certified": False,
         "rpo_slo_certified": False,
         "external_crypto_review_verified": False,
@@ -385,28 +430,81 @@ def verify_report(report: object) -> list[str]:
     if (not isinstance(commit, str) or len(commit) != 40
             or any(c not in "0123456789abcdef" for c in commit)):
         errors.append("invalid_commit_sha")
+    for field in ("backup_sha256", "backup_plaintext_sha256",
+                  "restored_plaintext_sha256"):
+        value = report.get(field)
+        if not isinstance(value, str) or not _HEX64.fullmatch(value):
+            errors.append("invalid_" + field)
+    key_id = report.get("key_id")
+    if not isinstance(key_id, str) or not _HEX16.fullmatch(key_id):
+        errors.append("invalid_key_id")
     if report.get("backup_plaintext_sha256") != report.get(
             "restored_plaintext_sha256"):
         errors.append("backup_restore_plaintext_digest_mismatch")
     fills = (report.get("fills_at_backup"),
              report.get("fills_before_failure"),
-             report.get("fills_restored"))
-    if not all(isinstance(f, int) and not isinstance(f, bool) and f >= 0
-               for f in fills):
+             report.get("fills_restored"),
+             report.get("fills_after_recovery_commit"))
+    if not all(type(f) is int and f >= 0 for f in fills):
         errors.append("invalid_fill_counts")
     elif report.get("rpo_measured_events_local_only") != fills[1] - fills[2]:
         errors.append("rpo_event_arithmetic_mismatch")
     elif fills[2] != fills[0]:
         errors.append("restored_fills_differ_from_at_backup")
-    for field in ("rto_measured_s_local_only", "rpo_measured_time_s_local_only"):
+    elif fills[3] != fills[2] + 1:
+        errors.append("recovery_commit_fill_arithmetic_mismatch")
+    for field in ("rto_measured_s_local_only",
+                  "rpo_measured_time_s_local_only",
+                  "rto_target_s_declared", "rpo_target_events_declared"):
         value = report.get(field)
-        if not isinstance(value, (int, float)) or isinstance(value, bool) \
+        if field.endswith("_declared") and value is None:
+            continue
+        if type(value) not in (int, float) or not math.isfinite(value) \
                 or value < 0:
             errors.append("invalid_" + field)
+    for declared_field, measured_field, met_field in (
+            ("rto_target_s_declared", "rto_measured_s_local_only",
+             "rto_target_met_local_only"),
+            ("rpo_target_events_declared",
+             "rpo_measured_events_local_only",
+             "rpo_target_met_local_only")):
+        declared = report.get(declared_field)
+        measured = report.get(measured_field)
+        met = report.get(met_field)
+        if declared is None:
+            if met is not None:
+                errors.append("invalid_" + met_field)
+        elif type(measured) in (int, float) \
+                and type(declared) in (int, float) \
+                and met is not (measured <= declared):
+            errors.append("invalid_" + met_field)
+    stamps = {}
+    for field in ("backup_completed_at_utc", "failure_injected_at_utc"):
+        raw = report.get(field)
+        try:
+            parsed = datetime.fromisoformat(raw) \
+                if isinstance(raw, str) else None
+        except ValueError:
+            parsed = None
+        if parsed is None or parsed.tzinfo is None:
+            errors.append("invalid_" + field)
+        else:
+            stamps[field] = parsed
+    if len(stamps) == 2:
+        delta = (stamps["failure_injected_at_utc"]
+                 - stamps["backup_completed_at_utc"]).total_seconds()
+        rpo_time = report.get("rpo_measured_time_s_local_only")
+        if delta < 0:
+            errors.append("failure_before_backup_completed")
+        elif type(rpo_time) in (int, float) and math.isfinite(rpo_time) \
+                and abs(rpo_time - delta) > 0.002:
+            errors.append("rpo_time_timestamp_mismatch")
     split = report.get("split_brain_check")
     if not isinstance(split, dict):
         errors.append("missing_split_brain_check")
     else:
+        if set(split) != _SPLIT_KEYS:
+            errors.append("invalid_split_brain_fields")
         split_expected = {
             "stale_primary_incarnation_rejected": True,
             "book_unchanged_after_stale_attempt": True,
@@ -420,11 +518,10 @@ def verify_report(report: object) -> list[str]:
                 errors.append("invalid_split_brain_" + field)
         epochs = (split.get("epoch_at_backup"),
                   split.get("epoch_after_recovery"))
-        if not all(isinstance(e, int) and not isinstance(e, bool)
-                   for e in epochs) or epochs[1] != epochs[0] + 1:
+        if not all(type(e) is int for e in epochs) \
+                or epochs[1] != epochs[0] + 1:
             errors.append("recovery_epoch_arithmetic_mismatch")
     return errors
-
 
 def build_crypto_audit_prep(root: Path = ROOT,
                             commit: str | None = None) -> dict:

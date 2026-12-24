@@ -84,6 +84,34 @@ def test_verify_report_rejects_promoted_claims_and_bad_arithmetic(tmp_path):
     bad = copy.deepcopy(report)
     bad["split_brain_check"]["epoch_after_recovery"] += 5
     assert "recovery_epoch_arithmetic_mismatch" in drill.verify_report(bad)
+    # Forged/inconsistent reports the subset verifier used to pass:
+    for mutate, expected in (
+        (lambda r: r.update(independent_drill_passed=True),
+         "invalid_report_fields"),
+        (lambda r: r.update(scope="promoted"), "invalid_report_scope"),
+        (lambda r: r.update(backup_sha256="garbage"),
+         "invalid_backup_sha256"),
+        (lambda r: r.update(key_id="x"), "invalid_key_id"),
+        (lambda r: r.update(rto_measured_s_local_only=float("inf")),
+         "invalid_rto_measured_s_local_only"),
+        (lambda r: r.update(rpo_measured_time_s_local_only=float("nan")),
+         "invalid_rpo_measured_time_s_local_only"),
+        (lambda r: r.update(fills_after_recovery_commit=99),
+         "recovery_commit_fill_arithmetic_mismatch"),
+        (lambda r: r.update(
+            backup_completed_at_utc="2999-01-01T00:00:00+00:00"),
+         "failure_before_backup_completed"),
+        (lambda r: r["split_brain_check"].update(extra=True),
+         "invalid_split_brain_fields"),
+    ):
+        forged = copy.deepcopy(report)
+        mutate(forged)
+        assert expected in drill.verify_report(forged), expected
+    forged = copy.deepcopy(report)
+    forged.update(rto_target_s_declared=0.0,
+                  rto_measured_s_local_only=5.0,
+                  rto_target_met_local_only=True)
+    assert "invalid_rto_target_met_local_only" in drill.verify_report(forged)
     assert drill.verify_report(None) == ["invalid_report"]
     assert drill.verify_report({"schema": "x"}) != []
 

@@ -56,6 +56,7 @@ _TOKEN = re.compile(
     r"|sk-ant-[A-Za-z0-9_\-]{20,}"
     r"|sk-proj-[A-Za-z0-9_\-]{20,}"
     r"|AGE-SECRET-KEY-[A-Z0-9]{20,}"
+    r"|hf_[A-Za-z0-9]{20,}"  # Hugging Face; redaction already knew it
     r"|dop_v1_[a-f0-9]{64}"
     r"|SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}"
 )
