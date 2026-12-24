@@ -10,6 +10,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 GATES = (
     "dependency_security", "ci_immutable_actions", "p2p_final_host_e2ee",
@@ -28,7 +29,61 @@ INDEPENDENT_REVIEW_GATES = frozenset({
 })
 SHA = re.compile(r"^[0-9a-f]{40}$")
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
-URL = re.compile(r"^https://[^\s]+$")
+
+
+def _is_filler_hex(value) -> bool:
+    """Repeated-block hex (``aaaa…``/``abab…``) is template filler, never
+    a real commit SHA or artifact digest."""
+    return isinstance(value, str) and bool(value) and any(
+        value == (value[:period] * (len(value) // period + 1))[:len(value)]
+        for period in range(1, len(value) // 2 + 1))
+
+
+def _is_digest(value, pattern) -> bool:
+    return isinstance(value, str) and bool(pattern.fullmatch(value)) \
+        and not _is_filler_hex(value)
+
+
+_PLACEHOLDER_HOSTS = ("example.com", "example.org", "example.net", "localhost")
+
+
+def _valid_evidence_url(value) -> bool:
+    """HTTPS evidence reference; placeholder hosts, embedded credentials,
+    explicit ports and placeholder path segments are template filler."""
+    if not isinstance(value, str) or not value or value != value.strip():
+        return False
+    if any(ord(char) < 33 or ord(char) == 127 for char in value):
+        return False
+    try:
+        parsed = urlsplit(value)
+        host = (parsed.hostname or "").lower()
+        return (
+            parsed.scheme == "https"
+            and bool(host) and "." in host
+            and host not in _PLACEHOLDER_HOSTS
+            and not host.endswith((".example", ".invalid", ".test", ".localhost"))
+            and "example" not in host.split(".")
+            and "placeholder" not in host.split(".")
+            and parsed.username is None and parsed.password is None
+            and parsed.port is None
+            and not any(segment.lower() in ("example", "placeholder", "todo", "tbd")
+                        for segment in parsed.path.split("/"))
+        )
+    except ValueError:
+        return False
+
+
+def _unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
 
 
 def report(errors, verified):
@@ -44,8 +99,11 @@ def evaluate(payload):
     if not isinstance(payload, dict):
         return report(["manifest must be an object"], [])
     candidate = payload.get("candidate_commit")
-    if not isinstance(candidate, str) or not SHA.fullmatch(candidate):
+    if not _is_digest(candidate, SHA):
         errors.append("candidate_commit must be a full lowercase Git commit SHA")
+    if "live_trading_authorized" in payload \
+            and payload["live_trading_authorized"] is not False:
+        errors.append("live_trading_authorized must be false")
     gates = payload.get("gates")
     if not isinstance(gates, dict):
         return report(errors + ["gates must be an object"], [])
@@ -55,6 +113,7 @@ def evaluate(payload):
     if unknown:
         errors.append("unknown gates: " + ", ".join(unknown))
     verified = []
+    seen_digests = {}
     for name in GATES:
         item = gates.get(name)
         if not isinstance(item, dict):
@@ -84,13 +143,23 @@ def evaluate(payload):
             continue
         valid = all(
             isinstance(e, dict)
-            and isinstance(e.get("url"), str) and URL.fullmatch(e["url"])
-            and isinstance(e.get("sha256"), str) and DIGEST.fullmatch(e["sha256"])
+            and _valid_evidence_url(e.get("url"))
+            and _is_digest(e.get("sha256"), DIGEST)
             for e in evidence
         )
         if not valid:
             errors.append(name + ": each evidence item needs HTTPS URL and SHA-256")
             continue
+        # One artifact cannot evidence every gate: a digest reused across
+        # gates (or duplicated inside one gate) is copy-paste laundering,
+        # not twenty independent evidence references.
+        digests = [e["sha256"] for e in evidence]
+        if len(set(digests)) != len(digests) or any(
+                digest in seen_digests for digest in digests):
+            errors.append(name + ": evidence digest reused across gates")
+            continue
+        for digest in digests:
+            seen_digests[digest] = name
         verified.append(name)
     return report(errors, verified)
 
@@ -100,7 +169,9 @@ def main(argv):
         print("Usage: check_release_evidence.py manifest.json", file=sys.stderr)
         return 2
     try:
-        data = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
+        data = json.loads(Path(argv[1]).read_text(encoding="utf-8"),
+                          object_pairs_hook=_unique_object,
+                          parse_constant=_reject_constant)
     except (OSError, ValueError) as exc:
         print(json.dumps(report([str(exc)], [])))
         return 2
