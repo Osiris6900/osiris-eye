@@ -102,8 +102,8 @@ mod tests {
     fn observed_addresses_must_be_plain_ip_tcp_endpoints() {
         use super::acceptable_observed_address;
         let addr = |raw: &str| raw.parse::<libp2p::Multiaddr>().unwrap();
-        assert!(acceptable_observed_address(&addr("/ip4/203.0.113.7/tcp/4001")));
-        assert!(acceptable_observed_address(&addr("/ip6/2001:db8::1/tcp/4001")));
+        assert!(acceptable_observed_address(&addr("/ip4/8.8.8.8/tcp/4001")));
+        assert!(acceptable_observed_address(&addr("/ip6/2606:4700:4700::1111/tcp/4001")));
         assert!(!acceptable_observed_address(&addr("/dns4/example.com/tcp/4001")));
         assert!(!acceptable_observed_address(&addr("/ip4/0.0.0.0/tcp/4001")));
         assert!(!acceptable_observed_address(&addr("/ip4/224.0.0.1/tcp/4001")));
@@ -128,6 +128,10 @@ mod tests {
             "/ip4/169.254.169.254/tcp/80",
             "/ip4/0.0.0.0/tcp/4001",
             "/ip4/100.64.0.1/tcp/4001",
+            "/ip4/192.0.2.7/tcp/4001",
+            "/ip4/198.51.100.7/tcp/4001",
+            "/ip4/203.0.113.7/tcp/4001",
+            "/ip6/2001:db8::1/tcp/4001",
             "/ip4/224.0.0.1/tcp/4001",
             "/ip4/8.8.8.8/tcp/0",
             "/ip6/::1/tcp/4001",

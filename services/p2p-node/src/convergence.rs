@@ -34,6 +34,13 @@ use std::collections::{HashMap, HashSet};
 pub const MAX_SYNC_PAGE: usize = 1024;
 
 const MAX_COUNTER: u32 = 1_000_000;
+/// Python-mirror constructor caps (`network_convergence.py`): skew
+/// 300_000 ms, PeerTrust `max_peers` 65_536, NodeSync capacity
+/// 1_000_000. Constructors clamp instead of trusting an unbounded
+/// caller value that would defeat the bound each type exists for.
+pub const MAX_SKEW_MS: u64 = 300_000;
+pub const MAX_IDENTITY_BINDINGS: usize = 65_536;
+pub const MAX_RECEIPT_SYNC_CAPACITY: usize = 1_000_000;
 
 fn valid_id(value: &str) -> bool {
     !value.is_empty()
@@ -58,7 +65,7 @@ pub struct HybridLogicalClock {
 
 impl HybridLogicalClock {
     pub fn new(max_skew_ms: u64) -> Self {
-        Self { max_skew_ms, physical_ms: 0, counter: 0 }
+        Self { max_skew_ms: max_skew_ms.min(MAX_SKEW_MS), physical_ms: 0, counter: 0 }
     }
 
     fn advance(&mut self, physical_ms: u64, counter: u32) -> (u64, u32) {
@@ -120,10 +127,14 @@ pub struct IdentityBindings {
 impl IdentityBindings {
     pub fn new(capacity: usize) -> Self {
         Self {
-            capacity: capacity.max(1),
+            capacity: capacity.clamp(1, MAX_IDENTITY_BINDINGS),
             by_peer: HashMap::new(),
             by_fingerprint: HashMap::new(),
         }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
     }
 
     /// Bind `peer_id` to `fingerprint` (SHA-256 hex of the verified
@@ -172,10 +183,14 @@ pub struct ReceiptSyncGuard {
 impl ReceiptSyncGuard {
     pub fn new(capacity: usize) -> Self {
         Self {
-            capacity: capacity.max(1),
+            capacity: capacity.clamp(1, MAX_RECEIPT_SYNC_CAPACITY),
             digests: HashMap::new(),
             equivocated: HashSet::new(),
         }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
     }
 
     /// Record one verified receipt. Identical re-delivery is a duplicate
@@ -597,6 +612,20 @@ mod tests {
         assert_eq!(clock.observe(99_000, 0, 5000), Err("remote_clock_skew_exceeded"));
         // The rejected stamp did not drag the local clock.
         assert_eq!(clock.tick(5000), (5000, 9));
+    }
+
+    #[test]
+    fn constructor_bounds_match_python_mirror_caps() {
+        // Skew cap 300_000 ms (Python HybridLogicalClock): an unbounded
+        // skew would let a remote stamp drag the local clock arbitrarily.
+        let mut clock = HybridLogicalClock::new(u64::MAX);
+        assert_eq!(clock.observe(305_001, 0, 5_000), Err("remote_clock_skew_exceeded"));
+        assert!(clock.observe(305_000, 0, 5_000).is_ok());
+        // Capacity caps: PeerTrust max_peers 65_536, NodeSync 1_000_000.
+        assert_eq!(IdentityBindings::new(usize::MAX).capacity(), 65_536);
+        assert_eq!(IdentityBindings::new(0).capacity(), 1);
+        assert_eq!(ReceiptSyncGuard::new(usize::MAX).capacity(), 1_000_000);
+        assert_eq!(ReceiptSyncGuard::new(0).capacity(), 1);
     }
 
     #[test]

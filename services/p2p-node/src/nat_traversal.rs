@@ -37,7 +37,9 @@ use libp2p::{multiaddr::Protocol, Multiaddr, PeerId};
 /// benchmarking, reserved, multicast, unspecified and IPv4-mapped
 /// forms are never a reachable external endpoint: advertising one
 /// redirects peers at internal services and burns one of the few
-/// capped external-address slots. Public and RFC1918/ULA LAN
+/// capped external-address slots. Documentation ranges (TEST-NET-1/2/3,
+/// 2001:db8::/32, 3fff::/20) are likewise never a real endpoint, matching
+/// `net_guard::is_public_ip`. Public and RFC1918/ULA LAN
 /// addresses stay acceptable so a LAN mesh still advertises usefully;
 /// the Noise handshake binds every dial to the expected PeerId
 /// either way. DNS names, circuit addresses and port 0 are refused:
@@ -55,6 +57,9 @@ pub fn acceptable_external_address(address: &Multiaddr) -> bool {
                 || a == 0
                 || (a == 100 && (64..128).contains(&b)) // CGNAT (double NAT)
                 || (a == 192 && b == 0 && c == 0)
+                || (a == 192 && b == 0 && c == 2) // TEST-NET-1 documentation
+                || (a == 198 && b == 51 && c == 100) // TEST-NET-2 documentation
+                || (a == 203 && b == 0 && c == 113) // TEST-NET-3 documentation
                 || (a == 198 && (b == 18 || b == 19)) // benchmarking
                 || a >= 240)
         }
@@ -65,6 +70,8 @@ pub fn acceptable_external_address(address: &Multiaddr) -> bool {
                 || ip.is_loopback()
                 || (seg[0] & 0xffc0) == 0xfe80 // link-local
                 || (seg[0] & 0xffc0) == 0xfec0 // site-local (deprecated)
+                || (seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation
+                || (seg[0] == 0x3fff && (seg[1] & 0xf000) == 0) // documentation 3fff::/20
                 || ip.to_ipv4().is_some()) // v4-mapped/compatible forms
         }
         _ => false,
@@ -147,12 +154,20 @@ pub struct RelayRecovery {
     consecutive_failures: u32,
 }
 
+/// Constructor caps for [`RelayRecovery`]: an unbounded attempt budget
+/// or delay would hang the client instead of failing closed, and a
+/// zero base delay would spin a tight redial loop.
+pub const MAX_RELAY_RECOVERY_ATTEMPTS: u32 = 64;
+pub const MIN_RELAY_RECOVERY_DELAY: Duration = Duration::from_millis(1);
+pub const MAX_RELAY_RECOVERY_DELAY: Duration = Duration::from_secs(60);
+
 impl RelayRecovery {
     pub fn new(max_attempts: u32, base_delay: Duration, max_delay: Duration) -> Self {
+        let base_delay = base_delay.clamp(MIN_RELAY_RECOVERY_DELAY, MAX_RELAY_RECOVERY_DELAY);
         Self {
-            max_attempts: max_attempts.max(1),
+            max_attempts: max_attempts.clamp(1, MAX_RELAY_RECOVERY_ATTEMPTS),
             base_delay,
-            max_delay: max_delay.max(base_delay),
+            max_delay: max_delay.clamp(base_delay, MAX_RELAY_RECOVERY_DELAY),
             consecutive_failures: 0,
         }
     }
@@ -198,11 +213,10 @@ mod tests {
     #[test]
     fn external_address_accepts_public_and_lan_plain_tcp() {
         for raw in [
-            "/ip4/203.0.113.7/tcp/4001",
             "/ip4/8.8.8.8/tcp/4001",
             "/ip4/192.168.1.20/tcp/4001",
             "/ip4/10.0.0.5/tcp/4001",
-            "/ip6/2001:db8::1/tcp/4001",
+            "/ip6/2606:4700:4700::1111/tcp/4001",
             "/ip6/fd00::5/tcp/4001",
         ] {
             assert!(acceptable_external_address(&addr(raw)), "{raw}");
@@ -219,6 +233,11 @@ mod tests {
             "/ip4/224.0.0.1/tcp/4001",
             "/ip4/198.18.0.1/tcp/4001",
             "/ip4/240.0.0.1/tcp/4001",
+            "/ip4/192.0.2.7/tcp/4001",
+            "/ip4/198.51.100.7/tcp/4001",
+            "/ip4/203.0.113.7/tcp/4001",
+            "/ip6/2001:db8::1/tcp/4001",
+            "/ip6/3fff::1/tcp/4001",
             "/ip4/8.8.8.8/tcp/0",
             "/ip4/8.8.8.8/udp/4001",
             "/ip6/::1/tcp/4001",
@@ -300,6 +319,18 @@ mod tests {
         // Budget exhausted: fail closed instead of redialing forever.
         assert_eq!(recovery.note_failure(), None);
         assert_eq!(recovery.consecutive_failures(), 5);
+    }
+
+    #[test]
+    fn recovery_constructor_bounds_attempts_and_delays() {
+        // Unbounded attempts/delay would hang the client instead of
+        // failing closed; zero base delay would spin a tight redial loop.
+        let mut recovery = RelayRecovery::new(u32::MAX, Duration::ZERO, Duration::MAX);
+        assert_eq!(recovery.max_attempts(), 64);
+        assert_eq!(recovery.note_failure(), Some(Duration::from_millis(1)));
+        let mut capped = RelayRecovery::new(4, Duration::from_secs(3600), Duration::MAX);
+        assert_eq!(capped.note_failure(), Some(Duration::from_secs(60)));
+        assert_eq!(capped.note_failure(), Some(Duration::from_secs(60)));
     }
 
     #[test]
