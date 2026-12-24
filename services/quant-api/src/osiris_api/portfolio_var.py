@@ -35,6 +35,22 @@ from ._systems_a_common import (
 _NORM = NormalDist()
 _MAX_ASSETS = 64
 _MAX_OBSERVATIONS = 20_000
+_MAX_CONFIDENCES = 20
+
+
+def _require_finite_result(value: Any) -> None:
+    # Finite inputs can still overflow in aggregation (a 1e308 return
+    # series published Infinity/NaN VaR). A non-finite risk number is
+    # not a publishable estimate and breaks strict JSON consumers.
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("portfolio VaR result is not finite")
+    elif isinstance(value, dict):
+        for item in value.values():
+            _require_finite_result(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _require_finite_result(item)
 
 
 def _quantile(sorted_values: list[float], q: float) -> float:
@@ -114,6 +130,8 @@ def evaluate_portfolio_var(payload: Any) -> dict[str, Any]:
     history = aligned_series(payload.get("returns_history"),
                              "returns_history", min_len=20)
     assets = sorted(history)
+    if len({a.casefold() for a in assets}) != len(assets):
+        raise ValueError("returns_history assets must be unique ignoring case")
     if len(assets) > _MAX_ASSETS:
         raise ValueError(f"at most {_MAX_ASSETS} assets")
     n = len(history[assets[0]])
@@ -133,8 +151,10 @@ def evaluate_portfolio_var(payload: Any) -> dict[str, Any]:
                          "gross exposure is reported separately)")
 
     raw_conf = payload.get("confidences", [0.95, 0.99])
-    if not isinstance(raw_conf, (list, tuple)) or not raw_conf:
-        raise ValueError("confidences must be a non-empty list")
+    if not isinstance(raw_conf, (list, tuple)) or not raw_conf \
+            or len(raw_conf) > _MAX_CONFIDENCES:
+        raise ValueError(
+            f"confidences must be a list of 1 to {_MAX_CONFIDENCES} values")
     confidences = sorted({finite(c, "confidences[]") for c in raw_conf})
     if any(not 0.5 < c < 0.999 for c in confidences):
         raise ValueError("each confidence must be in (0.5, 0.999)")
@@ -240,7 +260,7 @@ def evaluate_portfolio_var(payload: Any) -> dict[str, Any]:
                               for a in assets)
     portfolio_hist_var = by_confidence[f"{top:.4f}"]["historical"]["var"]
 
-    return {
+    result = {
         "system": 14, **PAPER_ONLY,
         "assets": assets,
         "observations": n,
@@ -266,3 +286,5 @@ def evaluate_portfolio_var(payload: Any) -> dict[str, Any]:
         "independent_signoff": False,
         "validated_forecast": False,
     }
+    _require_finite_result(result)
+    return result

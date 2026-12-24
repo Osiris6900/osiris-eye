@@ -5,7 +5,9 @@ zero-volume input raises instead of returning a benign-looking 0.0, and a
 cache hit returns the same dict shape as a miss (previously it returned a
 bare float and a miss incorrectly reported ``cached=True``).
 """
+import hashlib
 import math
+import struct
 import threading
 import time
 
@@ -15,6 +17,8 @@ _cache_lock = threading.Lock()
 # memory-exhaustion vector for any authenticated caller.
 _MAX_CACHE_ENTRIES = 256
 _MAX_OBSERVATIONS = 100_000
+# A caller-chosen ttl must not pin a stale liquidity figure forever.
+_MAX_TTL_SECONDS = 3600.0
 
 
 def _validated(returns, volumes):
@@ -48,10 +52,18 @@ def amihud_with_cache(returns, volumes, ttl: float = 60.0) -> dict:
             and not isinstance(ttl, bool) and math.isfinite(ttl)
     except OverflowError:  # huge int ttl is invalid, never a crash
         ttl_finite = False
-    if not ttl_finite or ttl < 0:
-        raise ValueError("ttl must be finite and non-negative")
+    if not ttl_finite or ttl < 0 or ttl > _MAX_TTL_SECONDS:
+        raise ValueError(
+            f"ttl must be finite and between 0 and {_MAX_TTL_SECONDS:g}")
     pairs = _validated(returns, volumes)
-    key = tuple(pairs)
+    # Key by digest, not the pairs themselves: 256 cached keys of up to
+    # 100k pairs each retained gigabytes of caller arrays. The digest
+    # binds the exact float bits and length without retaining them.
+    digest = hashlib.sha256()
+    digest.update(struct.pack(">Q", len(pairs)))
+    for pair in pairs:
+        digest.update(struct.pack(">dd", *pair))
+    key = digest.hexdigest()
     now = time.time()
     with _cache_lock:
         hit = _cache.get(key)

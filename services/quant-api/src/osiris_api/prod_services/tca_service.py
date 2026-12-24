@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _MIN_SAMPLES = 100
+_MAX_SAMPLES = 10_000_000
+_MAX_EVIDENCE_TEXT = 128
 _MAX_EVIDENCE_AGE_DAYS = 180
 _FUTURE_SKEW_SECONDS = 300
 
@@ -47,6 +49,8 @@ def _validate_evidence(evidence, k, now):
     if isinstance(samples, bool) or not isinstance(samples, int) \
             or samples < _MIN_SAMPLES:
         reasons.append("sample_count_below_minimum")
+    elif samples > _MAX_SAMPLES:
+        reasons.append("sample_count_above_maximum")
     fitted_k = evidence.get("fitted_k")
     try:
         fitted_k_value = float(fitted_k) \
@@ -62,13 +66,14 @@ def _validate_evidence(evidence, k, now):
         reasons.append("fitted_k_does_not_match_k_used")
     for field in ("method", "scope"):
         value = evidence.get(field)
-        if not isinstance(value, str) or not value.strip():
-            reasons.append(f"{field}_missing")
+        if not isinstance(value, str) or not value.strip() \
+                or len(value.strip()) > _MAX_EVIDENCE_TEXT:
+            reasons.append(f"{field}_missing_or_too_long")
     calibrated_at = evidence.get("calibrated_at")
     parsed = None
     if isinstance(calibrated_at, datetime):
         parsed = calibrated_at
-    elif isinstance(calibrated_at, str):
+    elif isinstance(calibrated_at, str) and len(calibrated_at) <= 64:
         try:
             parsed = datetime.fromisoformat(calibrated_at.replace("Z", "+00:00"))
         except ValueError:

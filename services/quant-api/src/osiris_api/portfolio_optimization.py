@@ -9,9 +9,9 @@ Mean-variance optimization over caller-supplied estimates with:
   and an explicit estimated cost in basis points of portfolio value.
 
 Honest labels: expected returns and covariance are caller estimates,
-not calibrated forecasts (``estimates_calibrated`` is always False
-unless the caller supplies a calibration evidence reference, which is
-recorded but not verified here). Paper-only; weights are a research
+not calibrated forecasts (``estimates_calibrated`` is always False; a
+caller calibration evidence reference is recorded but not verified
+here, so it never flips that label). Paper-only; weights are a research
 proposal, never an order.
 """
 from __future__ import annotations
@@ -21,6 +21,23 @@ from typing import Any
 
 from ._systems_a_common import PAPER_ONLY, aligned_series, finite, mapping, mean, name
 
+_MAX_ASSETS = 64
+_MAX_OBSERVATIONS = 20_000
+
+
+def _require_finite_result(value: Any, label: str) -> None:
+    # Finite inputs can overflow in aggregation; publishing Infinity/NaN
+    # covariance or expected return is not a research proposal.
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"{label} result is not finite")
+    elif isinstance(value, dict):
+        for item in value.values():
+            _require_finite_result(item, label)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _require_finite_result(item, label)
+
 
 def estimate_covariance(returns: Any, *, shrinkage: float = 0.1) -> dict[str, Any]:
     """Sample covariance shrunk toward its diagonal."""
@@ -29,7 +46,13 @@ def estimate_covariance(returns: Any, *, shrinkage: float = 0.1) -> dict[str, An
     if not 0.0 <= shrink <= 1.0:
         raise ValueError("shrinkage must be in [0, 1]")
     assets = sorted(data)
+    if len({a.casefold() for a in assets}) != len(assets):
+        raise ValueError("returns assets must be unique ignoring case")
+    if len(assets) > _MAX_ASSETS:
+        raise ValueError(f"at most {_MAX_ASSETS} assets")
     n = len(next(iter(data.values())))
+    if n > _MAX_OBSERVATIONS:
+        raise ValueError(f"at most {_MAX_OBSERVATIONS} observations")
     means = {a: mean(data[a]) for a in assets}
     cov: dict[str, dict[str, float]] = {}
     for a in assets:
@@ -40,13 +63,15 @@ def estimate_covariance(returns: Any, *, shrinkage: float = 0.1) -> dict[str, An
             ) / (n - 1)
             target = sample if a == b else 0.0
             cov[a][b] = (1.0 - shrink) * sample + shrink * target
-    return {
+    result = {
         "system": 13, **PAPER_ONLY,
         "assets": assets, "observations": n, "shrinkage": shrink,
         "mean_returns": means, "covariance": cov,
         "covariance_source": "caller_history_diagonal_shrinkage",
         "estimates_calibrated": False,
     }
+    _require_finite_result(result, "covariance")
+    return result
 
 
 def _validate_covariance(raw: Any, assets: list[str]) -> list[list[float]]:
@@ -106,8 +131,26 @@ def optimize_portfolio(payload: Any) -> dict[str, Any]:
     """Maximize mu'w - (risk_aversion/2) w'Sigma w - cost * |w - w0|_1."""
     if not isinstance(payload, dict):
         raise ValueError("payload must be an object")
+    unknown = set(payload) - {
+        "expected_returns", "covariance", "returns_history", "shrinkage",
+        "risk_aversion", "transaction_cost_bps", "bounds",
+        "current_weights", "calibration_evidence_ref"}
+    if unknown:
+        raise ValueError(f"unknown fields: {sorted(unknown)}")
+    if payload.get("covariance") is not None \
+            and payload.get("returns_history") is not None:
+        raise ValueError(
+            "supply covariance or returns_history, not both "
+            "(one would be silently ignored)")
+    if payload.get("covariance") is not None and "shrinkage" in payload:
+        raise ValueError("shrinkage requires returns_history")
     mu_map = mapping(payload.get("expected_returns"), "expected_returns")
     assets = sorted(mu_map)
+    if len({a.casefold() for a in assets}) != len(assets):
+        raise ValueError(
+            "expected_returns assets must be unique ignoring case")
+    if len(assets) > _MAX_ASSETS:
+        raise ValueError(f"at most {_MAX_ASSETS} assets")
     mu = [finite(mu_map[a], f"expected_returns.{a}") for a in assets]
     if payload.get("covariance") is not None:
         cov = _validate_covariance(payload["covariance"], assets)
@@ -132,6 +175,11 @@ def optimize_portfolio(payload: Any) -> dict[str, Any]:
     bounds_raw = payload.get("bounds") or {}
     if not isinstance(bounds_raw, dict):
         raise ValueError("bounds must be an object")
+    unknown_bounds = set(bounds_raw) - set(assets)
+    if unknown_bounds:
+        # A bound for an unheld/typo'd asset was silently dropped, so the
+        # proposal could violate the constraint the caller asked for.
+        raise ValueError(f"bounds has unknown assets: {sorted(unknown_bounds)}")
     lo, hi = [], []
     for a in assets:
         pair = bounds_raw.get(a, [0.0, 1.0])
@@ -176,7 +224,12 @@ def optimize_portfolio(payload: Any) -> dict[str, Any]:
     variance = sum(w[i] * cov[i][j] * w[j] for i in range(n) for j in range(n))
     turnover = sum(abs(w[i] - w0[i]) for i in range(n))
     evidence = payload.get("calibration_evidence_ref")
-    return {
+    # A bare caller-supplied reference string is recorded, never verified
+    # here, so it cannot launder estimates into "calibrated" (the TCA
+    # module applies the same rule to its evidence).
+    evidence_ref = None if evidence is None else name(
+        evidence, "calibration_evidence_ref")
+    result = {
         "system": 13, **PAPER_ONLY,
         "weights": {a: w[i] for i, a in enumerate(assets)},
         "expected_return": sum(mu[i] * w[i] for i in range(n)),
@@ -188,8 +241,15 @@ def optimize_portfolio(payload: Any) -> dict[str, Any]:
         "constraints_satisfied": (
             abs(sum(w) - 1.0) < 1e-9
             and all(lo[i] - 1e-12 <= w[i] <= hi[i] + 1e-12 for i in range(n))),
-        "estimates_calibrated": bool(evidence),
-        "calibration_evidence_ref": name(evidence, "calibration_evidence_ref")
-        if evidence else None,
+        "estimates_calibrated": False,
+        "calibration_evidence_ref": evidence_ref,
+        "calibration_evidence_independently_verified": False,
         "proposal_only": True,
     }
+    _require_finite_result(result, "portfolio optimization")
+    if not result["constraints_satisfied"]:
+        # Solver overflow (e.g. 1e308 expected returns) produced weights
+        # summing to 0; an infeasible proposal must fail closed, not be
+        # published with a flag a consumer may not check.
+        raise ValueError("portfolio optimization did not satisfy constraints")
+    return result
