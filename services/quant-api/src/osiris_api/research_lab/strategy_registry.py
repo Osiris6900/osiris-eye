@@ -29,7 +29,12 @@ Rules, all fail-closed:
 * Every register/transition/rollback attempt — allowed or denied — is
   appended to a hash-chained audit log with a caller-supplied,
   timezone-aware, non-decreasing timestamp. ``verify_audit`` recomputes
-  the chain; any tampering, reordering or truncation of a copy is
+  the chain and enforces the exact entry schema (keys, action, bounded
+  identifiers/reason, per-action detail shapes): the hash is unkeyed,
+  so a hand-assembled entry with a recomputed hash but e.g. an
+  ``action`` this registry never emits, a floating version, a
+  control-character actor or a non-dict detail must not verify as a
+  genuine audit log. Tampering, reordering or truncation of a copy is
   detectable against the head hash.
 """
 import copy
@@ -80,6 +85,83 @@ def _entry_hash(entry: dict) -> str:
     return hashlib.sha256(
         json.dumps(sealed, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+_AUDIT_KEYS = frozenset({
+    "seq", "at", "action", "strategy_id", "version", "actor", "allowed",
+    "reason", "detail", "prev_hash", "entry_hash",
+    "live_trading_authorized"})
+_AUDIT_ACTIONS = frozenset({"register", "transition", "rollback"})
+_REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_DETAIL_KEYS = {
+    "register": (frozenset(), frozenset({"artifact_sha256"}),
+                 frozenset({"artifact_sha256", "config_sha256"})),
+    "transition": (frozenset({"from_state", "to_state"}),
+                   frozenset({"from_state", "to_state",
+                              "backtest_evidence_sha256",
+                              "shadow_evidence_sha256", "approved_by",
+                              "reason_text"})),
+    "rollback": (frozenset({"from_version", "to_version", "approved_by",
+                            "reason_text"}),),
+}
+_DIGEST_DETAIL = frozenset({"artifact_sha256", "config_sha256",
+                            "backtest_evidence_sha256",
+                            "shadow_evidence_sha256"})
+
+
+def _detail_schema_ok(action, detail) -> bool:
+    if not isinstance(detail, dict) \
+            or frozenset(detail) not in _DETAIL_KEYS[action]:
+        return False
+    for key, value in detail.items():
+        if key in _DIGEST_DETAIL:
+            if value is not None and not _is_digest(value):
+                return False
+        elif key == "from_state":
+            if value is not None and value not in lifecycle.STATES:
+                return False
+        elif key == "to_state":
+            if value is not None and value not in lifecycle.STATES | {"live"}:
+                return False
+        elif key in ("from_version", "to_version"):
+            if value is not None \
+                    and not lifecycle.is_pinned_version(value):
+                return False
+        elif key == "approved_by":
+            if value is not None \
+                    and not lifecycle.is_valid_identifier(value):
+                return False
+        elif key == "reason_text":
+            if value is not None and _clean_reason(value) != value:
+                return False
+    return True
+
+
+def _entry_schema_ok(entry) -> bool:
+    if not isinstance(entry, dict) or set(entry) != _AUDIT_KEYS:
+        return False
+    if entry["action"] not in _AUDIT_ACTIONS:
+        return False
+    if not isinstance(entry["at"], str) or len(entry["at"]) > 64:
+        return False
+    if entry["strategy_id"] is not None and not \
+            lifecycle.is_valid_identifier(entry["strategy_id"]):
+        return False
+    if entry["version"] is not None and not \
+            lifecycle.is_pinned_version(entry["version"]):
+        return False
+    if entry["actor"] is not None and not \
+            lifecycle.is_valid_identifier(entry["actor"]):
+        return False
+    if not isinstance(entry["reason"], str) \
+            or _REASON_RE.match(entry["reason"]) is None:
+        return False
+    if not isinstance(entry["prev_hash"], str) \
+            or _SHA256_RE.match(entry["prev_hash"]) is None \
+            or not isinstance(entry["entry_hash"], str) \
+            or _SHA256_RE.match(entry["entry_hash"]) is None:
+        return False
+    return _detail_schema_ok(entry["action"], entry["detail"])
 
 
 class StrategyRegistry:
@@ -149,6 +231,10 @@ class StrategyRegistry:
         last_at = None
         for index, entry in enumerate(entries):
             try:
+                if not _entry_schema_ok(entry):
+                    return {"valid": False, "reason": "malformed_entry",
+                            "at_seq": index,
+                            "live_trading_authorized": False}
                 stamp = _parse_at(entry["at"])
                 if (type(entry["seq"]) is not int
                     or entry["seq"] != index
@@ -255,7 +341,11 @@ class StrategyRegistry:
                     at, stamp, "transition", strategy_id, version, actor,
                     allowed, why,
                     {"from_state": record["state"] if record else None,
-                     "to_state": target if isinstance(target, str) else None,
+                     # Never echo a raw caller target into the audit
+                     # log: only known states (and the denied "live")
+                     # are recorded, anything else is None.
+                     "to_state": target if isinstance(target, str)
+                     and target in lifecycle.STATES | {"live"} else None,
                      **(detail or {})})
                 return {"allowed": allowed, "reason": why,
                         "strategy_id": strategy_id if lifecycle.is_valid_identifier(strategy_id) else None,

@@ -1,7 +1,20 @@
-"""#392 deterministic feature lineage via content hash."""
+"""#392 deterministic feature lineage via content hash.
+
+Canonical form is size-bounded like the experiment registry: huge
+integers (which crash ``json.dumps`` at the int-to-string digit limit),
+over-long strings/keys, oversized containers and over-large canonical
+blobs are rejected as ValueError instead of crashing or letting a
+caller force unbounded hashing/memory work through lineage inputs.
+"""
 import hashlib
 import json
 import math
+
+_MAX_CANONICAL_BYTES = 262144
+_MAX_STRING = 65536
+_MAX_KEY = 512
+_MAX_CONTAINER = 10000
+_MAX_LABEL = 512
 
 
 def _canonical(value, _depth=0):
@@ -14,29 +27,48 @@ def _canonical(value, _depth=0):
     if _depth > 32:
         raise ValueError("config/metrics nesting too deep")
     if isinstance(value, dict):
-        if any(not isinstance(k, str) for k in value):
-            raise ValueError("config/metrics keys must be strings")
+        if len(value) > _MAX_CONTAINER:
+            raise ValueError("config/metrics container too large")
+        if any(not isinstance(k, str) or len(k) > _MAX_KEY
+               for k in value):
+            raise ValueError("config/metrics keys must be bounded strings")
         return {k: _canonical(v, _depth + 1) for k, v in value.items()}
     if isinstance(value, list):
+        if len(value) > _MAX_CONTAINER:
+            raise ValueError("config/metrics container too large")
         return [_canonical(v, _depth + 1) for v in value]
     if isinstance(value, float) and not math.isfinite(value):
         raise ValueError("config/metrics numbers must be finite")
+    if isinstance(value, int) and not isinstance(value, bool) \
+            and value.bit_length() > 1024:
+        raise ValueError("config/metrics integer too large")
+    if isinstance(value, str) and len(value) > _MAX_STRING:
+        raise ValueError("config/metrics string too large")
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     raise ValueError("config/metrics must be JSON data")
 
 
+def _bounded_blob(payload) -> bytes:
+    blob = json.dumps(payload, sort_keys=True).encode()
+    if len(blob) > _MAX_CANONICAL_BYTES:
+        raise ValueError("lineage payload exceeds 262144 bytes")
+    return blob
+
+
 def feature_hash(name: str, inputs: dict, transform: str) -> str:
-    if not isinstance(name, str) or not name.strip():
+    if not isinstance(name, str) or not name.strip() \
+            or len(name) > _MAX_LABEL:
         raise ValueError("name required")
-    if not isinstance(transform, str) or not transform.strip():
+    if not isinstance(transform, str) or not transform.strip() \
+            or len(transform) > _MAX_LABEL:
         raise ValueError("transform required")
     if not isinstance(inputs, dict):
         raise ValueError("inputs must be a dict")
     inputs = _canonical(inputs)
-    blob = json.dumps({"name": name, "inputs": inputs, "transform": transform},
-                      sort_keys=True)
-    return hashlib.sha256(blob.encode()).hexdigest()
+    blob = _bounded_blob({"name": name, "inputs": inputs,
+                          "transform": transform})
+    return hashlib.sha256(blob).hexdigest()
 
 
 # --- #415 Data lineage: hash-linked signal-to-fill trace -------------------
@@ -65,9 +97,9 @@ def _stage_hash(previous_hash, stage, record):
     # Strict canonical form, like feature_hash: default=str hashing let
     # NaN/Infinity, int-vs-string keys and tuples-vs-lists collide or
     # verify as lineage, so distinct (or invalid) records shared a chain.
-    blob = json.dumps({"prev": previous_hash, "stage": stage,
-                       "record": _canonical(record)}, sort_keys=True)
-    return hashlib.sha256(blob.encode()).hexdigest()
+    blob = _bounded_blob({"prev": previous_hash, "stage": stage,
+                          "record": _canonical(record)})
+    return hashlib.sha256(blob).hexdigest()
 
 
 def build_chain(records: dict) -> dict:
@@ -82,7 +114,10 @@ def build_chain(records: dict) -> dict:
         raise ValueError("records must be a dict keyed by stage")
     unknown = set(records) - set(LINEAGE_STAGES)
     if unknown:
-        raise ValueError(f"unknown lineage stages: {sorted(unknown)}")
+        # key=repr: mixed-type stage keys ({1: .., "x": ..}) crashed
+        # sorted() with TypeError instead of failing closed.
+        raise ValueError(
+            f"unknown lineage stages: {sorted(unknown, key=repr)}")
     chain, previous_hash, previous_time = [], "", None
     for stage in LINEAGE_STAGES:
         record = records.get(stage)
