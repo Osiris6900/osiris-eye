@@ -57,6 +57,7 @@ def adjust_pvalues(candidates, *, alpha=0.05, total_trials=None) -> Dict:
     if len(candidates) > MAX_CANDIDATES:
         raise ValueError(f"at most {MAX_CANDIDATES} candidates")
     names: List[str] = []
+    seen_names = set()
     pvals: List[float] = []
     for i, cand in enumerate(candidates):
         if not isinstance(cand, dict) \
@@ -71,8 +72,11 @@ def adjust_pvalues(candidates, *, alpha=0.05, total_trials=None) -> Dict:
                 f"candidate {i} name must be a non-blank string"
                 " without padding/control characters, at most"
                 f" {MAX_NAME_LENGTH} characters")
-        if name in names:
+        # Set membership: a list scan is O(n^2) equality checks on the
+        # bounded 100k-candidate input (CPU blow-up, ~minutes).
+        if name in seen_names:
             raise ValueError(f"duplicate candidate {name}")
+        seen_names.add(name)
         names.append(name)
         pvals.append(_pvalue(cand.get("p_value"), name))
 

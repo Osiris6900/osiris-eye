@@ -13,6 +13,33 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "docs" / "P2P_REVIEWER_SCOPE_PACK.json"
+
+MAX_EVIDENCE_BYTES = 1_048_576
+
+
+def _unique_object(pairs):
+    # Duplicate JSON keys must not launder a failing field into a passing
+    # one (json.loads silently keeps the last value).
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _load_evidence(path):
+    # Bounded read: never materialise an unbounded evidence file.
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_EVIDENCE_BYTES + 1)
+    if len(raw) > MAX_EVIDENCE_BYTES:
+        raise ValueError("evidence file too large")
+    return json.loads(raw, object_pairs_hook=_unique_object,
+                      parse_constant=_reject_constant)
 # Every crypto-bearing surface a #323 reviewer must be pointed at. The pack
 # itself must list each path (not merely have it exist on disk), so the map
 # cannot silently shrink back to the Rust envelope alone: the Python E2EE /
@@ -163,7 +190,7 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args()
     try:
-        result = evaluate(json.loads(args.pack.read_text()), args.root)
+        result = evaluate(_load_evidence(args.pack), args.root)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"BLOCK: {exc}")
         return 1
