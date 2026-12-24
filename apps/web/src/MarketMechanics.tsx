@@ -195,7 +195,7 @@ export default function MarketMechanics() {
     </>}
     <details className="mechanics-auth"><summary>API access · optional bearer token</summary>
       <label htmlFor="mechanics-token">Token for a protected research API</label>
-      <div><input id="mechanics-token" type="password" autoComplete="off" value={tokenDraft} onChange={event => setTokenDraft(event.target.value)} placeholder="Bearer token" /><button type="button" onClick={() => { invalidateRun(); const next = tokenDraft.trim().replace(/^Bearer\s+/i, ''); setToken(/^\S{1,4096}$/.test(next) ? next : ''); setTokenDraft(''); setRetry(value => value + 1); }}>Apply & load catalog</button></div>
+      <div><input id="mechanics-token" type="password" autoComplete="off" value={tokenDraft} onChange={event => setTokenDraft(event.target.value)} placeholder="Bearer token" /><button type="button" onClick={() => { invalidateRun(); const next = tokenDraft.trim().replace(/^Bearer\s+/i, ''); setToken(/^[\x21-\x7e]{1,4096}$/.test(next) ? next : ''); setTokenDraft(''); setRetry(value => value + 1); }}>Apply & load catalog</button></div>
       <small>Kept in this page's memory only. Sent to the same research API for catalog and diagnostic requests.</small>
     </details>
   </section>;

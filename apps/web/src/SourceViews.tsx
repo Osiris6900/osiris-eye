@@ -39,7 +39,16 @@ export function SourceViews({ kind, authorization }: { kind: 'options' | 'news';
       // (local-time guesses, not point-in-time evidence), is not a
       // traceable record and rejects the whole snapshot.
       const label = (value: unknown, max: number) =>
-        typeof value === 'string' && value.trim().length > 0 && value.length <= max;
+        typeof value === 'string' && value.trim().length > 0 && value.length <= max &&
+        !/[\u0000-\u001f\u007f]/.test(value);
+      // Expiry must be a real calendar date: 2026-02-31 matches the
+      // shape regex yet is not an options expiry.
+      const expiryOk = (value: unknown) => {
+        if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+        const [y, m, d] = value.split('-').map(Number);
+        const date = new Date(Date.UTC(y, m - 1, d));
+        return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
+      };
       const instant = (value: unknown) =>
         typeof value === 'string' && value.length <= 64 &&
         /(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;
@@ -59,8 +68,7 @@ export function SourceViews({ kind, authorization }: { kind: 'options' | 'news';
             const payloadOk = !!payload && (kind === 'news'
               ? label(payload.title, 500)
               : label(payload.underlying, 128) && label(payload.currency, 16) &&
-                typeof payload.expiry === 'string' &&
-                /^\d{4}-\d{2}-\d{2}$/.test(payload.expiry) &&
+                expiryOk(payload.expiry) &&
                 Array.isArray(payload.contracts) && payload.contracts.length <= 1000 &&
                 payload.contracts.every(contract => {
                   const row = object(contract);

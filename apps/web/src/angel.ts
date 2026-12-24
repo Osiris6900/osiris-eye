@@ -42,12 +42,17 @@ export function parseAngelTrade(data: unknown, nowMs: number = Date.now()): Ange
   // the stale clock. Binance trade frames always carry T (epoch ms).
   if (typeof T !== 'number' || !Number.isSafeInteger(T) || T <= 0
       || !Number.isFinite(nowMs) || T > nowMs + 5000 || nowMs - T > 30_000) return null;
-  if (!Number.isFinite(price) || price <= 0) return null;
-  if (!Number.isFinite(quantity) || quantity < 0) return null;
+  // Same magnitude ceiling as the market-data gate / paper signal
+  // (1e15): a 32-digit decimal string is finite yet fabricated, and
+  // must not render as a BTC price or drive the pulse intensity.
+  if (!Number.isFinite(price) || price <= 0 || price > 1e15) return null;
+  if (!Number.isFinite(quantity) || quantity < 0 || quantity > 1e15) return null;
   return { price, quantity };
 }
 
 export function formatAngelPrice(price: number): string {
+  // Never render $NaN/$∞/a fabricated magnitude as a price.
+  if (!Number.isFinite(price) || price <= 0 || price > 1e15) return '—';
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency: 'USD',
@@ -66,18 +71,34 @@ function initAngelPage(): void {
   let intensity = 0;
   let retry = 1500;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  let socket: WebSocket | null = null;
 
   function connect(): void {
     connection!.textContent = 'Connecting to public trade feed…';
     const ws = new WebSocket(ANGEL_TRADE_ENDPOINT);
+    socket = ws;
+    // Silent-socket watchdog (as in LiveCryptoTape): a socket that
+    // opens but never delivers a valid trade — or hangs mid-stream —
+    // must reconnect instead of sitting "stale" forever. Only a
+    // valid trade re-arms it and resets backoff; a flapping server
+    // that opens then drops must not reset retry to the minimum.
+    const armWatchdog = () => {
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => { if (socket === ws) ws.close(); }, 15_000);
+    };
+    armWatchdog();
     ws.onopen = () => {
+      if (socket !== ws) return;
       connection!.textContent = 'Connected · public trade feed';
       dot!.style.background = '#22c55e';
-      retry = 1500;
     };
     ws.onmessage = ({ data }: MessageEvent) => {
+      if (socket !== ws) return;
       const trade = parseAngelTrade(data);
       if (!trade) return;
+      retry = 1500;
+      armWatchdog();
       price!.textContent = formatAngelPrice(trade.price);
       // Recover the status line after a stale period: a fresh trade
       // must not keep reading "Stale trade feed".
@@ -86,8 +107,13 @@ function initAngelPage(): void {
       lastTrade = Date.now();
       intensity = Math.min(1, trade.quantity / 2);
     };
-    ws.onerror = () => ws.close();
+    ws.onerror = () => { if (socket === ws) ws.close(); };
     ws.onclose = () => {
+      // A superseded socket's late close must not schedule a second
+      // reconnect racing its replacement.
+      if (socket !== ws) return;
+      socket = null;
+      clearTimeout(watchdog);
       dot!.style.background = '#a55';
       connection!.textContent = 'Disconnected · retrying';
       clearTimeout(reconnectTimer);
@@ -129,7 +155,9 @@ function initAngelPage(): void {
       else ctx!.moveTo(x, y);
     }
     ctx!.stroke();
-    phase += 0.04;
+    // Wrap phase: unbounded growth degrades Math.sin precision on a
+    // page left open for days.
+    phase = (phase + 0.04) % (Math.PI * 2);
     intensity *= 0.985;
     requestAnimationFrame(draw);
   }
