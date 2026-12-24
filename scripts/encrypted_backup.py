@@ -334,14 +334,23 @@ def verify_sqlite_bytes(plaintext: bytes) -> None:
         probe = Path(tmp) / "probe.sqlite3"
         probe.write_bytes(plaintext)
         try:
-            with sqlite3.connect(
-                    "file:" + pathname2url(str(probe)) + "?mode=ro", uri=True) as conn:
+            # sqlite3's connection context manager only commits/rolls back
+            # the transaction; it does NOT close the connection. Leaving
+            # it open keeps a handle on probe.sqlite3, so the enclosing
+            # TemporaryDirectory cleanup fails on Windows with WinError 32
+            # (file in use) -- observed in the #379 cross-host DR drill
+            # restoring a VM backup on Windows. Close explicitly.
+            conn = sqlite3.connect(
+                "file:" + pathname2url(str(probe)) + "?mode=ro", uri=True)
+            try:
                 row = conn.execute("PRAGMA integrity_check").fetchone()
                 if not row or row[0] != "ok":
                     raise BackupError("sqlite_integrity_failed")
                 fk = conn.execute("PRAGMA foreign_key_check").fetchall()
                 if fk:
                     raise BackupError("sqlite_foreign_key_failed")
+            finally:
+                conn.close()
         except sqlite3.DatabaseError as exc:
             raise BackupError("sqlite_integrity_failed") from exc
 

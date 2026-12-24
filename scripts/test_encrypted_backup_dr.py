@@ -14,9 +14,11 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import encrypted_backup  # noqa: E402
 from encrypted_backup import (  # noqa: E402
     BackupError, MAGIC, RECEIPT_PREFIX, SQLITE_MAGIC, backup_file,
     decrypt_backup, encrypt_backup, load_key, restore_file, verify_file,
+    verify_sqlite_bytes,
 )
 from verify_encrypted_dr_artifacts import verify  # noqa: E402
 
@@ -157,6 +159,55 @@ class EncryptedBackupTests(unittest.TestCase):
         link.symlink_to(kf)
         with self.assertRaises(BackupError):
             load_key(link)
+
+    def test_verify_sqlite_bytes_closes_connection_before_temp_cleanup(self):
+        # Regression (#379 cross-host DR drill): sqlite3's connection
+        # context manager commits/rolls back but does not close, so an
+        # unclosed probe connection held probe.sqlite3 open and the
+        # TemporaryDirectory cleanup raised WinError 32 on Windows.
+        # Simulate Windows semantics on any platform: temp cleanup is
+        # refused (PermissionError, like WinError 32) while any probe
+        # connection is still usable, i.e. not closed.
+        real_connect = sqlite3.connect
+        real_tempdir = tempfile.TemporaryDirectory
+        opened = []
+
+        def tracking_connect(*args, **kwargs):
+            conn = real_connect(*args, **kwargs)
+            opened.append(conn)
+            return conn
+
+        class WindowsTempDir:
+            def __init__(self, *args, **kwargs):
+                self._inner = real_tempdir(*args, **kwargs)
+
+            def __enter__(self):
+                return self._inner.__enter__()
+
+            def __exit__(self, *exc):
+                for conn in opened:
+                    try:
+                        conn.execute("SELECT 1")
+                    except sqlite3.ProgrammingError:
+                        continue  # closed: handle released, cleanup ok
+                    raise PermissionError(
+                        "[WinError 32] probe.sqlite3 is in use by an "
+                        "unclosed sqlite3 connection")
+                return self._inner.__exit__(*exc)
+
+        with mock.patch.object(encrypted_backup.sqlite3, "connect",
+                               tracking_connect), \
+                mock.patch.object(encrypted_backup.tempfile,
+                                  "TemporaryDirectory", WindowsTempDir):
+            verify_sqlite_bytes(self.plain)
+            self.assertEqual(len(opened), 1)
+            # Failure path must close too, not just the happy path.
+            with self.assertRaises(BackupError):
+                verify_sqlite_bytes(SQLITE_MAGIC + b"\x00" * 512)
+            self.assertEqual(len(opened), 2)
+        for conn in opened:
+            with self.assertRaises(sqlite3.ProgrammingError):
+                conn.execute("SELECT 1")
 
     def test_verify_writes_nothing(self):
         backup_file(self.db, self.enc, KEY)
