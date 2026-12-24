@@ -6,6 +6,7 @@ use libp2p::{
     swarm::{NetworkBehaviour, SwarmEvent},
     tcp, yamux, Multiaddr, PeerId, SwarmBuilder,
 };
+use osiris_p2p_node::env_config::{optional_env, optional_env_path};
 use osiris_p2p_node::identity_file::{read_private_file, write_new_private_file};
 use osiris_p2p_node::nat_traversal::{
     acceptable_external_address, acceptable_listen_external_address,
@@ -30,8 +31,7 @@ fn acceptable_observed_address(address: &Multiaddr) -> bool {
 }
 
 fn load_or_create_identity() -> Result<identity::Keypair, Box<dyn Error>> {
-    let path = env::var_os("OSIRIS_RELAY_NODE_KEY")
-        .map(PathBuf::from)
+    let path = optional_env_path("OSIRIS_RELAY_NODE_KEY")?
         .unwrap_or_else(|| PathBuf::from(".osiris-relay-key"));
 
     if path.exists() {
@@ -197,8 +197,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         })
         .build();
 
-    let listen: Multiaddr = env::var("OSIRIS_RELAY_LISTEN_ADDR")
-        .unwrap_or_else(|_| "/ip4/0.0.0.0/tcp/4001".to_owned())
+    // Non-Unicode listen config must fail closed, never fall back
+    // to binding every interface.
+    let listen: Multiaddr = optional_env("OSIRIS_RELAY_LISTEN_ADDR")?
+        .unwrap_or_else(|| "/ip4/0.0.0.0/tcp/4001".to_owned())
         .parse()?;
     {
         // Plain IP/TCP only: a DNS/circuit/UDP listen address either

@@ -3,8 +3,9 @@
 //! Health/memory monitor (`seraphim_monitor`) fails closed: on RSS ceiling
 //! breach or repeatedly unreadable samples it shuts down gracefully,
 //! preserving logs/state. Env: OSIRIS_SERAPHIM_MAX_RSS_MB (default 1024).
+use osiris_p2p_node::env_config::optional_env;
 use osiris_p2p_node::seraphim_monitor::{Health, HealthMonitor, MonitorConfig};
-use std::{env, time::{Duration, Instant}};
+use std::time::{Duration, Instant};
 use tokio::time;
 use zeroize::Zeroizing;
 
@@ -24,10 +25,12 @@ fn lifetime_seconds(raw: Option<&str>) -> Result<u64, String> {
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let lifetime = lifetime_seconds(env::var("OSIRIS_SESSION_LIFETIME_SECONDS").ok().as_deref())?;
+    let lifetime = lifetime_seconds(optional_env("OSIRIS_SESSION_LIFETIME_SECONDS")?.as_deref())?;
     // Optional session secret is never printed. Do not hardcode master keys.
-    let secret = env::var("OSIRIS_SESSION_SECRET").ok().map(Zeroizing::new);
-    let max_rss_mb: u64 = env::var("OSIRIS_SERAPHIM_MAX_RSS_MB").ok()
+    // A set-but-non-Unicode secret must fail closed, not silently
+    // run as if no secret were configured.
+    let secret = optional_env("OSIRIS_SESSION_SECRET")?.map(Zeroizing::new);
+    let max_rss_mb: u64 = optional_env("OSIRIS_SERAPHIM_MAX_RSS_MB")?
         .map(|v| v.parse()).transpose().map_err(|_| "invalid OSIRIS_SERAPHIM_MAX_RSS_MB")?
         .unwrap_or(1024);
     let mut monitor = HealthMonitor::new(MonitorConfig::from_max_rss_mb(max_rss_mb)?);

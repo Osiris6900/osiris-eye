@@ -22,6 +22,7 @@ pub(crate) fn is_format_char(ch: char) -> bool {
         | '\u{fff9}'..='\u{fffb}')
 }
 
+pub mod env_config;
 pub mod header_hygiene;
 pub mod keyless_archive;
 pub mod seraphim_monitor;
