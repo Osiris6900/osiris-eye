@@ -65,8 +65,27 @@ pub struct HealthMonitor {
     consecutive_failures: u32,
 }
 
+/// Upper bound on tolerated consecutive unreadable samples. The fields
+/// are public, so a directly constructed config could otherwise set
+/// `max_consecutive_failures = u32::MAX` and unreadable samples would
+/// practically never fail closed, defeating the monitor's contract.
+pub const MAX_CONSECUTIVE_FAILURES_CAP: u32 = 100;
+
 impl HealthMonitor {
-    pub fn new(config: MonitorConfig) -> Self {
+    pub fn new(mut config: MonitorConfig) -> Self {
+        // Sanitize public-field config fail-closed: clamp the failure
+        // tolerance into 1..=cap, and restore the default warning
+        // fraction when it is non-finite or outside (0, 1) (NaN would
+        // silently disable warnings; the RSS ceiling itself is kept
+        // exactly as configured, including 0 = fail on any RSS).
+        config.max_consecutive_failures =
+            config.max_consecutive_failures.clamp(1, MAX_CONSECUTIVE_FAILURES_CAP);
+        if !config.warn_fraction.is_finite()
+            || config.warn_fraction <= 0.0
+            || config.warn_fraction >= 1.0
+        {
+            config.warn_fraction = MonitorConfig::default().warn_fraction;
+        }
         Self { config, consecutive_failures: 0 }
     }
 
@@ -74,8 +93,8 @@ impl HealthMonitor {
     pub fn evaluate(&mut self, rss_bytes: Option<u64>) -> Health {
         match rss_bytes {
             None => {
-                self.consecutive_failures += 1;
-                if self.consecutive_failures >= self.config.max_consecutive_failures.max(1) {
+                self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+                if self.consecutive_failures >= self.config.max_consecutive_failures {
                     Health::FailClosed
                 } else {
                     Health::Warning
@@ -169,4 +188,27 @@ mod tests {
         assert_eq!(parse_vmrss_bytes("Name:\tx\n"), None);
         assert!(MonitorConfig::from_max_rss_mb(0).is_err());
     }
+    #[test]
+    fn hostile_direct_config_still_fails_closed() {
+        // Public fields: u32::MAX failure tolerance and a NaN warning
+        // fraction must not disable fail-closed / warnings.
+        let mut m = HealthMonitor::new(MonitorConfig {
+            max_rss_bytes: 1000,
+            warn_fraction: f64::NAN,
+            max_consecutive_failures: u32::MAX,
+        });
+        assert_eq!(m.evaluate(Some(900)), Health::Warning);
+        for _ in 1..MAX_CONSECUTIVE_FAILURES_CAP {
+            assert_eq!(m.evaluate(None), Health::Warning);
+        }
+        assert_eq!(m.evaluate(None), Health::FailClosed);
+        // Zero tolerance clamps to 1: first unreadable sample fails.
+        let mut m = HealthMonitor::new(MonitorConfig {
+            max_rss_bytes: 1000,
+            warn_fraction: -1.0,
+            max_consecutive_failures: 0,
+        });
+        assert_eq!(m.evaluate(None), Health::FailClosed);
+    }
+
 }

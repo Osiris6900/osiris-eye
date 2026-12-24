@@ -127,6 +127,12 @@ pub struct Oracle {
 
 impl Oracle {
     pub fn observe(&mut self, event: &MarketEvent, threshold_pct: f64) -> Option<Signal> {
+        // Fail closed on a non-positive/non-finite threshold: 0 or a
+        // negative value would signal on identical prices (gap 0 >= -x),
+        // turning detector config error into alert spam.
+        if !threshold_pct.is_finite() || threshold_pct <= 0.0 {
+            return None;
+        }
         let mut signal = None;
         for ((symbol, venue), price) in &self.last {
             if symbol == &event.symbol && venue != &event.venue {
@@ -165,6 +171,11 @@ pub struct WebWeaver {
 
 impl WebWeaver {
     pub fn observe(&mut self, event: &MarketEvent, large_qty: f64) -> Option<Signal> {
+        // Fail closed, before mutating state: large_qty <= 0 makes every
+        // previous quantity a "wall" (previous >= -x always holds).
+        if !large_qty.is_finite() || large_qty <= 0.0 {
+            return None;
+        }
         if self.last_qty.len() >= MAX_TRACKED_KEYS && !self.last_qty.contains_key(&event.symbol) {
             return None;
         }
@@ -211,7 +222,7 @@ impl DivineArbiter {
             // if the cap is genuinely full of live state.
             let window = Duration::from_secs(60);
             self.recent.retain(|_, entries| {
-                entries.iter().any(|(_, at)| now.duration_since(*at) <= window)
+                entries.iter().any(|(_, at)| now.saturating_duration_since(*at) <= window)
             });
             self.last_alert.retain(|symbol, _| self.recent.contains_key(symbol));
             if self.recent.len() >= MAX_TRACKED_KEYS {
@@ -220,7 +231,7 @@ impl DivineArbiter {
         }
         let window = Duration::from_secs(60);
         let entry = self.recent.entry(signal.symbol.clone()).or_default();
-        entry.retain(|(_, at)| now.duration_since(*at) <= window);
+        entry.retain(|(_, at)| now.saturating_duration_since(*at) <= window);
         if !entry.iter().any(|(source, _)| *source == signal.source) {
             entry.push((signal.source, now));
         }
@@ -235,13 +246,18 @@ impl DivineArbiter {
         let agreeing = contributors.len() >= 2;
         // WebWeaver magnitude is a quantity-drop %, not a price move; only
         // price-scale signals use the warn threshold on their own.
+        // A non-positive/non-finite warn threshold must not make every
+        // Oracle signal "strong" on its own; two-source agreement above
+        // is unaffected.
         let strong = signal.source == Source::Oracle
+            && self.config.arbiter_warn_pct.is_finite()
+            && self.config.arbiter_warn_pct > 0.0
             && signal.magnitude_pct.abs() >= self.config.arbiter_warn_pct;
         if !agreeing && !strong {
             return None;
         }
         if let Some(last) = self.last_alert.get(&signal.symbol) {
-            if now.duration_since(*last) < self.config.alert_cooldown {
+            if now.saturating_duration_since(*last) < self.config.alert_cooldown {
                 return None;
             }
         }
@@ -396,6 +412,48 @@ mod tests {
         assert!(weaver.observe(&event("binance-global", 100.0, 100.0), 50.0).is_none());
         let s = weaver.observe(&event("binance-global", 100.0, 1.0), 50.0).unwrap();
         assert_eq!(s.source, Source::WebWeaver);
+    }
+
+    #[test]
+    fn invalid_detector_thresholds_fail_closed() {
+        // Identical cross-venue prices must never signal, whatever a
+        // misconfigured threshold says (0 / negative / NaN / inf).
+        for threshold in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut oracle = Oracle::default();
+            assert!(oracle.observe(&event("binance-us", 100.0, 1.0), threshold).is_none());
+            assert!(
+                oracle.observe(&event("binance-global", 100.0, 1.0), threshold).is_none(),
+                "threshold {threshold} signalled on identical prices"
+            );
+            // A tiny previous quantity is not a wall under bad config,
+            // and bad config must not poison the tracked quantity.
+            let mut weaver = WebWeaver::default();
+            assert!(weaver.observe(&event("binance-global", 100.0, 100.0), threshold).is_none());
+            assert!(weaver.last_qty.is_empty());
+            assert!(weaver.observe(&event("binance-global", 100.0, 1.0), threshold).is_none());
+        }
+        // A non-positive warn threshold cannot make a lone weak Oracle
+        // signal alert; a sane threshold still can.
+        let weak = Signal {
+            source: Source::Oracle,
+            symbol: "BTCUSDT".into(),
+            magnitude_pct: 0.01,
+            detail: "gap".into(),
+            synthetic: false,
+            event_ms: 1,
+        };
+        for warn in [0.0, -1.0, f64::NAN] {
+            let config = PipelineConfig { arbiter_warn_pct: warn, ..Default::default() };
+            let mut arbiter = DivineArbiter::new(config);
+            assert!(arbiter.observe(weak.clone(), Instant::now()).is_none(), "warn {warn}");
+        }
+        // Out-of-order `now` must not panic (saturating durations).
+        let config = PipelineConfig { alert_cooldown: Duration::ZERO, ..Default::default() };
+        let mut arbiter = DivineArbiter::new(config);
+        let now = Instant::now();
+        let strong = Signal { magnitude_pct: 5.0, ..weak };
+        assert!(arbiter.observe(strong.clone(), now + Duration::from_secs(10)).is_some());
+        let _ = arbiter.observe(strong, now);
     }
 
     #[test]

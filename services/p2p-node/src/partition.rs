@@ -45,6 +45,7 @@ pub enum PartitionState {
 /// Majority-reachability monitor with minority grace hysteresis.
 #[derive(Debug)]
 pub struct PartitionMonitor {
+    cluster_size: usize,
     quorum: usize,
     grace_ms: u64,
     minority_since_ms: Option<u64>,
@@ -59,6 +60,7 @@ impl PartitionMonitor {
             return Err("invalid_grace_ms");
         }
         Ok(Self {
+            cluster_size,
             quorum: cluster_size / 2 + 1,
             grace_ms,
             minority_since_ms: None,
@@ -73,7 +75,11 @@ impl PartitionMonitor {
     /// reachable right now. Callers must pass a distinct count; extra
     /// reachable non-voters never inflate it.
     pub fn observe(&mut self, reachable_voters: usize, now_ms: u64) -> PartitionState {
-        if reachable_voters >= self.quorum {
+        // More reachable voters than the cluster has is impossible input
+        // (double-counted or unconfigured peers); it cannot prove a
+        // majority, so it takes the minority path instead of clearing
+        // the fence.
+        if reachable_voters >= self.quorum && reachable_voters <= self.cluster_size {
             self.minority_since_ms = None;
             return PartitionState::Majority;
         }
@@ -134,7 +140,9 @@ pub struct NatStatusTracker {
 impl NatStatusTracker {
     pub fn new(stable_observations: u32) -> Self {
         Self {
-            stable_observations: stable_observations.max(1),
+            // Clamp, not just floor: an unbounded requirement would never
+            // stabilise, so a private node would never ensure a relay.
+            stable_observations: stable_observations.clamp(1, 64),
             candidate: NatStatus::Unknown,
             candidate_count: 0,
             stable: NatStatus::Unknown,
@@ -195,11 +203,18 @@ pub struct RelayReservationTracker {
 
 impl RelayReservationTracker {
     pub fn new(capacity: usize, stale_after_ms: u64) -> Result<Self, &'static str> {
-        if stale_after_ms == 0 {
+        // Bounded capacity and staleness window: capacity was silently
+        // floored at 1 but unbounded above (table growth), and a huge
+        // stale_after_ms would trust a dead reservation effectively
+        // forever, defeating the liveness check this tracker exists for.
+        if capacity == 0 || capacity > 4096 {
+            return Err("invalid_reservation_capacity");
+        }
+        if stale_after_ms == 0 || stale_after_ms > 7 * 24 * 60 * 60 * 1000 {
             return Err("invalid_stale_after_ms");
         }
         Ok(Self {
-            capacity: capacity.max(1),
+            capacity,
             stale_after_ms,
             last_confirmed_ms: HashMap::new(),
         })
@@ -327,4 +342,42 @@ mod tests {
         tracker.forget("relay-a");
         assert_eq!(tracker.active_count(76 * 60 * 1000), 1);
     }
+    #[test]
+    fn impossible_reachable_count_cannot_clear_the_fence() {
+        let mut monitor = PartitionMonitor::new(5, 15_000).unwrap();
+        assert_eq!(monitor.observe(2, 0), PartitionState::MinorityGrace { since_ms: 0 });
+        // 6 reachable in a 5-node cluster is impossible input, not proof
+        // of majority: the minority clock keeps running to the fence.
+        assert_eq!(
+            monitor.observe(6, 20_000),
+            PartitionState::MinorityFenced { since_ms: 0 }
+        );
+        assert_eq!(monitor.observe(5, 21_000), PartitionState::Majority);
+    }
+
+    #[test]
+    fn tracker_config_bounds_fail_closed() {
+        assert_eq!(
+            RelayReservationTracker::new(0, 1000).map(|_| ()),
+            Err("invalid_reservation_capacity")
+        );
+        assert_eq!(
+            RelayReservationTracker::new(usize::MAX, 1000).map(|_| ()),
+            Err("invalid_reservation_capacity")
+        );
+        assert_eq!(
+            RelayReservationTracker::new(64, u64::MAX).map(|_| ()),
+            Err("invalid_stale_after_ms")
+        );
+        assert!(RelayReservationTracker::new(64, 75 * 60 * 1000).is_ok());
+        // An absurd stability requirement clamps so a private node can
+        // still eventually ensure a relay reservation.
+        let mut tracker = NatStatusTracker::new(u32::MAX);
+        let mut action = NatRelayAction::ProbeNat;
+        for _ in 0..64 {
+            action = tracker.observe(NatStatus::Private, 0);
+        }
+        assert_eq!(action, NatRelayAction::EnsureRelayReservation);
+    }
+
 }
