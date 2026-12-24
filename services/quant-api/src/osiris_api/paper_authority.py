@@ -79,6 +79,35 @@ def _now() -> float:
     return float(now)
 
 
+def _stored_row(row, *, has_incarnation: bool = True):
+    """Validate a stored authority row before trusting any field.
+
+    SQLite affinity stores 1.9/'x' in INTEGER columns and Inf in REAL
+    columns. int() truncation of a corrupt epoch would re-mint a fencing
+    epoch a previous writer may already hold, and a negative epoch
+    takeover would move the fence backwards. Corruption fails closed.
+    """
+    try:
+        owner, epoch, expires, observed = row[0], row[1], row[2], row[3]
+        incarnation = row[4] if has_incarnation else ""
+    except (TypeError, IndexError, KeyError):
+        raise ValueError("authority_row_corrupt") from None
+    if incarnation is None:
+        incarnation = ""
+    if not isinstance(owner, str) or _OWNER_RE.fullmatch(owner) is None \
+            or isinstance(epoch, bool) or not isinstance(epoch, int) \
+            or not 1 <= epoch <= _MAX_EPOCH \
+            or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                   or not math.isfinite(v)
+                   or not 0 <= v <= _MAX_CLOCK + AUTHORITY_TTL
+                   for v in (expires, observed)) \
+            or not isinstance(incarnation, str) \
+            or (incarnation != ""
+                and _OWNER_RE.fullmatch(incarnation) is None):
+        raise ValueError("authority_row_corrupt")
+    return owner, epoch, float(expires), float(observed), incarnation
+
+
 @contextmanager
 def paper_writer(
     owner: str,
@@ -144,23 +173,24 @@ def hold_paper_authority(conn: sqlite3.Connection) -> int:
         """SELECT owner, epoch, expires_at, observed_at, incarnation
            FROM paper_exec_authority WHERE id=1"""
     ).fetchone()
-    if row is not None and now < float(row[3]):
+    stored = None if row is None else _stored_row(row)
+    if stored is not None and now < stored[3]:
         raise ValueError("authority_clock_rollback")
-    stored_incarnation = "" if row is None else str(row[4] or "")
+    stored_incarnation = "" if stored is None else stored[4]
     same_writer = (
-        row is not None
-        and row[0] == owner
+        stored is not None
+        and stored[0] == owner
         and stored_incarnation == incarnation
-        and float(row[2]) > now
+        and stored[2] > now
     )
-    if row is not None and float(row[2]) > now and not same_writer:
+    if stored is not None and stored[2] > now and not same_writer:
         raise ValueError("split_brain_rejected")
-    if row is None:
+    if stored is None:
         epoch = 1
     elif same_writer:
-        epoch = int(row[1])
+        epoch = stored[1]
     else:
-        epoch = int(row[1]) + 1
+        epoch = stored[1] + 1
         if epoch > _MAX_EPOCH:
             raise ValueError("authority_epoch_exhausted")
     conn.execute(
@@ -201,13 +231,13 @@ def assert_paper_authority(conn: sqlite3.Connection) -> bool:
     ).fetchone()
     if row is None:
         return False
+    stored = _stored_row(row, has_incarnation="incarnation" in columns)
     now = _now()
-    if now < float(row[3]):
+    if now < stored[3]:
         raise ValueError("authority_clock_rollback")
-    if float(row[2]) <= now:
+    if stored[2] <= now:
         return False
-    incarnation = str(row[4] or "") if "incarnation" in columns else ""
-    if row[0] != _owner() or incarnation != _incarnation():
+    if stored[0] != _owner() or stored[4] != _incarnation():
         raise ValueError("split_brain_rejected")
     return True
 
@@ -229,13 +259,20 @@ def authority_view(conn: sqlite3.Connection) -> dict[str, Any]:
     ).fetchone()
     if row is None:
         return blank
-    incarnation = str(row[4] or "") if "incarnation" in columns else ""
+    try:
+        stored = _stored_row(row, has_incarnation="incarnation" in columns)
+    except ValueError:
+        # A corrupt lease is not an established authority; report it
+        # honestly instead of crashing status or inventing an epoch.
+        return {"established": False, "corrupt": True,
+                "live_execution": False}
+    incarnation = stored[4]
     view = {
         "established": True,
-        "epoch": int(row[1]),
-        "expires_at": float(row[2]),
-        "observed_at": float(row[3]),
-        "owner_fingerprint": hashlib.sha256(str(row[0]).encode()).hexdigest()[:16],
+        "epoch": stored[1],
+        "expires_at": stored[2],
+        "observed_at": stored[3],
+        "owner_fingerprint": hashlib.sha256(stored[0].encode()).hexdigest()[:16],
         "incarnation_fenced": incarnation != "",
         "live_execution": False,
     }
