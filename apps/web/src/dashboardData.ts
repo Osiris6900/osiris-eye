@@ -38,7 +38,17 @@ export function amount(value: unknown): string {
   if (typeof value !== 'string' || value.length > 300 ||
       !/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d{1,4})?$/.test(value)) return 'Unavailable';
   const exponent = /[eE]([+-]?\d+)$/.exec(value);
-  return exponent && Math.abs(Number(exponent[1])) > 100 ? 'Unavailable' : value;
+  if (exponent && Math.abs(Number(exponent[1])) > 100) return 'Unavailable';
+  // Bound the magnitude, not just the exponent spelling: a 300-digit
+  // mantissa (or 1e100) is finite text yet not a balance, and a
+  // non-zero value below 1e-18 (or underflowing to 0) is dust
+  // fabrication, not ledger precision. 1e15 aligns with the paper
+  // signal / market gate ceiling.
+  const magnitude = Number(value);
+  if (!Number.isFinite(magnitude) || Math.abs(magnitude) > 1e15 ||
+      (magnitude !== 0 && Math.abs(magnitude) < 1e-18) ||
+      (magnitude === 0 && /[1-9]/.test(value))) return 'Unavailable';
+  return value;
 }
 /** Cash/balance values: an unknown balance is '??', never a fabricated 0. */
 export function balanceAmount(value: unknown): string {

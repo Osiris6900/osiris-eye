@@ -92,13 +92,31 @@ const ALLOWED_KEYS = new Set([
   'quantity', 'current_position_notional', 'daily_pnl', 'signature',
 ]);
 
-export function validatePaperSignalFields(fields: PaperSignalFields): void {
-  if (!fields || typeof fields !== 'object') throw new Error('invalid_input');
+// Read every field exactly once into a plain snapshot, then validate
+// and canonicalize that snapshot: a getter-backed object must not be
+// able to present a valid price/peer_id to validation and a
+// different (separator-bearing or over-magnitude) value to the
+// canonical message that actually gets signed.
+function snapshotFields(fields: PaperSignalFields): PaperSignalFields {
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
+    throw new Error('invalid_input');
+  }
   // Unknown fields are unsigned; reject rather than ignore, matching
   // quant-api extra="forbid" and Rust deny_unknown_fields.
-  if (Object.keys(fields).some(key => !ALLOWED_KEYS.has(key))) {
+  if (Object.getOwnPropertySymbols(fields).length > 0 ||
+      Object.keys(fields).some(key => !ALLOWED_KEYS.has(key))) {
     throw new Error('unknown_field');
   }
+  return {
+    schema: fields.schema, peer_id: fields.peer_id,
+    instrument: fields.instrument, observed_at: fields.observed_at,
+    price: fields.price, signal: fields.signal, quantity: fields.quantity,
+    current_position_notional: fields.current_position_notional,
+    daily_pnl: fields.daily_pnl,
+  };
+}
+
+function validateSnapshot(fields: PaperSignalFields): void {
   if (fields.schema !== PAPER_SIGNAL_SCHEMA) throw new Error('unsupported_schema');
   if (typeof fields.peer_id !== 'string' || fields.peer_id.length > 128 ||
       !ID_PATTERN.test(fields.peer_id)) throw new Error('invalid_peer_id');
@@ -124,18 +142,23 @@ export function validatePaperSignalFields(fields: PaperSignalFields): void {
   }
 }
 
+export function validatePaperSignalFields(fields: PaperSignalFields): void {
+  validateSnapshot(snapshotFields(fields));
+}
+
 export function canonicalPaperSignalMessage(fields: PaperSignalFields): string {
-  validatePaperSignalFields(fields);
+  const snapshot = snapshotFields(fields);
+  validateSnapshot(snapshot);
   return [
     PAPER_SIGNAL_SCHEMA,
-    fields.peer_id,
-    fields.instrument,
-    String(fields.observed_at),
-    canonicalNumber(fields.price),
-    canonicalNumber(fields.signal),
-    canonicalNumber(fields.quantity),
-    canonicalNumber(fields.current_position_notional ?? 0),
-    canonicalNumber(fields.daily_pnl ?? 0),
+    snapshot.peer_id,
+    snapshot.instrument,
+    String(snapshot.observed_at),
+    canonicalNumber(snapshot.price),
+    canonicalNumber(snapshot.signal),
+    canonicalNumber(snapshot.quantity),
+    canonicalNumber(snapshot.current_position_notional ?? 0),
+    canonicalNumber(snapshot.daily_pnl ?? 0),
   ].join('|');
 }
 
@@ -177,12 +200,12 @@ export async function verifyPaperSignal(
   secret: string, signal: SignedPaperSignal,
 ): Promise<boolean> {
   try {
-    if (!signal || typeof signal.signature !== 'string' ||
-        !SIGNATURE_PATTERN.test(signal.signature)) return false;
+    const signature = signal?.signature;
+    if (typeof signature !== 'string' || !SIGNATURE_PATTERN.test(signature)) return false;
     const expected = await signPaperSignal(secret, signal);
-    let diff = expected.length ^ signal.signature.length;
-    for (let i = 0; i < Math.min(expected.length, signal.signature.length); i += 1) {
-      diff |= expected.charCodeAt(i) ^ signal.signature.charCodeAt(i);
+    let diff = expected.length ^ signature.length;
+    for (let i = 0; i < Math.min(expected.length, signature.length); i += 1) {
+      diff |= expected.charCodeAt(i) ^ signature.charCodeAt(i);
     }
     return diff === 0;
   } catch {

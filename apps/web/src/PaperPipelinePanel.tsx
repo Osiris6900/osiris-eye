@@ -63,7 +63,13 @@ export function parsePaperPipelineStatus(value: unknown): PaperPipelineStatus {
       || !['filled', 'pending', 'none'].includes(String(data.order))
       || !labelText(data.instrument, 64) || !pastInstant(data.timestamp)
       || (data.source !== undefined && !shortText(data.source))
-      || (data.detail !== undefined && !shortText(data.detail, 500))) {
+      || (data.detail !== undefined && !shortText(data.detail, 500))
+      // Gate coherence: a pending/filled paper order can only exist
+      // behind a valid feed, an approved proposal and a passed risk
+      // gate. "filled" beside risk=blocked/feed=stale is a fabricated
+      // execution claim, not a status to render.
+      || (data.order !== 'none' &&
+        !(data.feed === 'valid' && data.proposal === 'approved' && data.risk === 'pass'))) {
     throw new Error('invalid status');
   }
   if (data.intent != null) {
@@ -75,10 +81,10 @@ export function parsePaperPipelineStatus(value: unknown): PaperPipelineStatus {
         // is a malformed payload, not an order to display.
         || (intent.quantity !== undefined
           && !(typeof intent.quantity === 'number' && Number.isFinite(intent.quantity)
-            && intent.quantity > 0 && intent.quantity <= 1e100))
+            && intent.quantity > 0 && intent.quantity <= 1e15))
         || (intent.reference_price !== undefined
           && !(typeof intent.reference_price === 'number' && Number.isFinite(intent.reference_price)
-            && intent.reference_price > 0 && intent.reference_price <= 1e100))) {
+            && intent.reference_price > 0 && intent.reference_price <= 1e15))) {
       throw new Error('invalid status');
     }
   }
@@ -109,11 +115,18 @@ export function parsePaperPipelineStatus(value: unknown): PaperPipelineStatus {
         || new Set(data.positions.map(item => record(item)?.symbol)).size !== data.positions.length
         || !data.positions.every(item => {
       const position = record(item);
+      // Average cost is a price: zero/negative (or >1e15) cost beside
+      // a held quantity fabricates P&L. Quantity may be signed
+      // (short), cost may not.
       return position && labelText(position.symbol, 64)
-        && money(position.quantity) && money(position.average_cost);
+        && money(position.quantity) && money(position.average_cost)
+        && Number(position.average_cost) > 0 && Number(position.average_cost) <= 1e15
+        && Math.abs(Number(position.quantity)) <= 1e15;
     })) throw new Error('invalid status');
   }
-  if (data.valuation_as_of != null && !shortText(data.valuation_as_of, 64)) {
+  // Valuation time must be a real timezone-stamped instant, not any
+  // short label ("now", "fresh") supporting a current-marks claim.
+  if (data.valuation_as_of != null && !pastInstant(data.valuation_as_of)) {
     throw new Error('invalid status');
   }
   if (data.valuation_warnings !== undefined
