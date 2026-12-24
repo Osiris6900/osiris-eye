@@ -6,14 +6,12 @@ OSIRIS EYE is a research-first, multi-asset quantitative trading platform scaffo
 
 > **Safety status:** research and paper-trading scaffold only. No live broker connection, exchange credentials, or order-routing is enabled. Research examples are synthetic; the connected paper pipeline can fetch public Coinbase market data and simulate fills. Do not use for live trading without independent validation, security review, broker/exchange integration, and applicable regulatory review.
 
-## Current status (2026-12-23, main through #837)
+## Current status (2026-12-24, main through #895)
 
 PAPER-ONLY throughout: `live_trading_authorized=false`. `main` is at
-`cf9726b` (merge of PR #838; includes #834 and #830 rust aux compile wiring,
-#831 RBAC on 22 market/platform/research GET routes, #835 release-gate
-pinned-uses refresh, #836 NAT/partition sync, #837 auth throttle /
-token rotation / DR retention). None of these promotes a system status
-or a delivery gate.
+`c5a4e67` (merge of PR #895; includes the #855–#894 speed rounds and the
+issue-close registry sync to 27 open issues). None of these promotes a
+system status or a delivery gate.
 
 - **70-system registry: 19 implemented / 51 partial / 0 gap**
   (partials: 22 code-deepenable / 29 external-blocked). See
@@ -22,15 +20,17 @@ or a delivery gate.
   (T06 independent crypto review, T09 feed entitlements, T20 independent
   paper-only signoff — all external/human evidence). See
   [docs/INTEGRATED_DELIVERY_GATES_2026_11_08.md](docs/INTEGRATED_DELIVERY_GATES_2026_11_08.md).
-- **Issues: 0/33 close-ready** — code has largely merged; every open issue
+- **Issues: 0/27 close-ready** (27 open; #377, #380, #386, #396, #414 and
+  #415 closed) — code has largely merged; every open issue
   still needs external acceptance (independent host, reviewer, vendor
   licence, owner signoff beyond paper use, or real deployment). See
   [docs/ISSUE_CLOSE_READINESS.md](docs/ISSUE_CLOSE_READINESS.md).
-- **Keyless (ghost) data: 14 public sources** registered
+- **Keyless (ghost) data: 19 public sources** registered
   (`coinbase-public`, `binance-public`, `kraken-public`, `stooq-daily`,
   `bitstamp-public`, `gemini-public`, `bybit-public`, `okx-public`,
   `frankfurter-ecb`, `kucoin-public`, `gate-public`, `htx-public`,
-  `bitfinex-public`, `mexc-public`), all `licensed=false`,
+  `bitfinex-public`, `mexc-public`, `bitget-public`, `cryptocom-public`,
+  `poloniex-public`, `bingx-public`, `upbit-public`), all `licensed=false`,
   `relay_to_peers_authorized=false` — own-node only, never relayed to
   peers. See [docs/KEYLESS_PIPELINE.md](docs/KEYLESS_PIPELINE.md).
 - **Owner decisions (2026-12-23):** keyless ghost data across the network
