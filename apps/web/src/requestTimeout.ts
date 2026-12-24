@@ -31,8 +31,11 @@ export async function withRequestTimeout<T>(
 ): Promise<T> {
   // Fail closed on a bogus deadline: NaN/negative would fire (or, for
   // Infinity, overflow setTimeout and fire) immediately, aborting a
-  // healthy request; an absurd deadline would hang the panel forever.
-  const boundedMs = Number.isFinite(timeoutMs) && timeoutMs > 0
+  // healthy request; a tiny/fractional deadline (e.g. 0.001) is the
+  // same bug in disguise, clamped by setTimeout to ~1ms; an absurd
+  // deadline would hang the panel forever. Only whole-millisecond
+  // deadlines of at least 100ms are honoured.
+  const boundedMs = Number.isInteger(timeoutMs) && timeoutMs >= 100
     ? Math.min(timeoutMs, 300_000) : 12_000;
   const controller = new AbortController();
   let rejectDeadline: (error: Error) => void = () => {};

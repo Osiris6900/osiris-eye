@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import vectorsDoc from '../../../tests/contracts/paper_signal_v2.json';
 import {
+  MAX_SECRET_CHARS,
   PAPER_SIGNAL_SCHEMA,
   canonicalPaperSignalMessage,
   signPaperSignal,
@@ -96,5 +97,20 @@ describe('osiris.paper-signal.v2 contract', () => {
         ...bad, signature: vectorsDoc.vectors[0].signature,
       })).resolves.toBe(false);
     }
+  });
+});
+
+describe('secret upper bound (slice-C)', () => {
+  it('rejects oversized secrets fail-closed without breaking code-point counting', async () => {
+    const base = fieldsOf(vectorsDoc.vectors[0]);
+    await expect(signPaperSignal('x'.repeat(MAX_SECRET_CHARS), base)).resolves.toHaveLength(64);
+    await expect(signPaperSignal('x'.repeat(MAX_SECRET_CHARS + 1), base)).rejects.toThrow('weak_secret');
+    await expect(signPaperSignal('x'.repeat(1_000_000), base)).rejects.toThrow('weak_secret');
+    await expect(verifyPaperSignal('x'.repeat(MAX_SECRET_CHARS + 1), {
+      ...base, signature: vectorsDoc.vectors[0].signature,
+    })).resolves.toBe(false);
+    // Astral characters count once: MAX code points = 2*MAX UTF-16 units.
+    await expect(signPaperSignal('\u{1F600}'.repeat(MAX_SECRET_CHARS), base)).resolves.toHaveLength(64);
+    await expect(signPaperSignal('\u{1F600}'.repeat(MAX_SECRET_CHARS + 1), base)).rejects.toThrow('weak_secret');
   });
 });

@@ -18,15 +18,24 @@ export default function LiveCryptoTape() {
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     let disposed = false;
     let attempts = 0;
+    let retryPending = false;
     const stopClock = pollWhenVisible(() => setNow(Date.now()), 1000);
 
     const connect = () => {
       if (disposed) return;
+      clearTimeout(retry);
+      retry = undefined;
+      retryPending = false;
       setStatus(attempts === 0 ? 'connecting' : 'reconnecting');
       setQuotes({});
-      const scheduleRetry = () => {
+      // Only the current socket may schedule a reconnect, and only
+      // once: a stale socket's late close/error (or a duplicate close)
+      // must not spawn a second live socket whose frames then race the
+      // replacement, nor leak a retry timer cleanup cannot cancel.
+      const scheduleRetry = (source?: WebSocket) => {
+        if (disposed || retryPending || (source && socket !== source)) return;
         clearTimeout(watchdog);
-        if (disposed) return;
+        retryPending = true;
         setStatus('reconnecting');
         attempts += 1;
         retry = setTimeout(connect, Math.min(15_000, 1000 * 2 ** Math.min(attempts, 4)));
@@ -37,16 +46,19 @@ export default function LiveCryptoTape() {
         // Reconnect a silent connection as well as a closed one.
         const armWatchdog = () => {
           clearTimeout(watchdog);
-          watchdog = setTimeout(() => current.close(), staleAfterMs);
+          watchdog = setTimeout(() => { if (!disposed && socket === current) current.close(); }, staleAfterMs);
         };
         armWatchdog();
         current.onopen = () => {
-          if (disposed) return;
+          if (disposed || socket !== current) return;
           setStatus('connected');
           armWatchdog();
         };
         current.onmessage = event => {
-          if (disposed) return;
+          // Frames from a superseded socket are stale by definition:
+          // they must not overwrite fresh quotes, reset backoff, or
+          // re-arm (clear) the replacement socket's watchdog.
+          if (disposed || socket !== current) return;
           try {
             // Bounded, strict-decimal frames only (as in angel.ts):
             // Number() would otherwise accept hex/exponent/whitespace
@@ -75,10 +87,11 @@ export default function LiveCryptoTape() {
           } catch { /* Ignore malformed upstream frames. */ }
         };
         current.onerror = () => {
-          if (!disposed) setStatus('reconnecting');
+          if (disposed || socket !== current) return;
+          setStatus('reconnecting');
           current.close();
         };
-        current.onclose = scheduleRetry;
+        current.onclose = () => scheduleRetry(current);
       } catch {
         scheduleRetry();
       }
@@ -92,6 +105,7 @@ export default function LiveCryptoTape() {
       if (socket) {
         socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
         socket.close();
+        socket = null;
       }
     };
   }, []);

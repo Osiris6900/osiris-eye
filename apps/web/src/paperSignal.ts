@@ -19,6 +19,10 @@
 
 export const PAPER_SIGNAL_SCHEMA = 'osiris.paper-signal.v2';
 export const MIN_SECRET_CHARS = 16;
+/** Generous ceiling (real keys are tens of chars): an unbounded secret
+ * would make the code-point count and UTF-8 encode allocate in
+ * proportion to attacker-controlled input in the browser. */
+export const MAX_SECRET_CHARS = 4096;
 /** Keeps fixed 8-decimal formatting identical across languages
  * (Number.toFixed switches to exponential notation at 1e21). */
 export const MAX_MAGNITUDE = 1e15;
@@ -138,9 +142,18 @@ export function canonicalPaperSignalMessage(fields: PaperSignalFields): string {
 function assertSecret(secret: string): void {
   // Counted in Unicode code points, matching Python len() and Rust
   // chars().count(); String.length would count UTF-16 code units.
-  if (typeof secret !== 'string' || [...secret].length < MIN_SECRET_CHARS) {
+  // The cheap UTF-16 length pre-check (at most 2 units per code point)
+  // and early-exit count avoid allocating an array proportional to an
+  // oversized secret; anything outside [MIN, MAX] fails closed.
+  if (typeof secret !== 'string' || secret.length > MAX_SECRET_CHARS * 2) {
     throw new Error('weak_secret');
   }
+  let count = 0;
+  for (const _codePoint of secret) {
+    count += 1;
+    if (count > MAX_SECRET_CHARS) throw new Error('weak_secret');
+  }
+  if (count < MIN_SECRET_CHARS) throw new Error('weak_secret');
 }
 
 async function hmacSha256Hex(secret: string, message: string): Promise<string> {

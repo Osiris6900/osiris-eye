@@ -51,6 +51,10 @@ export function App() {
       <header className="topbar dashboard-topbar"><strong>OSIRIS EYE / RESEARCH WORKSPACE</strong><a href="/admin.html">Admin Control Centre</a></header>
       <div className="demo-banner"><span>● PAPER RESEARCH ONLY</span><span>Backend snapshots carry source and time · Live execution disabled</span></div>
       <div className="section-heading"><div><small>MARKETS / RESEARCH / OPERATIONS</small><h1 ref={heading} tabIndex={-1}>{active === 'Dashboard' ? 'Trading Intelligence Dashboard' : active}</h1></div><span className="market-open">● RESEARCH MODE</span></div>
+      {/* A failed lazy chunk must not take the whole app (and its
+          navigation) down: contain it to the workspace and reset on
+          navigation so other workspaces stay usable. */}
+      <ErrorBoundary scope="workspace" resetKey={active}>
       <Suspense fallback={<p role="status" aria-busy="true">Loading workspace…</p>}>
       {active === 'Live Trading' || active === 'Settings' ? <>
         <TradingConnections key={authorization} authorization={authorization}/>
@@ -61,6 +65,7 @@ export function App() {
           {active === 'Strategy Lab' && <MarketMechanics/>}</> :
         <DashboardWorkspace page={active} authorization={authorization} onAuthorization={setAuthorization}/>}
       </Suspense>
+      </ErrorBoundary>
       <footer>OSIRIS EYE · INSTITUTIONAL QUANT TERMINAL <span>PAPER ONLY · LIVE EXECUTION DISABLED</span></footer>
     </main>
   </div>;
