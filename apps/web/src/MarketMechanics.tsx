@@ -50,6 +50,37 @@ async function readResponse(response: Response): Promise<unknown> {
   return body;
 }
 
+const FORBIDDEN_TRUE_CLAIMS = new Set([
+  'live_trading_authorized', 'live_execution', 'execution_enabled',
+  'deployment_authorized', 'relay_to_peers_authorized',
+  'redistribution_authorized',
+]);
+
+/**
+ * A diagnostic result is rendered verbatim as JSON, so it must first
+ * carry the server contract labels (research_only, execution
+ * disabled) and must not smuggle a live/execution/relay claim at any
+ * depth. Anything else is withheld as unavailable, never rendered
+ * as a research result. Rendered size is bounded too.
+ */
+export function validMechanicsResult(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const body = value as Record<string, unknown>;
+  if (body.research_only !== true || body.execution_enabled !== false) return false;
+  let nodes = 0;
+  const scan = (item: unknown, depth: number): boolean => {
+    if (depth > 32 || ++nodes > 50_000) return false;
+    if (Array.isArray(item)) return item.every(child => scan(child, depth + 1));
+    if (item && typeof item === 'object') {
+      return Object.entries(item as Record<string, unknown>).every(
+        ([key, child]) => !(FORBIDDEN_TRUE_CLAIMS.has(key) && child === true) &&
+          scan(child, depth + 1));
+    }
+    return typeof item !== 'number' || Number.isFinite(item);
+  };
+  return scan(value, 0) && JSON.stringify(value).length <= 262_144;
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'The request could not be completed.';
 }
@@ -95,7 +126,10 @@ export default function MarketMechanics() {
       .then(body => {
         if (disposed) return;
         const items = (body as { modules?: unknown })?.modules;
-        if (!Array.isArray(items) || items.length === 0 || items.length > 200 || !items.every(isModule) ||
+        const catalog = body as { research_only?: unknown; execution_enabled?: unknown } | null;
+        if ((catalog?.research_only !== undefined && catalog.research_only !== true) ||
+            (catalog?.execution_enabled !== undefined && catalog.execution_enabled !== false) ||
+            !Array.isArray(items) || items.length === 0 || items.length > 200 || !items.every(isModule) ||
             new Set(items.map(item => item.id)).size !== items.length) {
           throw new Error('The API returned an invalid market mechanics catalog.');
         }
@@ -144,6 +178,9 @@ export default function MarketMechanics() {
         body: JSON.stringify(payload),
       });
       const body = await readResponse(response);
+      if (!validMechanicsResult(body)) {
+        throw new Error('The API returned an invalid diagnostic result; it is withheld as unavailable.');
+      }
       if (generation.current === current) setResult(body);
     } catch (error) {
       if (generation.current === current) {

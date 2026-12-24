@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { parseConnectionPreferences, type ConnectionPreferences } from './connectionPreferences';
 import { pollWhenVisible } from './visibility';
-import { MAX_BARS_JSON_BYTES, readBoundedJson } from './boundedJson';
+import { MAX_JSON_BYTES, readBoundedJson } from './boundedJson';
 
 export type Row = Record<string, unknown>;
 export type Provider = { provider: string; mode: string; available: boolean; supported_asset_classes: string[] };
@@ -243,7 +243,10 @@ export function parseSignalProvenance(pipeline: unknown): SignalProvenance | nul
   return { observedAt, eventTime, sourceMode, source, price, executionPrice, fillAssumption, maxAgeSeconds };
 }
 
-export async function readApi(path: string, authorization: string, signal: AbortSignal): Promise<unknown> {
+export async function readApi(
+  path: string, authorization: string, signal: AbortSignal,
+  maxBytes: number = MAX_JSON_BYTES,
+): Promise<unknown> {
   const response = await fetch(`/api/control-plane${path}`, {
     headers: { Authorization: authorizationHeader(authorization) }, signal, cache: 'no-store',
   });
@@ -253,8 +256,9 @@ export async function readApi(path: string, authorization: string, signal: Abort
     if (response.status === 503) throw new Error('Backend or data source unavailable.');
     throw new Error(`Backend request failed (${response.status}).`);
   }
-  // Bounded body: bars history may be large, but never unbounded.
-  return readBoundedJson(response, MAX_BARS_JSON_BYTES);
+  // Bounded body: summary/status routes use the small default cap;
+  // only the market-bars history route opts into the large cap.
+  return readBoundedJson(response, maxBytes);
 }
 
 export function useDashboard(authorization: string) {

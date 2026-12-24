@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { amount, balanceAmount, Bars, count, Dashboard, object, Provider, readApi, parseBars, parseSignalProvenance, rows, textValue, useDashboard, type Row } from './dashboardData';
+import { MAX_BARS_JSON_BYTES, MAX_JSON_BYTES } from './boundedJson';
 import LiveCryptoTape from './LiveCryptoTape';
 import { SourceViews } from './SourceViews';
 import { IntelligencePanel } from './IntelligencePanel';
@@ -243,7 +244,7 @@ function MarketBars({ authorization, providers, diagnostic = false, oos = false,
     const requested = symbol.trim().toUpperCase();
     const params = new URLSearchParams({ provider, symbol: requested, start, end, asset_class: assetClass });
     try {
-      const result = await readApi(`/market/${oos ? 'regime/oos' : diagnostic ? 'regime' : 'bars'}?${params}`, authorization, controller.signal);
+      const result = await readApi(`/market/${oos ? 'regime/oos' : diagnostic ? 'regime' : 'bars'}?${params}`, authorization, controller.signal, oos || diagnostic ? MAX_JSON_BYTES : MAX_BARS_JSON_BYTES);
       if (oos) {
         const report = object(result);
         const overall = object(report?.overall);

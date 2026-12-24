@@ -9,7 +9,7 @@ const response = (body: unknown, status = 200) => ({ ok: status < 400, status, j
 test('loads examples, posts edited input and renders the result', async () => {
   let resolve!: (r: unknown) => void;
   const fetcher = vi.fn().mockImplementationOnce(() => new Promise(r => { resolve = r; }))
-    .mockResolvedValueOnce(response({ exposure: 123 }));
+    .mockResolvedValueOnce(response({ research_only: true, execution_enabled: false, exposure: 123 }));
   vi.stubGlobal('fetch', fetcher);
   render(<MarketMechanics />);
   expect(screen.getByRole('status')).toHaveTextContent('Loading');
@@ -23,7 +23,7 @@ test('loads examples, posts edited input and renders the result', async () => {
 
 test('recovers from auth errors and sends the memory-only token to both requests', async () => {
   const fetcher = vi.fn().mockResolvedValueOnce(response({}, 401))
-    .mockResolvedValueOnce(response({ modules: [module] })).mockResolvedValueOnce(response({ ok: true }));
+    .mockResolvedValueOnce(response({ modules: [module] })).mockResolvedValueOnce(response({ research_only: true, execution_enabled: false, ok: true }));
   vi.stubGlobal('fetch', fetcher);
   render(<MarketMechanics />);
   expect(await screen.findByRole('alert')).toHaveTextContent('valid bearer token');

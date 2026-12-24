@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { count, object, readApi, rows, textValue, type Row } from './dashboardData';
 import { pollWhenVisible } from './visibility';
+import { withRequestTimeout } from './requestTimeout';
 
 /**
  * Panels consuming previously unwired control-plane GET routes:
@@ -118,11 +119,20 @@ export function parseKeylessFreshness(value: unknown): KeylessFreshness | null {
       // Series rows back the fresh/stale claim: non-object rows or a
       // bogus evaluated_at cannot support it.
       !pastInstant(data.evaluated_at) ||
+      // A fresh/signals-allowed claim is only as current as its
+      // evaluation: the server stamps evaluated_at at request time,
+      // so an old stamp replayed as "fresh" is stale evidence and
+      // signals must be withheld (unavailable), not allowed.
+      (data.fresh && Date.now() - instant(data.evaluated_at) > 5 * 60_000) ||
       !Array.isArray(data.series) || data.series.length > 64 ||
+      // Fresh requires backing series rows, all fresh: an empty or
+      // partly stale series list cannot support signals_allowed.
+      (data.fresh && data.series.length === 0) ||
       !data.series.every(item => {
         const row = object(item);
         return !!row && label(row.provider) && label(row.symbol) &&
-          typeof row.fresh === 'boolean' && row.stale === !row.fresh;
+          typeof row.fresh === 'boolean' && row.stale === !row.fresh &&
+          (!data.fresh || row.fresh);
       })) return null;
   return {
     status: data.status as string, fresh: data.fresh,
@@ -132,22 +142,41 @@ export function parseKeylessFreshness(value: unknown): KeylessFreshness | null {
   };
 }
 
-type PanelState<T> = { identity: string; data: T | null; error: string };
+type PanelState<T> = { identity: string; data: T | null; error: string; received: number };
 
 function useOpsPanel<T>(authorization: string, path: string, parse: (value: unknown) => T | null) {
-  const [state, setState] = useState<PanelState<T>>({ identity: '', data: null, error: '' });
+  const [state, setState] = useState<PanelState<T>>(
+    { identity: '', data: null, error: '', received: 0 });
+  const [now, setNow] = useState(Date.now());
+  const hasData = state.data !== null;
   useEffect(() => {
-    if (!authorization.trim()) { setState({ identity: '', data: null, error: '' }); return; }
+    if (!hasData) return;
+    setNow(Date.now());
+    return pollWhenVisible(() => setNow(Date.now()), 5000);
+  }, [hasData]);
+  useEffect(() => {
+    if (!authorization.trim()) {
+      setState({ identity: '', data: null, error: '', received: 0 }); return;
+    }
     let active = true;
-    const controller = new AbortController();
+    let generation = 0;
+    const parent = new AbortController();
     const load = async () => {
+      // Each poll supersedes the previous one and carries its own
+      // deadline: a hung response times out to "unavailable" instead
+      // of accumulating overlapping polls, and a late older response
+      // can never overwrite a newer snapshot.
+      const current = ++generation;
       try {
-        const parsed = parse(await readApi(path, authorization, controller.signal));
+        const parsed = parse(await withRequestTimeout(
+          signal => readApi(path, authorization, signal), 12_000, parent.signal));
         if (!parsed) throw new Error('unavailable');
-        if (active) setState({ identity: authorization, data: parsed, error: '' });
+        if (active && current === generation) {
+          setState({ identity: authorization, data: parsed, error: '', received: Date.now() });
+        }
       } catch (error) {
-        if (active && !controller.signal.aborted) {
-          setState({ identity: authorization, data: null,
+        if (active && current === generation && !parent.signal.aborted) {
+          setState({ identity: authorization, data: null, received: 0,
             error: error instanceof Error && error.message === 'Access denied for this role.'
               ? error.message : 'unavailable' });
         }
@@ -155,12 +184,18 @@ function useOpsPanel<T>(authorization: string, path: string, parse: (value: unkn
     };
     void load();
     const stopPolling = pollWhenVisible(() => void load(), 30_000);
-    return () => { active = false; stopPolling(); controller.abort(); };
+    return () => { active = false; generation += 1; stopPolling(); parent.abort(); };
     // parse is a module-level pure function per panel.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authorization, path]);
   const current = authorization.trim() !== '' && state.identity === authorization;
-  return { data: current ? state.data : null, error: current ? state.error : '' };
+  // A snapshot older than three poll intervals (e.g. a long-hidden
+  // tab) is expired evidence, not current state.
+  const expired = current && state.data !== null && now - state.received > 90_000;
+  return {
+    data: current && !expired ? state.data : null,
+    error: expired ? 'unavailable' : current ? state.error : '',
+  };
 }
 
 function Shell({ title, error, unavailable, children }: {
@@ -208,11 +243,15 @@ export function IncidentsPanel({ authorization }: { authorization: string }) {
       ]}/>
       {data.open_incidents.length === 0
         ? <p>No open incidents recorded.</p>
-        : data.open_incidents.map((row, i) => <p key={i}>
+        : <>{data.open_incidents.slice(0, 20).map((row, i) => <p key={i}>
             <strong>{textValue(row.severity)}:</strong> {textValue(row.summary, 'Summary unavailable')}
             {' '}· source {textValue(row.source)}{row.kill_latched === true ? ' · kill latched' : ''}</p>)}
+          {data.open_incidents.length > 20 &&
+            <p className="muted">Showing first 20 of {count(data.open_incidents.length)} open incidents; {count(data.open_incidents.length - 20)} more not shown.</p>}</>}
+      {/* Peer identities are not rendered: the count above is the
+          operator signal, identities stay in the control plane. */}
       {data.quarantined_peers.length > 0 &&
-        <p>Quarantined: {data.quarantined_peers.join(', ')}</p>}
+        <p>Quarantined peers are counted above; peer identities are not shown.</p>}
       <p className="muted">Clock decisions use an unauthenticated time source; no independent host is verified.</p>
     </>}
   </Shell>;
@@ -229,7 +268,9 @@ export function JobsPanel({ authorization }: { authorization: string }) {
           <tbody>{data.slice(0, 20).map(job => <tr key={String(job.id)}>
             <td>{textValue(job.id)}</td><td>{textValue(job.kind)}</td>
             <td>{textValue(job.status)}</td><td>{count(job.attempts)}</td></tr>)}</tbody>
-        </table></div>}
+        </table>
+        {data.length > 20 && <p className="muted">Showing first 20 of {count(data.length)} jobs; {count(data.length - 20)} more not shown.</p>}
+        </div>}
   </Shell>;
 }
 
@@ -241,10 +282,11 @@ export function ExperimentsPanel({ authorization }: { authorization: string }) {
       ? <p>No experiments recorded.</p>
       : <><div className="dashboard-table"><table><caption>Recorded experiments</caption>
           <thead><tr><th scope="col">Experiment</th><th scope="col">Status</th><th scope="col">Created</th></tr></thead>
-          <tbody>{data.map(row => <tr key={String(row.experiment_id)}>
+          <tbody>{data.slice(0, 20).map(row => <tr key={String(row.experiment_id)}>
             <td>{textValue(row.experiment_id)}</td><td>{textValue(row.status)}</td>
             <td>{textValue(row.created_at)}</td></tr>)}</tbody>
         </table></div>
+        {data.length > 20 && <p className="muted">Showing first 20 of {count(data.length)} experiments; {count(data.length - 20)} more not shown.</p>}
         <p className="muted">Research records only. Deployment is not authorized by an experiment.</p></>}
   </Shell>;
 }
@@ -262,7 +304,9 @@ export function KeylessFreshnessPanel({ authorization }: { authorization: string
         ['Evaluated at', data.evaluated_at],
       ]}/>
       {data.stale_series.length > 0
-        ? <p>Stale or missing series: {data.stale_series.join(', ')}</p>
+        ? <p>Stale or missing series: {data.stale_series.slice(0, 20).join(', ')}
+            {data.stale_series.length > 20 &&
+              <> · {count(data.stale_series.length - 20)} more not shown</>}</p>
         : data.fresh ? <p>All expected keyless series are fresh.</p>
         : <p>No keyless series are fresh yet.</p>}
       <p className="muted">Keyless public data only — unlicensed, never relayed to peers, never a live-trading authorization.</p>
