@@ -37,7 +37,9 @@ def historical_var(returns: List[float], confidence: float = 0.95) -> float:
 def historical_es(returns: List[float], confidence: float = 0.95) -> float:
     r = _validated_returns(returns, confidence)
     k = max(1, int(math.ceil((1 - confidence) * len(r))))
-    return -sum(r[:k]) / k
+    # Scaled mean: sum() of huge-but-finite tail returns overflowed
+    # to inf, publishing an infinite expected shortfall.
+    return -sum(x / k for x in r[:k])
 
 
 def _symbol_map(name, values):

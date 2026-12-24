@@ -40,18 +40,27 @@ def monitor_portfolio_risk(positions: list[dict[str, Any]], nav: float,
     if leverage <= 0 or name_limit > 1 or not 0.5 < confidence < 1:
         raise ValueError("invalid risk limits or confidence")
     by_asset: dict[str, float] = {}
+    display: dict[str, str] = {}
     gross = 0.0
     for row in positions:
         if not isinstance(row, dict) or not isinstance(row.get("asset"), str) \
                 or not row["asset"].strip():
             raise ValueError("each position requires an asset")
-        asset = row["asset"].strip()  # "A" and " A" are one name, one limit
+        # "A", " A" and "a" are one name, one limit: splitting a name
+        # across case variants kept each slice under the single-name
+        # cap while the combined name breached it.
+        asset = row["asset"].strip()
+        key = asset.casefold()
+        display.setdefault(key, asset)
         value = _num(row.get("market_value"), "market_value")
-        by_asset[asset] = by_asset.get(asset, 0.0) + value
+        by_asset[key] = by_asset.get(key, 0.0) + value
         gross += abs(value)
     if not isfinite(gross) or any(not isfinite(v) for v in by_asset.values()):
         raise ValueError("exposure overflow")
-    weights = {k: abs(v) / nav for k, v in by_asset.items()}
+    weights = {display[k]: abs(v) / nav for k, v in by_asset.items()}
+    if not isfinite(gross / nav) or any(not isfinite(v)
+                                        for v in weights.values()):
+        raise ValueError("exposure overflow")
     breaches = []
     if gross / nav > leverage:
         breaches.append("gross_leverage")
@@ -141,9 +150,11 @@ def allocate_risk_budget(strategies: list[dict[str, Any]], total_risk_budget: fl
         # cap, handing one strategy twice its maximum weight. A repeated
         # exact name silently overwrote the earlier allocation.
         name = row["strategy"].strip()
-        if name in seen:
+        # Case variants are one strategy too ("S1"/"s1" each drew the
+        # full cap, as in research_lab.capital).
+        if name.casefold() in seen:
             raise ValueError("duplicate strategy name")
-        seen.add(name)
+        seen.add(name.casefold())
         score = _num(row.get("risk_adjusted_score"), "risk_adjusted_score", 0)
         rows.append((name, score))
     total = sum(x[1] for x in rows)

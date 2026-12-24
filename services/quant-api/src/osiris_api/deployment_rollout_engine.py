@@ -50,12 +50,17 @@ def _label(value: object, field: str, *, limit: int = 128) -> str:
 
 def _num(value: object, field: str, *, minimum: float = 0.0,
          maximum: float | None = None, exclusive_min: bool = False) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) \
-            or not math.isfinite(value) or value < minimum \
-            or (exclusive_min and value == minimum) \
-            or (maximum is not None and value > maximum):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise RolloutRejected(f"invalid_{field}")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # huge int is invalid input, never a crash
+        raise RolloutRejected(f"invalid_{field}") from None
+    if not math.isfinite(number) or number < minimum \
+            or (exclusive_min and number == minimum) \
+            or (maximum is not None and number > maximum):
+        raise RolloutRejected(f"invalid_{field}")
+    return number
 
 
 def _int(value: object, field: str, *, minimum: int = 0) -> int:
@@ -134,6 +139,18 @@ def _parse_stages(raw: Any) -> list[dict[str, Any]]:
     return stages
 
 
+_VERSION_RE = re.compile(r"v?(\d+)(?:\.(\d+))?(?:\.(\d+))?")
+
+
+def _version_tuple(value: str) -> tuple[int, int, int] | None:
+    if len(value) > 32:
+        return None
+    match = _VERSION_RE.fullmatch(value)
+    if not match:
+        return None
+    return tuple(int(part or 0) for part in match.groups())
+
+
 def evaluate_deployment_rollout(payload: Any) -> dict[str, Any]:
     """Evaluate a staged paper-canary plan; fail closed, deploy nothing."""
     if not isinstance(payload, Mapping):
@@ -178,6 +195,14 @@ def evaluate_deployment_rollout(payload: Any) -> dict[str, Any]:
     kill_switch = compat["feature_flag_kill_switch"]
 
     blockers: list[str] = []
+    candidate_v = _version_tuple(candidate)
+    incumbent_v = _version_tuple(incumbent)
+    if candidate_v is not None and incumbent_v is not None \
+            and candidate_v <= incumbent_v:
+        # A downgrade/no-op dressed as a candidate must not reach
+        # ready_for_paper_promotion_review; rollback is its own path
+        # (deploy.gate denies the same move).
+        blockers.append("candidate_not_newer_than_incumbent")
     if not digest_matches:
         blockers.append("artifact_digest_mismatch")
     if cand_schema < inc_schema:

@@ -174,6 +174,13 @@ def review(events, cancel_ratio_threshold: float = 0.8,
         side = event.get("side")
         if side is not None and side not in _SIDES:
             flags.append("invalid_side")
+        for identity_field in ("account", "symbol"):
+            identity = event.get(identity_field)
+            if identity is not None and (not isinstance(identity, str)
+                                         or not identity.strip()):
+                # Present-but-malformed identity cannot be grouped or
+                # wash-checked; it is not evidence of a clean book.
+                flags.append(f"invalid_{identity_field}")
         if etype == "fill" and (
                 side not in _SIDES or "price" not in event
                 or "quantity" not in event

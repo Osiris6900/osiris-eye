@@ -274,3 +274,43 @@ def test_access_log_records_every_decision_and_never_crashes():
         ("parse_scoped_key", True), ("parse_scoped_key", False)]
     assert guard.verify_audit_log()["pass"]
     assert guard.verify_audit_log("nope")["pass"] is False
+
+
+def test_phase7_case_variant_group_cannot_dilute_cancel_pattern():
+    events = [{"order_id": f"c{i}", "action": "submit",
+               "timestamp_seconds": i * 10, "quantity": 1,
+               "account": "a", "symbol": "CLEAN"} for i in range(100)]
+    ts = 2000
+    for symbol in ("B", "b"):
+        for i in range(2):
+            for action in ("submit", "cancel"):
+                events.append({"order_id": f"{action}{symbol}{i}",
+                               "action": action,
+                               "timestamp_seconds": ts, "quantity": 1,
+                               "account": "a", "symbol": symbol})
+                ts += 10
+    out = trade_surveillance(events, jurisdiction="IN")
+    assert out["determination"] == "review_required"
+    assert any(a["indicator"] == "high_cancel_to_submit_ratio"
+               for a in out["alerts"])
+
+
+def test_phase7_huge_int_and_malformed_identity_fail_closed():
+    good = _events(["submit"])[0]
+    for bad in ({**good, "timestamp_seconds": 10 ** 400},
+                {**good, "quantity": 10 ** 400},
+                {**good, "account": 123},
+                {**good, "symbol": "  "}):
+        with pytest.raises(ValueError):
+            trade_surveillance([bad], jurisdiction="IN")
+    with pytest.raises(ValueError):
+        trade_surveillance([good], cancel_ratio_threshold=10 ** 400,
+                           jurisdiction="IN")
+
+
+def test_malformed_identity_evidence_is_never_clear():
+    out = compliance.review(
+        [{"type": "submit", "ts": 0, "account": 123, "symbol": "X"}],
+        jurisdiction="IN")
+    assert out["determination"] == "review_required"
+    assert "invalid_account" in out["flags"]

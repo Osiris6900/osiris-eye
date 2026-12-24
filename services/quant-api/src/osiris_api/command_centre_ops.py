@@ -15,7 +15,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._systems_f_common import PAPER_ONLY, finite, name, strict
+from ._systems_f_common import PAPER_ONLY, name, strict
+from ._systems_f_common import finite as _finite_raw
+
+
+def finite(value: Any, field: str) -> float:
+    try:
+        return _finite_raw(value, field)
+    except OverflowError:  # huge int is invalid input, never a crash
+        raise ValueError(f"{field} must be a finite number") from None
 
 SYSTEM_ID = 50
 _SEVERITIES = ("critical", "high", "medium", "low")
@@ -69,9 +77,10 @@ def evaluate_command_centre_ops(payload: dict[str, Any]) -> dict[str, Any]:
                      "opened_at_epoch_s"},
                {"acknowledged_at_epoch_s"})
         incident_id = name(raw["id"], f"incidents[{i}].id")
-        if incident_id in seen_ids:
+        # "INC-1"/"inc-1" are one incident record.
+        if incident_id.casefold() in seen_ids:
             raise ValueError(f"duplicate incident id {incident_id!r}")
-        seen_ids.add(incident_id)
+        seen_ids.add(incident_id.casefold())
         component = name(raw["component"], f"incidents[{i}].component")
         severity = raw["severity"]
         if severity not in _SEVERITIES:
@@ -105,14 +114,20 @@ def evaluate_command_centre_ops(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         age = now - opened
         ratio = age / sla[severity]
+        if ratio != ratio or ratio in (float("inf"), float("-inf")):
+            # Finite inputs can still overflow the ratio (tiny SLA,
+            # huge age); publishing inf breaks JSON consumers and the
+            # triage report. Fail closed instead.
+            raise ValueError(f"incidents[{i}] sla ratio is not finite")
         acknowledged = acked_at is not None
         ack_age = (acked_at - opened) if acknowledged else age
         ack_breached = ack_age > ack_sla[severity]
         level = _escalation(ratio, severity, acknowledged)
         score = _WEIGHTS[severity] * (1.0 + min(ratio, 3.0)) \
             + (10.0 if ack_breached and not acknowledged else 0.0)
-        groups[(component, severity)] = \
-            groups.get((component, severity), 0) + 1
+        # "Api"/"api" are one component for duplicate grouping.
+        group_key = (component.casefold(), severity)
+        groups[group_key] = groups.get(group_key, 0) + 1
         triaged.append({
             "id": incident_id, "component": component,
             "severity": severity, "status": status,

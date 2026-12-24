@@ -6,9 +6,11 @@ _HEALTHY = ("ok", "healthy")
 
 
 def aggregate_health(services: List[Dict]) -> Dict:
-    if not isinstance(services, (list, tuple)) or not services:
+    if not isinstance(services, (list, tuple)) or not services \
+            or len(services) > 10_000:
         raise ValueError("services required (empty health view fails closed)")
     healthy_names, degraded_names = [], []
+    seen_names = set()
     for index, service in enumerate(services):
         if not isinstance(service, dict) or not isinstance(service.get("status"), str):
             raise ValueError("each service needs a status string")
@@ -17,8 +19,12 @@ def aggregate_health(services: List[Dict]) -> Dict:
                                      or not raw_name.strip()):
             raise ValueError("service name must be a non-empty string")
         name = raw_name.strip() if raw_name else f"service-{index}"
-        if name in healthy_names or name in degraded_names:
+        if len(name) > 256 or len(service["status"]) > 256:
+            raise ValueError("service name/status too long")
+        # "API"/"api" are one service; duplicates inflate health counts.
+        if name.casefold() in seen_names:
             raise ValueError("duplicate service name")
+        seen_names.add(name.casefold())
         if not service["status"].strip():
             raise ValueError("each service needs a status string")
         if service["status"].strip().lower() in _HEALTHY:

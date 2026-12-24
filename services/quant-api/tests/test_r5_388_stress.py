@@ -183,3 +183,33 @@ def test_paper_stress_route_accepts_loss_limit_only(book):
         "as_of": NOW, "shocks": {"BTC": "-0.10"}, "loss_limit": "5",
         "positions": []})
     assert bad.status_code == 422
+
+
+def test_zero_probability_losing_scenario_shortfall_is_undefined_not_crash():
+    from osiris_api import stress_testing
+    out = stress_testing.stress_portfolio({
+        "positions": {"A": 100},
+        "scenarios": [
+            {"name": "bad", "shocks": {"A": -0.5}, "probability": 0},
+            {"name": "good", "shocks": {"A": 0.1}, "probability": 1}]})
+    assert out["expected_shortfall_losing_scenarios"] is None
+    assert out["worst_pnl"] == -50.0
+
+
+def test_case_variant_assets_rejected_and_correlation_never_nan():
+    from osiris_api import stress_testing
+    with pytest.raises(ValueError, match="unique ignoring case"):
+        stress_testing.stress_portfolio({
+            "positions": {"AAPL": 100, "aapl": -100},
+            "scenarios": [{"name": "x",
+                           "shocks": {"AAPL": -0.1, "aapl": -0.1}}]})
+    out = stress_testing.calibrate_joint_scenarios(
+        {"A": [1e308, -0.5] * 5, "B": [-0.5, 1e308] * 5})
+    assert out["pairwise_correlations"] == {"A|B": None}
+
+
+def test_expected_shortfall_and_scenario_names_stay_finite_and_unique():
+    assert math.isfinite(risk.historical_es([-1e308] * 10, 0.5))
+    with pytest.raises(ValueError, match="duplicate scenario"):
+        stress_service.stress_scenarios(
+            {"A": 100}, {"Crash": {"A": -0.1}, "crash": {"A": -0.2}})
