@@ -1,11 +1,12 @@
 """#412 six-track acceptance evaluator: never over-claims close-ready."""
 import copy
+import hashlib
 
 import pytest
 
 from osiris_api.research_lab.epic412 import TRACKS, evaluate_epic_412
 
-D = lambda c: c * 64  # noqa: E731 - distinct well-formed digests
+D = lambda c: hashlib.sha256(str(c).encode()).hexdigest()  # noqa: E731
 
 
 def full_evidence():

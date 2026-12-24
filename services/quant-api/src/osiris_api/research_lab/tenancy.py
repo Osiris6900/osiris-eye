@@ -131,7 +131,7 @@ class TenantGuard:
             return {"pass": False, "reason": reason,
                     "live_trading_authorized": False}
 
-        if not isinstance(tenant, str) or not _TENANT_RE.match(tenant):
+        if not isinstance(tenant, str) or not _TENANT_RE.fullmatch(tenant):
             return deny("invalid_tenant_id")
         if tenant in self._quotas:
             return deny("tenant_exists")
@@ -195,7 +195,7 @@ class TenantGuard:
             self._log(tenant, "scoped_key", False, "unknown_tenant")
             raise ValueError("unknown tenant")
         if not isinstance(key, str) or len(key) > 512 \
-                or not _KEY_RE.match(key) \
+                or not _KEY_RE.fullmatch(key) \
                 or ".." in key.split("/") or "." in key.split("/") \
                 or "//" in key or key.endswith("/") \
                 or key.startswith("/") or ":" in key:
@@ -217,7 +217,7 @@ class TenantGuard:
             return {"allowed": False, "reason": "foreign_or_unscoped_key",
                     "fail_closed": True, "live_trading_authorized": False}
         key = scoped[len(prefix):]
-        if len(key) > 512 or not _KEY_RE.match(key) \
+        if len(key) > 512 or not _KEY_RE.fullmatch(key) \
                 or ".." in key.split("/") or "." in key.split("/") \
                 or "//" in key or key.endswith("/") \
                 or key.startswith("/") or ":" in key:
