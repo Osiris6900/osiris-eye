@@ -29,11 +29,27 @@ def _dict_rows(value: Any, name: str) -> list:
 
 
 def connector_contract(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("connector contract must be an object")
     required = ("provider", "dataset", "timestamp", "license_status")
-    missing = [key for key in required if not payload.get(key)]
+    # Truthy junk (provider=123, dataset=True, timestamp="junk") is not
+    # provenance: identity fields must be non-empty strings and the
+    # timestamp must parse timezone-aware before anything is accepted.
+    missing = [key for key in required
+               if not isinstance(payload.get(key), str)
+               or not payload[key].strip()]
+    if "timestamp" not in missing:
+        try:
+            stamp = datetime.fromisoformat(
+                payload["timestamp"].strip().replace("Z", "+00:00"))
+        except ValueError:
+            stamp = None
+        if stamp is None or stamp.tzinfo is None:
+            missing.append("timestamp")
     licensed = payload.get("license_status") == "authorized"
     return {"accepted": not missing and licensed, "missing_fields": missing,
-            "license_authorized": licensed, "adapter_connected": False,
+            "license_authorized": licensed, "entitlements_verified": False,
+            "adapter_connected": False,
             "new_risk_allowed": False,
             "reason": "contract_only_no_vendor_connection"}
 
@@ -116,15 +132,31 @@ def derivatives_risk(positions: list[dict[str, Any]]) -> dict[str, Any]:
 
 def event_calendar_audit(events: list[dict[str, Any]]) -> dict[str, Any]:
     events = _dict_rows(events, "events")
+    if len(events) > 10000:
+        raise ValueError("events must contain at most 10000 rows")
     issues = []
+    seen_ids = set()
     for i, event in enumerate(events):
         for key in ("event_id", "event_time", "source", "event_type"):
-            if not event.get(key):
+            # Bool/number provenance is not provenance; an audit must
+            # report it, never pass it clean or crash on it.
+            if not isinstance(event.get(key), str) or not event[key].strip():
                 issues.append({"index": i, "code": "missing_" + key})
-        if event.get("event_time"):
-            dt = datetime.fromisoformat(str(event["event_time"]).replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                issues.append({"index": i, "code": "timezone_missing"})
+        event_id = event.get("event_id")
+        if isinstance(event_id, str) and event_id.strip():
+            if event_id in seen_ids:
+                issues.append({"index": i, "code": "duplicate_event_id"})
+            seen_ids.add(event_id)
+        raw_time = event.get("event_time")
+        if isinstance(raw_time, str) and raw_time.strip():
+            try:
+                dt = datetime.fromisoformat(
+                    raw_time.strip().replace("Z", "+00:00"))
+            except ValueError:
+                issues.append({"index": i, "code": "invalid_event_time"})
+            else:
+                if dt.tzinfo is None:
+                    issues.append({"index": i, "code": "timezone_missing"})
     return {"event_count": len(events), "issues": issues,
             "calendar_feed_connected": False, "event_trade_recommendation": False}
 
@@ -157,9 +189,17 @@ def portfolio_stress(returns: dict[str, list[float]], weights: dict[str, float],
 
 def sre_health(services: list[dict[str, Any]]) -> dict[str, Any]:
     services = _dict_rows(services, "services")
-    if not services:
-        raise ValueError("at least one service check is required")
-    unhealthy = [s.get("service", "unknown") for s in services
+    if not services or len(services) > 1000:
+        raise ValueError("between 1 and 1000 service checks are required")
+    # A nameless/blank or duplicated check must never read as healthy:
+    # new_risk_allowed is earned only by identified, unique services
+    # (same rule incident_assessment already enforces for components).
+    names = [s.get("service") for s in services]
+    if any(not isinstance(name, str) or not name.strip() for name in names):
+        raise ValueError("service names must be non-empty strings")
+    if len(set(names)) != len(names):
+        raise ValueError("service names must be unique")
+    unhealthy = [s["service"] for s in services
                  if s.get("status") != "healthy"]
     return {"healthy": not unhealthy, "unhealthy_services": unhealthy,
             "new_risk_allowed": not unhealthy, "automated_remediation": False}
