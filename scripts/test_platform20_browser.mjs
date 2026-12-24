@@ -28,26 +28,56 @@ function call(method, params = {}) {
 }
 async function evaluate(expression) {
   const result = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-  if (result.exceptionDetails) throw new Error('Browser evaluation failed');
+  if (result.exceptionDetails) {
+    const detail = result.exceptionDetails.exception?.description || result.exceptionDetails.text || 'unknown';
+    throw new Error('Browser evaluation failed: ' + detail);
+  }
   return result.result.value;
 }
+// Workspaces are code-split (React.lazy) and the Vite dev server transforms
+// modules on first load, so on a loaded CI runner a control can legitimately
+// appear seconds after navigation. Every interaction therefore polls for its
+// target instead of assuming a synchronous render: an immediate lookup raced
+// the lazy chunk load and failed the web-browser job on main (b1777e0) even
+// though the identical tree had passed on the PR head. Polling only waits
+// longer for the same assertions; it does not weaken any check.
+const WAIT_ATTEMPTS = 300; // 300 x 100ms = 30s per wait
 async function wait(expression, label) {
-  for (let attempt = 0; attempt < 80; attempt++) {
+  for (let attempt = 0; attempt < WAIT_ATTEMPTS; attempt++) {
     if (await evaluate(expression)) return;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
-  throw new Error('Timed out: ' + label);
+  let snippet = '';
+  try { snippet = String(await evaluate(`document.body?.textContent.replace(/\\s+/g, ' ').slice(0, 500)`)); } catch { /* diagnostics only */ }
+  throw new Error('Timed out: ' + label + (snippet ? ' | page: ' + snippet : ''));
 }
 async function click(text) {
-  const found = await evaluate(`(() => {const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith(${JSON.stringify(text)})); if (!b || b.disabled) return false; b.click(); return true;})()`);
-  if (!found) throw new Error('Button unavailable: ' + text);
+  for (let attempt = 0; attempt < WAIT_ATTEMPTS; attempt++) {
+    const found = await evaluate(`(() => {const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith(${JSON.stringify(text)})); if (!b || b.disabled) return false; b.click(); return true;})()`);
+    if (found) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error('Button unavailable: ' + text);
 }
 async function clickNav(page) {
-  const found = await evaluate(`(() => { const b = [...document.querySelectorAll('nav[aria-label="Workspace"] button')].find(b => b.textContent.includes(${JSON.stringify(page)})); if (!b) return false; b.click(); return true; })()`);
-  if (!found) throw new Error('Navigation unavailable: ' + page);
+  for (let attempt = 0; attempt < WAIT_ATTEMPTS; attempt++) {
+    const found = await evaluate(`(() => { const b = [...document.querySelectorAll('nav[aria-label="Workspace"] button')].find(b => b.textContent.includes(${JSON.stringify(page)})); if (!b) return false; b.click(); return true; })()`);
+    if (found) break;
+    if (attempt === WAIT_ATTEMPTS - 1) throw new Error('Navigation unavailable: ' + page);
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  // Wait until the nav marks this page current and the lazy workspace chunk
+  // has replaced the Suspense fallback, so following assertions inspect the
+  // rendered page rather than the loading placeholder.
+  await wait(`document.querySelector('nav[aria-label="Workspace"] button[aria-current="page"]')?.textContent.includes(${JSON.stringify(page)}) && !document.body.textContent.includes('Loading workspace')`, 'workspace render: ' + page);
 }
 async function input(id, value) {
+  await wait(`!!document.getElementById(${JSON.stringify(id)})`, 'input present: ' + id);
   await evaluate(`(() => { const e = document.getElementById(${JSON.stringify(id)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e, ${JSON.stringify(value)}); e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); })()`);
+}
+async function selectValue(selector, value) {
+  await wait(`!!document.querySelector(${JSON.stringify(selector)})`, 'select present: ' + selector);
+  await evaluate(`(() => { const select=document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,${JSON.stringify(value)}); select.dispatchEvent(new Event('change',{bubbles:true})); })()`);
 }
 function code(seed) {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'; let bits = '';
@@ -96,7 +126,7 @@ try {
   if (!await evaluate(`document.querySelector('[aria-label="Canonical paper account"]').textContent.includes('798')`)) throw new Error('Dashboard cash differs from canonical account');
   await wait(`document.querySelector('[aria-label="Paper portfolio attribution"]')?.textContent.includes('BTC-USD') && document.querySelector('[aria-label="Paper portfolio attribution"]').textContent.includes('Strategy tags: not applied')`, 'reconciled paper portfolio attribution');
   checks.push('reconciled paper-book symbol attribution with strategy tags not applied');
-  await evaluate(`(() => { const select=document.querySelector('.market-query select'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,'browser-fixture'); select.dispatchEvent(new Event('change',{bubbles:true})); })()`);
+  await selectValue('.market-query select', 'browser-fixture');
   await click('Load price history');
   await wait(`!!document.querySelector('[aria-label="BTC-USD recorded closing prices"]')`, 'real gateway chart');
   if (!await evaluate(`document.querySelector('[aria-label="Market price history"]').textContent.includes('SYNTHETIC')`)) throw new Error('Offline candle provenance missing');
@@ -116,7 +146,7 @@ try {
   await click('News & Sentiment'); await click('Load news snapshots');
   await wait(`document.body.textContent.includes('Offline fixture research headline')`, 'persisted news snapshot');
   await click('Market Regime');
-  await evaluate(`(() => { const select=document.querySelector('.market-query select'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,'browser-fixture'); select.dispatchEvent(new Event('change',{bubbles:true})); })()`);
+  await selectValue('.market-query select', 'browser-fixture');
   await click('Run regime diagnostic');
   await wait(`document.body.textContent.includes('Descriptive regime: ranging')`, 'gateway-bound regime diagnostic');
   checks.push('source-governed options/news and historical regime diagnostic preserve synthetic and unapproved provenance');
@@ -169,7 +199,7 @@ try {
   await wait(`!!document.getElementById('connection-provider')`, 'Ghost and keyless options');
   await click('Load connection status');
   await wait(`document.body.textContent.includes('Saved mode: Ghost / keyless')`, 'server Ghost default');
-  await evaluate(`(() => {const e=document.getElementById('connection-provider'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(e,'binance-public'); e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await selectValue('#connection-provider', 'binance-public');
   await evaluate(`[...document.querySelectorAll('.connection-modes label')].find(e => e.textContent.includes('Optional paper broker')).querySelector('input').click()`);
   await click('Apply connection options');
   await wait(`document.body.textContent.includes('Paper broker access is disabled on the server.')`, 'optional paper broker saved without activation');
