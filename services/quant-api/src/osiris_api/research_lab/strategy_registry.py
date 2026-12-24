@@ -150,7 +150,10 @@ class StrategyRegistry:
         for index, entry in enumerate(entries):
             try:
                 stamp = _parse_at(entry["at"])
-                if (entry["seq"] != index or entry["prev_hash"] != prev
+                if (type(entry["seq"]) is not int
+                    or entry["seq"] != index
+                    or not isinstance(entry["allowed"], bool)
+                    or entry["prev_hash"] != prev
                         or entry["entry_hash"] != _entry_hash(entry)
                         or entry["live_trading_authorized"] is not False
                         or (last_at is not None and stamp < last_at)):
@@ -241,7 +244,11 @@ class StrategyRegistry:
         stamp = _parse_at(at)
         with self._lock:
             self._check_stamp(stamp)
-            record = self._records.get((strategy_id, version))
+            # Unhashable ids crashed the dict lookup with no audit
+            # entry; invalid identifiers simply have no record.
+            record = self._records.get((strategy_id, version)) \
+                if lifecycle.is_valid_identifier(strategy_id) \
+                and lifecycle.is_pinned_version(version) else None
 
             def finish(allowed, why, detail=None):
                 entry = self._append_audit(
@@ -314,8 +321,11 @@ class StrategyRegistry:
         stamp = _parse_at(at)
         with self._lock:
             self._check_stamp(stamp)
-            current = self._paper_version(strategy_id)
-            target = self._records.get((strategy_id, to_version))
+            current = self._paper_version(strategy_id) \
+                if lifecycle.is_valid_identifier(strategy_id) else None
+            target = self._records.get((strategy_id, to_version)) \
+                if lifecycle.is_valid_identifier(strategy_id) \
+                and lifecycle.is_pinned_version(to_version) else None
 
             def finish(allowed, why):
                 entry = self._append_audit(
