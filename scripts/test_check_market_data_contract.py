@@ -16,4 +16,11 @@ class MarketDataTests(unittest.TestCase):
     def test_invalid_freshness_limit_denied(self):
         self.assertTrue(validate([self.row()], -1))
         self.assertTrue(validate([self.row()], True))
+    def test_empty_observations_denied(self):
+        self.assertTrue(validate([]))
+    def test_nonfinite_freshness_limit_denied(self):
+        import math
+        r=self.row(); r["received_time"]="2026-11-09T10:00:02Z"
+        self.assertTrue(validate([r], math.inf))
+        self.assertTrue(validate([r], math.nan))
 if __name__=="__main__": unittest.main()

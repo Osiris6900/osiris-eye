@@ -8,6 +8,7 @@ import argparse
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import json
+import math
 from pathlib import Path
 
 def timestamp(value):
@@ -20,10 +21,15 @@ def timestamp(value):
 
 def validate(rows, max_delay_seconds=300):
     errors = []
-    if not isinstance(rows, list):
-        return ["observations must be an array"]
-    if not isinstance(max_delay_seconds, (int, float)) or isinstance(max_delay_seconds, bool) or max_delay_seconds < 0:
-        return ["max_delay_seconds must be nonnegative"]
+    if not isinstance(rows, list) or not rows:
+        return ["observations must be a non-empty array"]
+    # NaN/inf would silently disable the stale-feed comparison below
+    # (delay > NaN is False; delay > inf is False), so reject non-finite.
+    if (not isinstance(max_delay_seconds, (int, float))
+            or isinstance(max_delay_seconds, bool)
+            or not math.isfinite(max_delay_seconds)
+            or max_delay_seconds < 0):
+        return ["max_delay_seconds must be finite and nonnegative"]
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
             errors.append(f"{index}: observation must be an object")

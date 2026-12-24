@@ -14,5 +14,9 @@ class ReleaseBindingTests(unittest.TestCase):
     def test_same_host_blocks(self):
         self.assertFalse(check_candidate_binding({**GOOD, "host_fingerprints": ["same", "same"]}, SHA)["eligible_for_further_review"])
 
+    def test_whitespace_variant_same_host_blocks(self):
+        bad = {**GOOD, "host_fingerprints": ["host-1", " host-1 "]}
+        self.assertFalse(check_candidate_binding(bad, SHA)["eligible_for_further_review"])
+
 if __name__ == "__main__":
     unittest.main()

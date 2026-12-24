@@ -253,16 +253,29 @@ def _is_literal_false(value) -> bool:
     if value is False:
         return True
     if isinstance(value, str):
-        return value.strip().lower() in ("false", "${{ false }}", "${{false}}")
+        text = value.strip().lower()
+        if text in ("false", "${{ false }}", "${{false}}"):
+            return True
+        # An expression that is false by construction never gates, even
+        # though it is not the literal `false`.
+        inner = text.removeprefix("${{").removesuffix("}}").strip()
+        return bool(re.match(r"^(false\s*&&|!\s*true\b)", inner)
+                    or re.search(r"&&\s*false$", inner))
     return False
 
 
 def _is_truthy(value) -> bool:
     if value is True:
         return True
-    return isinstance(value, str) and value.strip().lower() in (
-        "true", "${{ true }}", "${{true}}",
-    )
+    if not isinstance(value, str):
+        return False
+    text = value.strip().lower()
+    if text in ("true", "${{ true }}", "${{true}}"):
+        return True
+    # continue-on-error: ${{ true || <anything> }} masks every failure.
+    inner = text.removeprefix("${{").removesuffix("}}").strip()
+    return bool(re.match(r"^true\s*\|\|", inner)
+                or re.search(r"\|\|\s*true$", inner))
 
 
 def _triggers(data: dict) -> set[str]:
@@ -373,6 +386,8 @@ def _logical_lines(run: str) -> list[str]:
             continue
         if errexit_off or MASKED.search(line) or DEAD_PREFIX.match(line):
             continue
+        if re.search(r"(?<![&>])\s&(?![&>])(\s|$)", line):
+            continue  # backgrounded: exit status never gates the step
         if NON_EXECUTING.match(line) or "py_compile" in line:
             continue  # mention / syntax check only, not execution
         lines.append(line)
@@ -553,6 +568,13 @@ def _segment_coverage(root: Path, segment: str, all_tests: set[str],
 
 def _pytest_coverage(args: list[str], all_tests: set[str],
                      by_name: dict[str, list[str]]) -> set[str]:
+    # A -k/-m selection runs only a subset of what the target collects;
+    # which tests survive is not statically the whole target, so it
+    # cannot claim coverage for the target.
+    if any(arg in ("-k", "-m", "--keyword", "--markers")
+           or arg.startswith(("-k=", "-m=", "--keyword=", "--markers="))
+           or re.match(r"^-[km]\S", arg) for arg in args):
+        return set()
     parsed = _pytest_targets(args)
     if parsed is None:
         return set()
@@ -583,6 +605,8 @@ def _pytest_coverage(args: list[str], all_tests: set[str],
 
 def _unittest_coverage(segment: str, args: list[str], all_tests: set[str],
                        by_name: dict[str, list[str]]) -> set[str]:
+    if any(arg == "-k" or re.match(r"^-k\S", arg) for arg in args):
+        return set()  # -k selects a subset; not whole-target coverage
     covered: set[str] = set()
     for directory, pattern in DISCOVER.findall(segment):
         for rel in all_tests:

@@ -18,4 +18,9 @@ class ReleaseEvidenceTests(unittest.TestCase):
     def test_short_or_failed_soak_denied(self):
         r=self.record(); r["duration_seconds"]=10; self.assertTrue(check(r))
         r=self.record(); r["test_passed"]=False; self.assertTrue(check(r))
+    def test_whitespace_variant_same_host_fails(self):
+        r=self.record(); r["hosts"][1]["host_id"]=" 0 "
+        self.assertTrue(check(r))
+        r=self.record(); r["hosts"][1]["host_id"]="   "
+        self.assertTrue(check(r))
 if __name__=="__main__": unittest.main()

@@ -22,6 +22,11 @@ DIGEST = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
 # ghost-sniffer lock-refresh workflow is PR-triggered read-only
 # (owner decision 2026-12-22): refreshed Cargo.lock returns as an
 # artifact for a human to commit, so it needs no exception here.
+KNOWN_SCOPES = {
+    "actions", "attestations", "checks", "contents", "deployments",
+    "discussions", "id-token", "issues", "models", "packages", "pages",
+    "pull-requests", "repository-projects", "security-events", "statuses",
+}
 WRITE_EXCEPTIONS = {
     # release-pipeline.yml: workflow_dispatch only (owner-initiated, no
     # PR/fork path); attest/release jobs run no repo code. Justifications
@@ -80,6 +85,8 @@ def _image_error(image) -> str | None:
     if not isinstance(image, str) or not image.strip():
         return "container image must be non-empty text"
     image = image.strip()
+    if image.startswith("/") or image.startswith("../"):
+        return f"container image escapes the repository: {image}"
     if image.startswith("./") or image == "Dockerfile" or image.endswith("/Dockerfile"):
         if ".." in Path(image).parts:
             return f"container image escapes the repository: {image}"
@@ -100,9 +107,11 @@ def _permissions_errors(value, filename, *, top_level: bool) -> list[str]:
         errors.append(f"{filename}: permissions must be a mapping")
         return errors
     for scope, level in value.items():
-        if level not in ("read", "write", "none"):
+        if scope not in KNOWN_SCOPES:
+            errors.append(f"{filename}: unknown permission scope {scope!r}")
+        elif level not in ("read", "write", "none"):
             errors.append(f"{filename}: invalid permission level {scope}: {level!r}")
-        elif level == "write" and (Path(filename).name, scope) not in WRITE_EXCEPTIONS:
+        elif level == "write" and (top_level or (Path(filename).name, scope) not in WRITE_EXCEPTIONS):
             errors.append(
                 f"{filename}: write permission {scope!r} is not allowlisted; "
                 "workflows run untrusted code and must stay read-only"
@@ -110,7 +119,7 @@ def _permissions_errors(value, filename, *, top_level: bool) -> list[str]:
     return errors
 
 
-def inspect(text, filename, *, require_permissions=True):
+def inspect(text, filename, *, require_permissions=True, require_jobs=False):
     errors = []
     try:
         data = yaml.load(text, Loader=_UniqueKeyLoader)
@@ -137,7 +146,9 @@ def inspect(text, filename, *, require_permissions=True):
             errors.append(f"{filename}: steps must be a list")
             return
         for step in steps:
-            if isinstance(step, dict) and "uses" in step:
+            if not isinstance(step, dict):
+                errors.append(f"{filename}: step must be a mapping")
+            elif "uses" in step:
                 check_uses(step["uses"])
 
     def walk_job(job):
@@ -148,25 +159,38 @@ def inspect(text, filename, *, require_permissions=True):
             check_uses(job["uses"])
         if "permissions" in job:
             errors.extend(_permissions_errors(job["permissions"], filename, top_level=False))
-        container = job.get("container")
-        if isinstance(container, str):
-            check_image(container)
-        elif isinstance(container, dict) and "image" in container:
-            check_image(container["image"])
-        services = job.get("services")
-        if isinstance(services, dict):
-            for service in services.values():
-                if isinstance(service, dict) and "image" in service:
-                    check_image(service["image"])
-                elif isinstance(service, str):
-                    check_image(service)
+        if "container" in job:
+            container = job["container"]
+            if isinstance(container, str):
+                check_image(container)
+            elif isinstance(container, dict) and "image" in container:
+                check_image(container["image"])
+            else:
+                errors.append(f"{filename}: container must declare an image")
+        if "services" in job:
+            services = job["services"]
+            if not isinstance(services, dict):
+                errors.append(f"{filename}: services must be a mapping")
+            else:
+                for service in services.values():
+                    if isinstance(service, dict) and "image" in service:
+                        check_image(service["image"])
+                    elif isinstance(service, str):
+                        check_image(service)
+                    else:
+                        errors.append(
+                            f"{filename}: service must declare an image")
         if "steps" in job:
             walk_steps(job["steps"])
 
     jobs = data.get("jobs")
-    if isinstance(jobs, dict):
+    if isinstance(jobs, dict) and jobs:
         for job in jobs.values():
             walk_job(job)
+    elif require_jobs:
+        errors.append(f"{filename}: workflow must declare at least one job")
+    elif isinstance(jobs, dict):
+        pass  # fragment/composite inspection: empty jobs is not a gate claim
     elif jobs is not None:
         errors.append(f"{filename}: jobs must be a mapping")
     # Composite action definition (runs:) and bare fragments in tests.
@@ -189,7 +213,8 @@ def check(root):
         return ["no workflow YAML files found"]
     errors = []
     for path in files:
-        errors.extend(inspect(path.read_text(encoding="utf-8"), str(path)))
+        errors.extend(inspect(path.read_text(encoding="utf-8"), str(path),
+                              require_jobs=True))
     # Local composite actions referenced as ./.github/actions/<name> live
     # beside the workflows directory; scan them with the same rules (they
     # have no permissions block of their own).

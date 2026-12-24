@@ -46,5 +46,37 @@ class StagingConfigTests(unittest.TestCase):
     def test_live_trading_is_blocked(self):
         self.assertFalse(check_staging_config({**GOOD, "OSIRIS_LIVE_TRADING_ENABLED": "1"})["ready"])
 
+    def test_non_string_live_flag_is_blocked_not_crash(self):
+        self.assertFalse(check_staging_config(
+            {**GOOD, "OSIRIS_LIVE_TRADING_ENABLED": 1})["ready"])
+        self.assertFalse(check_staging_config(
+            {**GOOD, "OSIRIS_LIVE_TRADING_ENABLED": True})["ready"])
+
+    def test_non_mapping_env_is_blocked_not_crash(self):
+        self.assertFalse(check_staging_config(None)["ready"])
+
+    def test_empty_bridge_registry_does_not_waive_bridges(self):
+        import check_staging_config as staging
+        from unittest import mock
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp) / "bridges.json"
+            registry.write_text(json.dumps({"bridges": []}))
+            with mock.patch.object(staging, "_REGISTRY", registry):
+                result = check_staging_config(GOOD)
+        self.assertFalse(result["ready"])
+        self.assertIn("rust_verifier_registry_empty", result["failed_checks"])
+
+    def test_malformed_bridge_entry_is_blocked_not_crash(self):
+        import check_staging_config as staging
+        from unittest import mock
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp) / "bridges.json"
+            registry.write_text(json.dumps({"bridges": ["oops", {"name": "x"}]}))
+            with mock.patch.object(staging, "_REGISTRY", registry):
+                result = check_staging_config(GOOD)
+        self.assertFalse(result["ready"])
+
 if __name__ == "__main__":
     unittest.main()
