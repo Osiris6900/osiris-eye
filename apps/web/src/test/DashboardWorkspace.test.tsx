@@ -200,9 +200,9 @@ it('rejects stored stale peer metrics as current and displays recent receipt cou
 });
 
 it.each([
-  ['Options Chain', 'Options chain source', /Options chain unavailable/],
+  ['Options Chain', 'Options chain source', /No snapshot loaded yet/],
   ['Market Regime', 'Market regime evidence', /Market regime unavailable/],
-  ['News & Sentiment', 'News & sentiment sources', /News and sentiment unavailable/],
+  ['News & Sentiment', 'News & sentiment sources', /No snapshot loaded yet/],
 ] as const)('opens the %s view with truthful missing-source state', async (page, region, message) => {
   fetcher.mockResolvedValue(response(snapshot()));
   render(<Connected page={page}/>);

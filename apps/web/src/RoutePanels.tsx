@@ -4,6 +4,7 @@ import {
 } from './dashboardData';
 import { pollWhenVisible } from './visibility';
 import { withRequestTimeout } from './requestTimeout';
+import { readBoundedJson, readBoundedText } from './boundedJson';
 
 /**
  * Panels for the remaining role-token-compatible GET routes.
@@ -321,7 +322,7 @@ function useRoutePanel<T>(
           if (!response.ok && !(degradedBody && response.status === 503)) {
             throw new Error('unavailable');
           }
-          const value = parse(text ? await response.text() : await response.json());
+          const value = parse(text ? await readBoundedText(response) : await readBoundedJson(response));
           if (!value) throw new Error('unavailable');
           return value;
         }, 12_000, controller.signal);
@@ -688,7 +689,7 @@ export function RecordLookupPanel({ authorization }: { authorization: string }) 
             : `No ${LOOKUP_LABELS[kind].toLowerCase()} recorded with this ID.` };
         }
         if (!response.ok) throw new Error('unavailable');
-        const parsed = parseLookup(kind, id, await response.json());
+        const parsed = parseLookup(kind, id, await readBoundedJson(response));
         if (!parsed) throw new Error('unavailable');
         return { parsed };
       }, 12_000, controller.signal);

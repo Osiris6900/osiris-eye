@@ -31,7 +31,12 @@ export function SourceViews({ kind, authorization }: { kind: 'options' | 'news';
     try {
       const requested = entity.trim().toUpperCase();
       const result = object(await readApi(`/market/views/${kind}?${new URLSearchParams({ entity: requested, limit: kind === 'options' ? '5' : '30' })}`, authorization, controller.signal));
+      const asOf = typeof result?.as_of === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(result.as_of)
+        ? Date.parse(result.as_of) : NaN;
       if (!result || result.kind !== kind || result.entity !== requested || result.live_execution !== false ||
+          // as_of anchors freshness: an unparseable/timezone-less/future
+          // stamp cannot support a "current snapshot" claim.
+          !Number.isFinite(asOf) || asOf > Date.now() + 5000 ||
           !['available', 'unavailable'].includes(String(result.status)) || !Array.isArray(result.records) || result.records.length > 100 ||
           !result.records.every(item => {
             const record = object(item);
@@ -39,7 +44,7 @@ export function SourceViews({ kind, authorization }: { kind: 'options' | 'news';
               ['synthetic', 'operator_licensed'].includes(String(record.source_mode)) && object(record.payload) &&
               typeof record.event_time === 'string' && Number.isFinite(Date.parse(record.event_time)) &&
               typeof record.available_at === 'string' && Number.isFinite(Date.parse(record.available_at)) &&
-              Date.parse(record.event_time) <= Date.parse(record.available_at) && Date.parse(record.available_at) <= Date.now() + 5000;
+              Date.parse(record.event_time) <= Date.parse(record.available_at) && Date.parse(record.available_at) <= asOf + 5000;
           }) || (result.status === 'unavailable' && result.records.length !== 0)) throw new Error('Invalid source snapshot.');
       if (current === generation.current && !controller.signal.aborted) setData(result);
     } catch (failure) {
@@ -54,8 +59,13 @@ export function SourceViews({ kind, authorization }: { kind: 'options' | 'news';
       <button disabled={loading || !authorization.trim() || !entity.trim()} type="submit">Load {kind === 'options' ? 'option snapshots' : 'news snapshots'}</button>
     </form>
     {loading && <p role="status">Loading source snapshots…</p>}{error && <p role="alert">{error}</p>}
-    {!loading && !records.length && <p>{kind === 'options' ? 'Options chain unavailable.' : 'News and sentiment unavailable.'} An allowed source must supply a current snapshot. No sample values replace missing data.</p>}
-    {data && <p>Query as of: {textValue(data.as_of)} · {records.length} records · {textValue(data.reason, 'Available')}</p>}
+    {/* Not-loaded, unavailable and available-but-empty are different
+        states; only a validated empty snapshot may say "no records". */}
+    {!loading && !error && !data && <p role="status">No snapshot loaded yet. Load a snapshot to see recorded source data; nothing is assumed available.</p>}
+    {!loading && data?.status === 'unavailable' && <p>{kind === 'options' ? 'Options chain unavailable.' : 'News and sentiment unavailable.'} An allowed source must supply a current snapshot. No sample values replace missing data.</p>}
+    {!loading && data?.status === 'available' && records.length === 0 && <p>No records in this snapshot. The source answered, but recorded nothing for this entity.</p>}
+    {data && <p>Query as of: {textValue(data.as_of)} · {records.length} records · {textValue(data.reason, 'Available')}
+      {Date.now() - Date.parse(String(data.as_of)) > 15 * 60_000 && <> · <strong>Stale snapshot</strong> — treat as historical, not current.</>}</p>}
     {records.map((record, i) => {
       const payload = object(record.payload)!;
       const sourceUrl = kind === 'news' ? safeSourceUrl(payload.url) : null;

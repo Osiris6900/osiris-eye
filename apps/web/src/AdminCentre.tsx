@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { pollWhenVisible } from './visibility';
+import { readBoundedJson } from './boundedJson';
 
 /**
  * Authenticated read-only admin control centre (issue #180).
@@ -357,10 +358,10 @@ async function fetchSection(
     if (response.status === 403) return { status: 'denied' };
     if (!response.ok) {
       let body: unknown = null;
-      try { body = await response.json(); } catch { body = null; }
+      try { body = await readBoundedJson(response); } catch { body = null; }
       return { status: 'error', data: { detail: errorDetail(response.status, body) } };
     }
-    const body: unknown = await response.json();
+    const body: unknown = await readBoundedJson(response);
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return { status: 'error', data: { detail: 'invalid_admin_response' } };
     }

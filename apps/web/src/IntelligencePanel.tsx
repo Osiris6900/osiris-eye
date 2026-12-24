@@ -5,7 +5,13 @@ function submittedSentiment(data: NonNullable<ReturnType<typeof useIntelligenceD
   if (data.execution_enabled !== false || data.live_trading_authorized !== false || data.mode !== 'research_only' || !sentiment) return null;
   if (sentiment.status !== undefined && sentiment.status !== 'submitted_only') return null;
   if (sentiment.market_feed !== undefined && sentiment.market_feed !== false) return null;
-  if (sentiment.source !== 'user_submitted_signals' || typeof sentiment.timestamp !== 'string' || !sentiment.timestamp.trim()) return null;
+  // Observed-at must be a real timezone-stamped instant, not a label:
+  // a future or unparseable stamp cannot support a current reading.
+  const observed = typeof sentiment.timestamp === 'string'
+    && /(?:Z|[+-]\d{2}:\d{2})$/.test(sentiment.timestamp)
+    ? Date.parse(sentiment.timestamp) : NaN;
+  if (sentiment.source !== 'user_submitted_signals'
+      || !Number.isFinite(observed) || observed > Date.now() + 5000) return null;
   if (sentiment.forecast_verified !== false) return null;
   if (!Number.isSafeInteger(sentiment.buffered_signals) || sentiment.buffered_signals < 1) return null;
   const score = sentiment.weighted_sentiment;

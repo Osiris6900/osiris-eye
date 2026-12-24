@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { readBoundedJson } from './boundedJson';
 
 type MechanicsModule = {
   id: string;
@@ -29,13 +30,14 @@ async function readResponse(response: Response): Promise<unknown> {
   if (response.status === 401 || response.status === 403) {
     throw new Error('API access requires a valid bearer token. Enter it below and apply.');
   }
-  const body = await response.json().catch(() => {
+  const body = await readBoundedJson(response).catch(() => {
     throw new Error('The API did not return JSON. Check that the research API is available.');
   });
   if (!response.ok) {
-    const detail = body?.detail;
+    const detail = (body as { detail?: unknown } | null)?.detail;
     if (Array.isArray(detail)) {
-      throw new Error(detail.slice(0, 4).map(item => {
+      throw new Error(detail.slice(0, 4).map((raw: unknown) => {
+        const item = raw as { loc?: unknown; msg?: unknown } | null;
         const loc = Array.isArray(item?.loc)
           ? item.loc.slice(0, 8).map((part: unknown) => String(part).slice(0, 64)).join('.') : 'Input';
         const msg = typeof item?.msg === 'string' ? item.msg.slice(0, 200) : 'invalid value';

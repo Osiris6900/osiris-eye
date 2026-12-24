@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { authorizationHeader, object, rows, type Row } from './dashboardData';
 import { withRequestTimeout } from './requestTimeout';
+import { readBoundedJson } from './boundedJson';
 
 /**
  * Dashboard wiring for the 41 formerly shared-token-only GET routes.
@@ -340,7 +341,7 @@ async function fetchRoute(
       if (!response.ok && !(spec.degradedBody && response.status === 503)) {
         return { kind: 'unavailable' } as RouteState;
       }
-      const summary = parseRbacSummary(spec, await response.json());
+      const summary = parseRbacSummary(spec, await readBoundedJson(response));
       return (summary ? { kind: 'ready', summary } : { kind: 'unavailable' }) as RouteState;
     }, 12_000, signal);
   } catch {
