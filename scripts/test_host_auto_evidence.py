@@ -19,7 +19,7 @@ import host_auto_evidence as hae  # noqa: E402
 from check_second_host_evidence import validate_set  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-HEAD = "a" * 40
+HEAD = "bdc231ce0d8aef142837d815239d7d992aa584ba"
 BOOT = "/ip4/100.64.0.3/tcp/4001/p2p/12D3KooWB"  # CGNAT overlay, synthetic
 
 

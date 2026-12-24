@@ -11,7 +11,7 @@ def bundle(**kw):
          "classification": "overlay-candidate", "result": "peer-connected",
          "live_trading_authorized": False, "paper_only": True,
          "host": {"hostname": "host-a", "uname": "Linux", "tailscale_ipv4": "100.64.0.2"},
-         "git_head": "a" * 40, "binary_sha256": "b" * 64, "peer_id": "12D3KooWA",
+         "git_head": "bdc231ce0d8aef142837d815239d7d992aa584ba", "binary_sha256": "d282b599a0ad771da1d235db17c417fa4f85a839264e22883615e32d4799fad3", "peer_id": "12D3KooWA",
          "listener_address": "/ip4/0.0.0.0/tcp/4001",
          "bootstrap_peer": "/ip4/100.64.0.3/tcp/4001/p2p/12D3KooWB",
          "peer_connected_count": 1, "connection_relayed": "false", "health_ok": 1, "dr": None}
@@ -71,11 +71,37 @@ class BundleTests(unittest.TestCase):
         a = bundle()
         same_host = bundle(peer_id="12D3KooWB")  # same hostname host-a
         self.assertIn("duplicate_hostname_not_independent", validate_set([a, same_host])["errors"])
-        diff_head = bundle(peer_id="12D3KooWB", host={"hostname": "host-b"}, git_head="c" * 40)
+        diff_head = bundle(peer_id="12D3KooWB", host={"hostname": "host-b"}, git_head="eff6c462f9c23fec7eb362d1ce36ff1553121522")
         self.assertIn("git_head_mismatch_across_hosts", validate_set([a, diff_head])["errors"])
         stranger = bundle(peer_id="12D3KooWZ", host={"hostname": "host-b"},
                           bootstrap_peer="/ip4/100.64.0.9/tcp/1/p2p/12D3KooWY")
         self.assertIn("no_cross_referenced_peer_id", validate_set([a, stranger])["errors"])
+    def test_filler_future_and_bool_health_rejected(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 24, tzinfo=timezone.utc)
+        for kw, needle in (({"git_head": "a" * 40}, "git_head"),
+                           ({"binary_sha256": "ab" * 32}, "binary_sha256"),
+                           ({"captured_at_utc": "20990101T000000Z"}, "future"),
+                           ({"health_ok": True}, "health"),
+                           ({"health_ok": 1.0}, "health"),
+                           ({"peer_id": "x"}, "peer_id"),
+                           ({"host": {"hostname": "example"}}, "hostname")):
+            errs, _ = validate_bundle(bundle(**kw), now=now)
+            self.assertTrue(any(needle in e for e in errs), (kw, errs))
+
+    def test_duplicate_json_keys_rejected_by_cli(self):
+        import tempfile
+        raw = json.dumps(bundle()).replace(
+            '"live_trading_authorized": false',
+            '"live_trading_authorized": true, "live_trading_authorized": false')
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as fh:
+            fh.write(raw); fh.flush()
+            out = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/check_second_host_evidence.py"),
+                 fh.name], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 2)
+        self.assertFalse(json.loads(out.stdout)["consistent"])
+
     def test_public_pair_only_row1_candidate(self):
         a = bundle(classification="cross-host-candidate",
                    bootstrap_peer="/ip4/8.8.8.8/tcp/4001/p2p/12D3KooWB")
