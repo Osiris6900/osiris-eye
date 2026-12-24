@@ -7,12 +7,22 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 #[derive(Clone, Copy)]
 struct Trade { price: f64, quantity: f64, seen: Instant }
+/// Hard cap on one websocket text frame, checked before JSON parsing
+/// so a hostile/broken feed cannot force unbounded allocation (the
+/// tungstenite default admits ~64 MiB messages). Real trade/depth
+/// frames are well under 1 KiB; 64 KiB matches the repo's other
+/// bounded-input caps (paper-signal/receipt verify bins).
+const MAX_FRAME_BYTES: usize = 64 * 1024;
+/// Repo-wide magnitude convention (paper_signal::MAX_MAGNITUDE).
+const MAX_MAGNITUDE: f64 = 1e15;
 fn parse_trade(raw: &str) -> Option<Trade> {
+    if raw.len() > MAX_FRAME_BYTES { return None; }
     let v: Value = serde_json::from_str(raw).ok()?;
     if v.get("e")?.as_str()? != "trade" || v.get("s")?.as_str()? != "PEPEUSDT" { return None; }
     let price = v.get("p")?.as_str()?.parse::<f64>().ok()?;
     let quantity = v.get("q")?.as_str()?.parse::<f64>().ok()?;
-    if !price.is_finite() || price <= 0.0 || !quantity.is_finite() || quantity < 0.0 { return None; }
+    if !price.is_finite() || price <= 0.0 || price > MAX_MAGNITUDE
+        || !quantity.is_finite() || quantity < 0.0 || quantity > MAX_MAGNITUDE { return None; }
     Some(Trade { price, quantity, seen: Instant::now() })
 }
 struct Arbiter { history: VecDeque<Trade>, last_alert: Option<Instant> }
@@ -82,6 +92,10 @@ mod tests {
         assert!(parse_trade(r#"{"e":"trade","s":"PEPEUSDT","p":"0.00001","q":"1000"}"#).is_some());
         assert!(parse_trade(r#"{"e":"trade","s":"PEPEUSDT","p":"NaN","q":"1000"}"#).is_none());
         assert!(parse_trade(r#"{"e":"trade","s":"BTCUSDT","p":"1","q":"1000"}"#).is_none());
+        assert!(parse_trade(r#"{"e":"trade","s":"PEPEUSDT","p":"1e308","q":"1000"}"#).is_none());
+        assert!(parse_trade(r#"{"e":"trade","s":"PEPEUSDT","p":"0.00001","q":"1e308"}"#).is_none());
+        let big = format!(r#"{{"e":"trade","s":"PEPEUSDT","p":"0.00001","q":"1000","pad":"{}"}}"#, "x".repeat(70_000));
+        assert!(parse_trade(&big).is_none());
     }
     #[test]
     fn detects_rapid_drop() {

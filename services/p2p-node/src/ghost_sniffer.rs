@@ -11,7 +11,16 @@ const STREAMS: &[&str] = &["btcusdt", "ethusdt", "solusdt", "bnbusdt"];
 /// into stdout, so control characters were terminal/log injection.
 const SYMBOLS: &[&str] = &["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"];
 
+/// Hard cap on one websocket text frame, checked before JSON parsing
+/// so a hostile/broken feed cannot force unbounded allocation (the
+/// tungstenite default admits ~64 MiB messages). Real trade/depth
+/// frames are well under 1 KiB; 64 KiB matches the repo's other
+/// bounded-input caps (paper-signal/receipt verify bins).
+const MAX_FRAME_BYTES: usize = 64 * 1024;
+/// Repo-wide magnitude convention (paper_signal::MAX_MAGNITUDE).
+const MAX_MAGNITUDE: f64 = 1e15;
 fn trade_fields(message: &str) -> Option<(String, String, u64)> {
+    if message.len() > MAX_FRAME_BYTES { return None; }
     let envelope: Value = serde_json::from_str(message).ok()?;
     let trade = envelope.get("data")?;
     if trade.get("e")?.as_str()? != "trade" {
@@ -22,7 +31,7 @@ fn trade_fields(message: &str) -> Option<(String, String, u64)> {
     let exchange_ms = trade.get("T")?.as_u64()?;
     let parsed_price = price.parse::<f64>().ok()?;
     if !SYMBOLS.contains(&symbol) || exchange_ms == 0
-        || !parsed_price.is_finite() || parsed_price <= 0.0 {
+        || !parsed_price.is_finite() || parsed_price <= 0.0 || parsed_price > MAX_MAGNITUDE {
         return None;
     }
     Some((symbol.to_owned(), price.to_owned(), exchange_ms))
@@ -88,5 +97,8 @@ mod tests {
         assert!(trade_fields(r#"{"data":{"e":"trade","s":"DOGEUSDT","p":"1","T":1}}"#).is_none());
         assert!(trade_fields("{\"data\":{\"e\":\"trade\",\"s\":\"BTCUSDT\\nforged=1\",\"p\":\"1\",\"T\":1}}").is_none());
         assert!(trade_fields(r#"{"data":{"e":"trade","s":"BTCUSDT","p":"1","T":0}}"#).is_none());
+        assert!(trade_fields(r#"{"data":{"e":"trade","s":"BTCUSDT","p":"1e308","T":1}}"#).is_none());
+        let big = format!(r#"{{"data":{{"e":"trade","s":"BTCUSDT","p":"1","T":1,"pad":"{}"}}}}"#, "x".repeat(70_000));
+        assert!(trade_fields(&big).is_none());
     }
 }

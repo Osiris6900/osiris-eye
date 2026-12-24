@@ -25,16 +25,27 @@ struct Pulse {
     qty: f32,
 }
 
+/// Frame cap checked before JSON parsing (unbounded-allocation guard;
+/// tungstenite default admits ~64 MiB) and the repo-wide 1e15
+/// magnitude convention (paper_signal::MAX_MAGNITUDE), as f32.
 // Kept ungated for tests; unused in a non-audio, non-test build.
 #[cfg_attr(not(feature = "audio"), allow(dead_code))]
+const MAX_FRAME_BYTES: usize = 64 * 1024;
+#[cfg_attr(not(feature = "audio"), allow(dead_code))]
+const MAX_MAGNITUDE: f32 = 1e15;
+#[cfg_attr(not(feature = "audio"), allow(dead_code))]
 fn trade(text: &str) -> Option<Pulse> {
+    if text.len() > MAX_FRAME_BYTES {
+        return None;
+    }
     let json: serde_json::Value = serde_json::from_str(text).ok()?;
     if json.get("e")?.as_str()? != "trade" {
         return None;
     }
     let price = json.get("p")?.as_str()?.parse::<f32>().ok()?;
     let qty = json.get("q")?.as_str()?.parse::<f32>().ok()?;
-    (price.is_finite() && price > 0.0 && qty.is_finite() && qty >= 0.0)
+    (price.is_finite() && price > 0.0 && price <= MAX_MAGNITUDE && qty.is_finite()
+        && qty >= 0.0 && qty <= MAX_MAGNITUDE)
         .then_some(Pulse { price, qty })
 }
 
@@ -196,6 +207,11 @@ mod tests {
         assert!(trade(r#"{"e":"trade","p":"95000","q":"-0.5"}"#).is_none());
         assert!(trade(r#"{"e":"aggTrade","p":"95000","q":"0.5"}"#).is_none());
         assert!(trade("not json").is_none());
+        // f32 magnitude cap 1e15: 1e16 is finite f32 but out of range.
+        assert!(trade(r#"{"e":"trade","p":"1e16","q":"0.5"}"#).is_none());
+        assert!(trade(r#"{"e":"trade","p":"95000","q":"1e16"}"#).is_none());
+        let big = format!(r#"{{"e":"trade","p":"95000","q":"0.5","pad":"{}"}}"#, "x".repeat(70_000));
+        assert!(trade(&big).is_none());
     }
 
     #[test]
