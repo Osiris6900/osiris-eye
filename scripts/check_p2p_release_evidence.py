@@ -31,7 +31,7 @@ def check(record):
         expected = 2 if record.get("topology") == "two_independent_hosts" else 3
         require(len(hosts) == expected, "host count does not match topology")
         ids = [h.get("host_id") for h in hosts if isinstance(h, dict)]
-        require(len(ids) == len(hosts) and all(isinstance(i, str) and i for i in ids) and len(set(ids)) == len(ids), "host IDs must be nonempty and distinct")
+        require(len(ids) == len(hosts) and all(isinstance(i, str) and i.strip() for i in ids) and len({i.strip() for i in ids if isinstance(i, str)}) == len(ids), "host IDs must be nonempty and distinct")
         require(all(isinstance(h, dict) and DIGEST.fullmatch(str(h.get("binary_sha256", ""))) for h in hosts), "each host requires binary_sha256")
     require(bool(DIGEST.fullmatch(str(record.get("payload_sha256", "")))), "payload_sha256 required")
     require(record.get("recipient_digest_matched") is True, "recipient digest proof required")

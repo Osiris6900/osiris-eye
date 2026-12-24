@@ -31,5 +31,11 @@ class FailureMatrixEvidenceTests(unittest.TestCase):
         r = sample(); r["scenarios"]["kill_switch"]["ci_run_url"] = ""
         self.assertTrue(validate(r))
 
+    def test_bool_and_float_zero_counts_fail(self):
+        r = sample(); r["scenarios"]["kill_switch"]["orders_accepted_after_failure"] = False
+        self.assertTrue(validate(r))
+        r = sample(); r["scenarios"]["kill_switch"]["unreconciled_orders"] = 0.0
+        self.assertTrue(validate(r))
+
 if __name__ == "__main__":
     unittest.main()

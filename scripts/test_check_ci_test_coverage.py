@@ -248,6 +248,38 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(coverage.check(coverage.ROOT), [])
 
 
+    def test_pytest_keyword_selection_does_not_cover_target(self):
+        workflow = WORKFLOW.replace(
+            "pytest -q services/quant-api/tests",
+            "pytest -q services/quant-api/tests -k 'not gamma'")
+        self.assertTrue(self.check(workflow))
+
+    def test_unittest_keyword_selection_does_not_cover_discover(self):
+        workflow = WORKFLOW.replace(
+            "-p 'test_check_*.py' -v", "-p 'test_check_*.py' -k beta -v")
+        self.assertTrue(self.check(workflow))
+
+    def test_backgrounded_test_does_not_cover(self):
+        workflow = WORKFLOW.replace(
+            "python scripts/test_alpha.py",
+            "python scripts/test_alpha.py & exit 0")
+        self.assertTrue(self.check(workflow))
+
+    def test_expression_masked_step_does_not_cover(self):
+        workflow = WORKFLOW.replace(
+            "      - run: python scripts/test_alpha.py",
+            "      - run: python scripts/test_alpha.py\n"
+            "        continue-on-error: ${{ true || false }}")
+        self.assertTrue(self.check(workflow))
+
+    def test_expression_disabled_step_does_not_cover(self):
+        workflow = WORKFLOW.replace(
+            "      - run: python scripts/test_alpha.py",
+            "      - if: ${{ false && true }}\n"
+            "        run: python scripts/test_alpha.py")
+        self.assertTrue(self.check(workflow))
+
+
 class RustAuxCompileWiringTests(unittest.TestCase):
     """angel-desktop + fuzz manifests: static wiring stays consistent.
 

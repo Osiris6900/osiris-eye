@@ -34,9 +34,9 @@ def validate(report):
             errors.append(f"{name}: failure simulation did not pass")
         if item.get("commit_sha") != report.get("commit_sha"):
             errors.append(f"{name}: commit mismatch")
-        if item.get("orders_accepted_after_failure") != 0:
+        if type(item.get("orders_accepted_after_failure")) is not int or item["orders_accepted_after_failure"] != 0:
             errors.append(f"{name}: orders accepted after failure")
-        if item.get("unreconciled_orders") != 0:
+        if type(item.get("unreconciled_orders")) is not int or item["unreconciled_orders"] != 0:
             errors.append(f"{name}: unreconciled orders")
         if not isinstance(item.get("test_command"), str) or not item["test_command"].strip():
             errors.append(f"{name}: test command missing")

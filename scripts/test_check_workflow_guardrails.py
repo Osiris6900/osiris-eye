@@ -151,5 +151,33 @@ class GuardrailsTests(unittest.TestCase):
         self.assertTrue(run(wf("on: [unclosed\n")))
 
 
+    def test_duplicate_yaml_keys_fail(self):
+        body = GOOD.replace(
+            "permissions:\n  contents: read",
+            "permissions:\n  contents: write\npermissions:\n  contents: read")
+        self.assertTrue(run(wf(body)))
+
+    def test_bracket_secret_ref_in_pr_fails(self):
+        body = GOOD.replace("echo ok", "echo ${{ secrets['MY_SECRET'] }}")
+        self.assertTrue(run(wf(body)))
+
+    def test_pull_request_target_head_ref_fails(self):
+        body = GOOD.replace("on: [pull_request, push]", "on: [pull_request_target]")
+        body = body.replace("echo ok", "echo ${{ github.head_ref }}")
+        self.assertTrue(run(wf(body)))
+
+    def test_malformed_job_shapes_fail_not_crash(self):
+        bad_services = GOOD.replace(
+            "    runs-on: ubuntu-latest",
+            "    runs-on: ubuntu-latest\n    services: [db]")
+        self.assertTrue(run(wf(bad_services)))
+        bad_with = GOOD.replace(
+            "- run: echo ok", "- run: echo ok\n        with: oops")
+        self.assertTrue(run(wf(bad_with)))
+        bad_steps = GOOD.replace(
+            "    steps:\n      - uses: actions/checkout@" + SHA + " # v4\n      - run: echo ok",
+            "    steps: oops")
+        self.assertTrue(run(wf(bad_steps)))
+
 if __name__ == "__main__":
     unittest.main()

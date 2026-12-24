@@ -78,7 +78,32 @@ USES_LINE = re.compile(
     r"""(?:^|[\s{\[,])['"]?uses['"]?\s*:\s*['"]?([^\s#'\",}\]]+)['"]?\s*(?:#\s*(\S+))?""",
     re.MULTILINE,
 )
-SECRET_REF = re.compile(r"\$\{\{[^}]*\bsecrets\.([A-Za-z_][A-Za-z0-9_]*)")
+SECRET_REF = re.compile(
+    r"\$\{\{[^}]*\bsecrets\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)"
+    r"|\[\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]\s*\])"
+)
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """Reject duplicate mapping keys rather than silently losing a gate."""
+
+
+def _unique_mapping(loader, node, deep=False):
+    mapping = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise yaml.constructor.ConstructorError(
+                "workflow mapping", node.start_mark,
+                f"duplicate key: {key}", key_node.start_mark,
+            )
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _unique_mapping
+)
 
 
 def _triggers(doc: dict) -> set[str]:
@@ -154,11 +179,17 @@ def _check_composite(root: Path, rel: str, where: str, errors: list[str],
     seen.add(action_file)
     text = action_file.read_text(encoding="utf-8")
     try:
-        doc = yaml.safe_load(text)
+        doc = yaml.load(text, Loader=_UniqueKeyLoader)
     except yaml.YAMLError as exc:
         errors.append(f"{action_file}: unparseable YAML: {exc}")
         return
-    runs = (doc or {}).get("runs") or {}
+    if not isinstance(doc, dict):
+        errors.append(f"{action_file}: action YAML is not a mapping")
+        return
+    runs = doc.get("runs") or {}
+    if not isinstance(runs, dict):
+        errors.append(f"{action_file}: runs is not a mapping")
+        return
     if runs.get("using") == "docker":
         _check_image(runs.get("image"), f"{action_file} runs.image", errors)
     for action, comment in USES_LINE.findall(text):
@@ -174,7 +205,7 @@ def check_workflow(root: Path, path: Path) -> tuple[list[str], set]:
     name = path.name
     text = path.read_text(encoding="utf-8")
     try:
-        doc = yaml.safe_load(text)
+        doc = yaml.load(text, Loader=_UniqueKeyLoader)
     except yaml.YAMLError as exc:
         return [f"{name}: unparseable YAML: {exc}"], exercised
     if not isinstance(doc, dict):
@@ -197,14 +228,14 @@ def check_workflow(root: Path, path: Path) -> tuple[list[str], set]:
                 "must be job-scoped and allowlisted"
             )
 
-    secret_refs = set(SECRET_REF.findall(text)) - {"GITHUB_TOKEN"}
+    secret_refs = {a or b for a, b in SECRET_REF.findall(text)} - {"GITHUB_TOKEN"}
     if is_pr and secret_refs:
         errors.append(
             f"{name}: PR-triggered workflow references secrets "
             f"{sorted(secret_refs)}; fork PRs must never reach repo secrets"
         )
     if is_pr and "pull_request_target" in triggers and re.search(
-        r"pull_request\.head\.(sha|ref)", text
+        r"(pull_request\.head\.(sha|ref)|github\.head_ref|\bhead_ref\b)", text
     ):
         errors.append(
             f"{name}: pull_request_target checks out PR head; that runs "
@@ -243,7 +274,11 @@ def check_workflow(root: Path, path: Path) -> tuple[list[str], set]:
             errors.append(f"{where}: 'secrets: inherit' rejected; pass named secrets")
         if "container" in job:
             _check_image(job["container"], f"{where} container", errors)
-        for svc, cfg in (job.get("services") or {}).items():
+        services = job.get("services") or {}
+        if not isinstance(services, dict):
+            errors.append(f"{where}: services is not a mapping")
+            services = {}
+        for svc, cfg in services.items():
             _check_image(cfg, f"{where} service '{svc}'", errors)
         # workflow_run + secrets/write needs an origin guard on the job.
         if "workflow_run" in triggers and (secret_refs or write_scopes):
@@ -254,10 +289,18 @@ def check_workflow(root: Path, path: Path) -> tuple[list[str], set]:
                     f"{where}: workflow_run workflow uses secrets/write but "
                     "job has no head_repository/head_branch origin guard"
                 )
-        for step in job.get("steps") or []:
+        steps = job.get("steps") or []
+        if not isinstance(steps, list):
+            errors.append(f"{where}: steps is not a list")
+            steps = []
+        for step in steps:
             if not isinstance(step, dict):
+                errors.append(f"{where}: step is not a mapping")
                 continue
             with_block = step.get("with") or {}
+            if not isinstance(with_block, dict):
+                errors.append(f"{where}: step 'with' is not a mapping")
+                continue
             if str(with_block.get("persist-credentials", "")).lower() == "true":
                 if is_pr:
                     errors.append(
