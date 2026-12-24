@@ -51,18 +51,31 @@ def validate_listing(listing) -> Dict:
     """Validate provenance + disclosure; return deterministic listing id."""
     if not isinstance(listing, dict):
         return _fail("listing_required")
+    # Iterative + depth/node bounded: a deeply nested listing must fail
+    # closed, not RecursionError; payment keys match case-insensitively
+    # ("Price"/"PAYMENT" cannot launder a payment field past the gate).
     def _nested_payment_keys(node):
         found = set()
-        if isinstance(node, dict):
-            found |= PAYMENT_FIELDS.intersection(node)
-            for value in node.values():
-                found |= _nested_payment_keys(value)
-        elif isinstance(node, (list, tuple)):
-            for value in node:
-                found |= _nested_payment_keys(value)
+        stack = [(node, 0)]
+        seen = 0
+        while stack:
+            current, depth = stack.pop()
+            seen += 1
+            if depth > 32 or seen > 10_000:
+                return {"__listing_too_deep_or_large__"}
+            if isinstance(current, dict):
+                for key, value in current.items():
+                    if isinstance(key, str) \
+                            and key.strip().casefold() in PAYMENT_FIELDS:
+                        found.add(key.strip().casefold())
+                    stack.append((value, depth + 1))
+            elif isinstance(current, (list, tuple)):
+                stack.extend((value, depth + 1) for value in current)
         return found
 
     present_payments = sorted(_nested_payment_keys(listing))
+    if "__listing_too_deep_or_large__" in present_payments:
+        return _fail("listing_too_deep_or_large")
     if present_payments:
         return _fail("payments_out_of_scope", fields=present_payments)
     provenance = listing.get("provenance")
@@ -92,16 +105,22 @@ def validate_listing(listing) -> Dict:
             return _fail("performance_claim_needs_methodology_period_"
                          "hypothetical_flag")
     def _all_text(node):
-        if isinstance(node, str):
-            return node
-        if isinstance(node, dict):
-            return " ".join(_all_text(v) for v in node.values())
-        if isinstance(node, (list, tuple)):
-            return " ".join(_all_text(v) for v in node)
-        return ""
+        parts, stack, seen = [], [(node, 0)], 0
+        while stack:
+            current, depth = stack.pop()
+            seen += 1
+            if depth > 32 or seen > 10_000:
+                break  # oversized listings already denied above
+            if isinstance(current, str):
+                parts.append(current[:10_000])
+            elif isinstance(current, dict):
+                stack.extend((v, depth + 1) for v in current.values())
+            elif isinstance(current, (list, tuple)):
+                stack.extend((v, depth + 1) for v in current)
+        return " ".join(parts)
 
     haystack = _all_text(listing)
-    lowered = haystack.lower()
+    lowered = " ".join(haystack.lower().replace("-", " ").split())
     for phrase in _BANNED_PHRASES:
         if phrase in lowered:
             return _fail("guaranteed_return_language_refused",
@@ -126,9 +145,12 @@ def review_transition(state, action, *, author_id, reviewer_id=None,
     if action == "submit" and not _text(author_id):
         return _fail("author_required", state=state)
     if action != "submit":
+        if not _text(author_id):
+            return _fail("author_required", state=state)
         if not _text(reviewer_id):
             return _fail("reviewer_required", state=state)
-        if reviewer_id.strip() == str(author_id).strip():
+        if _text(author_id) and reviewer_id.strip().casefold() \
+                == author_id.strip().casefold():
             return _fail("author_cannot_review_own_listing", state=state)
     if action == "approve":
         if not isinstance(checklist, dict) or any(

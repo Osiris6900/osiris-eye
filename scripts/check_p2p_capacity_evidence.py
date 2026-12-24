@@ -14,6 +14,16 @@ import math
 from pathlib import Path
 import re
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 SWEEPS = (10, 50, 100)
 HOSTS = frozenset(("host-a", "host-b", "host-c"))
 _SHA40 = re.compile(r"[0-9a-f]{40}\Z")
@@ -27,7 +37,7 @@ def _finite_nonnegative(value: object) -> bool:
     return (
         isinstance(value, (int, float))
         and not isinstance(value, bool)
-        and math.isfinite(value)
+        and _finite(value)
         and value >= 0
     )
 

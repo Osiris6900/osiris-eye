@@ -13,6 +13,16 @@ from typing import Dict, Optional
 
 from .backtest_integrity import reproducibility_fingerprint
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 HARD_CAPS = {"max_steps": 10_000, "max_compute_units": 10**9,
              "max_wall_seconds": 86_400}
 # Tools that could touch execution, money or the outside world are never
@@ -31,7 +41,7 @@ def _fail(reason, **extra):
 
 def _positive_number(value):
     return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value) and value > 0)
+            and _finite(value) and value > 0)
 
 
 def validate_budget(budget) -> Optional[str]:

@@ -19,12 +19,22 @@ import hashlib
 import math
 from typing import Dict, List
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 LIVE = {"live_execution": False, "live_trading_authorized": False}
 
 
 def _num(name, v, *, lo=None, hi=None, strict_lo=False):
     if isinstance(v, bool) or not isinstance(v, (int, float)) \
-            or not math.isfinite(v):
+            or not _finite(v):
         raise ValueError(f"{name} must be a finite number")
     if lo is not None and (v <= lo if strict_lo else v < lo):
         raise ValueError(f"{name} out of range")
@@ -323,7 +333,7 @@ def key_rotation_due(keys, *, now, max_age_s) -> Dict:
     for k in keys or []:
         created = k.get("created_at") if isinstance(k, dict) else None
         if not isinstance(created, (int, float)) \
-                or isinstance(created, bool) or not math.isfinite(created) \
+                or isinstance(created, bool) or not _finite(created) \
                 or created < 0 or created > now:
             unknown.append(k.get("id") if isinstance(k, dict) else None)
         elif now - created > max_age_s or k.get("compromised"):
@@ -345,7 +355,7 @@ def privileged_access_review(grants, *, now, stale_after_s) -> Dict:
             continue
         last = g.get("last_used_at")
         if not isinstance(last, (int, float)) or isinstance(last, bool) \
-                or not math.isfinite(last) or last < 0 or last > now \
+                or not _finite(last) or last < 0 or last > now \
                 or now - last > stale_after_s:
             stale.append(g.get("subject"))
         if not g.get("reviewed_by"):
@@ -362,7 +372,7 @@ def retention_report(records, *, now, retention_s) -> Dict:
     for r in records or []:
         created = r.get("created_at") if isinstance(r, dict) else None
         if not isinstance(created, (int, float)) \
-                or isinstance(created, bool) or not math.isfinite(created) \
+                or isinstance(created, bool) or not _finite(created) \
                 or created < 0 or created > now:
             missing_ts.append(r.get("id") if isinstance(r, dict) else None)
         elif now - created > retention_s \

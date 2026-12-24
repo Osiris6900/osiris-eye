@@ -20,6 +20,16 @@ import math
 import re
 from typing import Dict, List
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 TRACKS = ("ai_signal", "independent_risk", "paper_e2e",
           "licensed_feeds", "p2p_network", "operator_dashboard")
 # Tracks whose acceptance cannot be self-attested from inside the repo.
@@ -32,7 +42,7 @@ _SOURCES = ("synthetic", "local", "external_attestation")
 
 def _num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) \
-        and math.isfinite(v)
+        and _finite(v)
 
 
 def _track_blockers(track, ev, max_age):

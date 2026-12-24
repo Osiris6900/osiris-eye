@@ -22,6 +22,16 @@ import math
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 
 def _parse(value) -> Optional[datetime]:
     if not isinstance(value, str) or not value.strip():
@@ -37,7 +47,7 @@ def _parse(value) -> Optional[datetime]:
 
 def _finite_nonnegative(value) -> bool:
     return isinstance(value, (int, float)) \
-        and not isinstance(value, bool) and math.isfinite(value) \
+        and not isinstance(value, bool) and _finite(value) \
         and value >= 0
 
 

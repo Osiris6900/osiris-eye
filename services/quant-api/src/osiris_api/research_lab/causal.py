@@ -21,6 +21,16 @@ import random
 from datetime import datetime, timezone
 from typing import Dict, Optional
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 
 def _parse(value) -> Optional[datetime]:
     if not isinstance(value, str) or not value.strip():
@@ -92,7 +102,7 @@ def _sample(name, values):
     out = []
     for value in values:
         if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                or not math.isfinite(value):
+                or not _finite(value):
             raise ValueError(f"{name} values must be finite numbers")
         out.append(float(value))
     return out

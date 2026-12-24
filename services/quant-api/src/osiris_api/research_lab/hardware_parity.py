@@ -13,6 +13,16 @@ import math
 import time
 from typing import Dict, List
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 MAX_SERIES = 100_000
 MAX_CANDIDATES = 32
 
@@ -29,12 +39,12 @@ def reference_ewma(series, alpha) -> List[float]:
             or len(series) > MAX_SERIES:
         raise ValueError("series must be non-empty and bounded")
     if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) \
-            or not math.isfinite(alpha) or not 0 < alpha <= 1:
+            or not _finite(alpha) or not 0 < alpha <= 1:
         raise ValueError("alpha must be in (0, 1]")
     values = []
     for item in series:
         if isinstance(item, bool) or not isinstance(item, (int, float)) \
-                or not math.isfinite(item):
+                or not _finite(item):
             raise ValueError("series values must be finite numbers")
         values.append(float(item))
     out, current = [], values[0]
@@ -50,7 +60,7 @@ def _outputs(value, length):
     out = []
     for item in value:
         if isinstance(item, bool) or not isinstance(item, (int, float)) \
-                or not math.isfinite(item):
+                or not _finite(item):
             return None
         out.append(float(item))
     return out
@@ -65,7 +75,7 @@ def benchmark_harness(series, candidates, *, alpha=0.2,
     """
     if isinstance(tolerance, bool) \
             or not isinstance(tolerance, (int, float)) \
-            or not math.isfinite(tolerance) or tolerance < 0:
+            or not _finite(tolerance) or tolerance < 0:
         return _fail("invalid_tolerance")
     try:
         started = time.perf_counter()

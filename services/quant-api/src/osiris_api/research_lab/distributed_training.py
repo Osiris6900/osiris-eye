@@ -19,6 +19,16 @@ from typing import Dict, Optional
 
 from .lineage import feature_hash
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 HARD_CAPS = {"max_workers": 64, "max_steps": 1_000_000,
              "max_compute_units": 10**12, "max_cost_units": 10**12,
              "max_restarts": 16}
@@ -51,7 +61,7 @@ def _positive_int(value):
 
 def _nonnegative_number(value):
     return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value) and value >= 0)
+            and _finite(value) and value >= 0)
 
 
 def validate_limits(limits) -> Optional[str]:

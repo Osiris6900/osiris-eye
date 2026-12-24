@@ -11,6 +11,16 @@ import math
 import random
 from typing import Dict, List
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 SCENARIOS = ("crash", "stale_feed", "spoof_artifact", "venue_outage",
              "flash_spike")
 
@@ -30,7 +40,7 @@ def generate(scenario: str, *, seed: int = 7, ticks: int = 40,
         raise ValueError("ticks must be an integer >= 4")
     if isinstance(base_price, bool) \
             or not isinstance(base_price, (int, float)) \
-            or not math.isfinite(base_price) or base_price <= 0:
+            or not _finite(base_price) or base_price <= 0:
         raise ValueError("base_price must be finite and > 0")
 
     rng = random.Random(seed)
@@ -90,7 +100,7 @@ def evaluate_gate(ticks, *, max_age_seconds=5.0, max_spread_bps=100.0,
                         ("max_spread_bps", max_spread_bps),
                         ("max_jump_fraction", max_jump_fraction)):
         if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                or not math.isfinite(value) or value < 0:
+                or not _finite(value) or value < 0:
             raise ValueError(f"{name} must be finite and >= 0")
     if not isinstance(ticks, (list, tuple)):
         raise ValueError("ticks must be a sequence")
@@ -108,7 +118,7 @@ def evaluate_gate(ticks, *, max_age_seconds=5.0, max_spread_bps=100.0,
                                       tick.get("seq"))
             arrival = tick.get("arrival_t", t)
             numeric = all(isinstance(v, (int, float))
-                          and not isinstance(v, bool) and math.isfinite(v)
+                          and not isinstance(v, bool) and _finite(v)
                           for v in (bid, ask, last, t, arrival))
             if not numeric or bid <= 0 or ask <= 0 or last <= 0 \
                     or not isinstance(seq, int) or isinstance(seq, bool):

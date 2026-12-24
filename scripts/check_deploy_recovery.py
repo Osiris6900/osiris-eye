@@ -17,6 +17,16 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+
 REQUIRED = ("staging", "production")
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 EVIDENCE_FIELDS = ("evidence_url", "commit_sha", "host_class", "recovered_healthy",
@@ -105,7 +115,7 @@ def validate(plan: dict) -> list[str]:
                     errors.append(f"{name} passed drill requires candidate_commit")
                 for key in ("measured_rto_seconds", "measured_rpo_seconds"):
                     value = env.get(key)
-                    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                    if type(value) not in (int, float) or not _finite(value) or value < 0:
                         errors.append(f"{name} passed drill requires finite {key}")
                 if env.get("independent_host") is not True:
                     errors.append(f"{name} passed drill requires independent_host=true")

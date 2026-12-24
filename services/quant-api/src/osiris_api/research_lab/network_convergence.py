@@ -38,6 +38,16 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+
+def _finite(value) -> bool:
+    """math.isfinite that never crashes: a huge int (e.g. 10**400 from
+    JSON) is invalid evidence/input, not an OverflowError traceback."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
 import re
 import threading
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
@@ -77,7 +87,7 @@ def _validate_json(value: object) -> None:
         elif isinstance(node, list):
             pending.extend((item, depth + 1) for item in node)
         elif isinstance(node, float):
-            if not math.isfinite(node):
+            if not _finite(node):
                 raise ValueError("value_non_finite_number")
         elif type(node) not in (str, int, bool, type(None)):
             raise ValueError("value_json_values_required")
@@ -186,12 +196,12 @@ def estimate_clock_drift(samples: Sequence[Tuple[float, float]],
         return fail("insufficient_samples")
     if not (isinstance(max_abs_drift_ppm, (int, float))
             and not isinstance(max_abs_drift_ppm, bool)
-            and math.isfinite(max_abs_drift_ppm)
+            and _finite(max_abs_drift_ppm)
             and 0 < max_abs_drift_ppm <= 100_000):
         return fail("invalid_input")
     if not (isinstance(max_residual_ms, (int, float))
             and not isinstance(max_residual_ms, bool)
-            and math.isfinite(max_residual_ms)
+            and _finite(max_residual_ms)
             and 0 < max_residual_ms <= 60_000):
         return fail("invalid_input")
     points: List[Tuple[float, float]] = []
@@ -202,7 +212,7 @@ def estimate_clock_drift(samples: Sequence[Tuple[float, float]],
         for value in (local, remote):
             if (isinstance(value, bool)
                     or not isinstance(value, (int, float))
-                    or not math.isfinite(value)):
+                    or not _finite(value)):
                 return fail("invalid_sample")
         points.append((float(local), float(remote) - float(local)))
     if any(b[0] <= a[0] for a, b in zip(points, points[1:])):
@@ -401,7 +411,7 @@ class PeerTrust:
                  max_peers: int = 4096) -> None:
         if (isinstance(quarantine_threshold, bool)
                 or not isinstance(quarantine_threshold, (int, float))
-                or not math.isfinite(quarantine_threshold)
+                or not _finite(quarantine_threshold)
                 or not 0 < quarantine_threshold <= 1000):
             raise ValueError("invalid_quarantine_threshold")
         if not _bounded_int(cooldown_ms, 1, 366 * 24 * 3600 * 1000):
