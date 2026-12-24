@@ -120,9 +120,15 @@ pub async fn run_ghost_feed(tx: mpsc::Sender<MarketEvent>) {
 
 /// Cross-venue price-discrepancy detector over pipeline events.
 /// A discrepancy is not executable arbitrage.
+/// Cross-venue comparison window: a stored tick older/newer than this
+/// versus the incoming event is stale evidence, not a discrepancy.
+/// Synthetic step counters and epoch-ms both use this delta bound.
+pub const MAX_EVENT_SKEW_MS: u64 = 60_000;
+
 #[derive(Default)]
 pub struct Oracle {
-    last: HashMap<(String, String), f64>, // (symbol, venue) -> price
+    // (symbol, venue) -> (price, event_ms, synthetic)
+    last: HashMap<(String, String), (f64, u64, bool)>,
 }
 
 impl Oracle {
@@ -133,9 +139,21 @@ impl Oracle {
         if !threshold_pct.is_finite() || threshold_pct <= 0.0 {
             return None;
         }
+        // Direct callers bypass ingress fan-out validation; a
+        // live-claiming/mislabelled/malformed event must never signal
+        // or poison tracked state.
+        if event.validate().is_err() {
+            return None;
+        }
         let mut signal = None;
-        for ((symbol, venue), price) in &self.last {
-            if symbol == &event.symbol && venue != &event.venue {
+        for ((symbol, venue), (price, event_ms, synthetic)) in &self.last {
+            // Same synthetic class only: comparing a synthetic tick
+            // against a real one (or vice versa) could emit a signal
+            // labelled real that is partly simulation. Stale stored
+            // ticks are not evidence of a current discrepancy.
+            if symbol == &event.symbol && venue != &event.venue
+                && *synthetic == event.synthetic
+                && event.event_ms.abs_diff(*event_ms) <= MAX_EVENT_SKEW_MS {
                 let gap_pct = (event.price - price) / price * 100.0;
                 if gap_pct.abs() >= threshold_pct {
                     signal = Some(Signal {
@@ -153,8 +171,13 @@ impl Oracle {
             }
         }
         let key = (event.symbol.clone(), event.venue.clone());
-        if self.last.len() < MAX_TRACKED_KEYS || self.last.contains_key(&key) {
-            self.last.insert(key, event.price);
+        // An out-of-order/replayed older tick must not overwrite the
+        // newer tracked price for its venue.
+        let stale_replay = self.last.get(&key)
+            .is_some_and(|(_, stored_ms, _)| event.event_ms < *stored_ms);
+        if !stale_replay
+            && (self.last.len() < MAX_TRACKED_KEYS || self.last.contains_key(&key)) {
+            self.last.insert(key, (event.price, event.event_ms, event.synthetic));
         }
         signal
     }
@@ -166,7 +189,9 @@ impl Oracle {
 /// This is an observation, not proof of spoofing.
 #[derive(Default)]
 pub struct WebWeaver {
-    last_qty: HashMap<String, f64>,
+    // (symbol, synthetic) -> (quantity, event_ms); synthetic and real
+    // quantities are separate series, never one wall/vanish pair.
+    last_qty: HashMap<(String, bool), (f64, u64)>,
 }
 
 impl WebWeaver {
@@ -176,11 +201,26 @@ impl WebWeaver {
         if !large_qty.is_finite() || large_qty <= 0.0 {
             return None;
         }
-        if self.last_qty.len() >= MAX_TRACKED_KEYS && !self.last_qty.contains_key(&event.symbol) {
+        if event.validate().is_err() {
             return None;
         }
-        let previous = self.last_qty.insert(event.symbol.clone(), event.quantity);
-        let previous = previous?;
+        let key = (event.symbol.clone(), event.synthetic);
+        if self.last_qty.len() >= MAX_TRACKED_KEYS && !self.last_qty.contains_key(&key) {
+            return None;
+        }
+        // Out-of-order/replayed older tick: neither signal nor
+        // overwrite the newer tracked quantity.
+        if self.last_qty.get(&key)
+            .is_some_and(|(_, stored_ms)| event.event_ms < *stored_ms) {
+            return None;
+        }
+        let previous = self.last_qty.insert(key, (event.quantity, event.event_ms));
+        let (previous, previous_ms) = previous?;
+        // A wall seen long ago vanishing now is stale evidence, not a
+        // current liquidity anomaly.
+        if event.event_ms.abs_diff(previous_ms) > MAX_EVENT_SKEW_MS {
+            return None;
+        }
         if previous >= large_qty && event.quantity < previous * 0.1 {
             let drop_pct = (previous - event.quantity) / previous * 100.0;
             return Some(Signal {
@@ -529,6 +569,54 @@ mod tests {
             assert!(alert.message.contains("SYNTHETIC"));
         }
         pipeline.abort();
+    }
+
+    #[test]
+    fn stale_mixed_or_replayed_ticks_never_signal() {
+        let at = |venue: &str, price: f64, qty: f64, ms: u64| {
+            MarketEvent::new(Source::Ghost, venue, "BTCUSDT", price, qty, ms, false).unwrap()
+        };
+        // Stale stored tick vs fresh tick: no discrepancy signal.
+        let mut oracle = Oracle::default();
+        assert!(oracle.observe(&at("binance-us", 100.0, 1.0, 1_000), 0.05).is_none());
+        assert!(oracle.observe(&at("binance-global", 110.0, 1.0, 1_000 + MAX_EVENT_SKEW_MS + 1), 0.05).is_none());
+        // Replayed older tick must not overwrite the newer price:
+        // fresh global 110 vs us 100 signals, then replay us@older 110
+        // and a fresh global 110 must still compare against us=100.
+        let mut oracle = Oracle::default();
+        oracle.observe(&at("binance-us", 100.0, 1.0, 10_000), 0.05);
+        assert!(oracle.observe(&at("binance-global", 110.0, 1.0, 10_000), 0.05).is_some());
+        oracle.observe(&at("binance-us", 110.0, 1.0, 9_000), 0.05);
+        assert!(oracle.observe(&at("binance-global", 110.0, 1.0, 10_001), 0.05).is_some());
+        // Synthetic vs real never cross-compare (signal would be
+        // labelled real yet partly simulation).
+        let synthetic = MarketEvent::new(
+            Source::WorldWeaver, "synthetic", "BTCUSDT", 100.0, 1.0, 10_000, true,
+        ).unwrap();
+        let mut oracle = Oracle::default();
+        oracle.observe(&synthetic, 0.05);
+        assert!(oracle.observe(&at("binance-global", 110.0, 1.0, 10_000), 0.05).is_none());
+        // Invalid/live-claiming event via direct call: no signal, no state.
+        let mut bad = at("binance-us", 100.0, 1.0, 10_000);
+        bad.live_trading_authorized = true;
+        let mut oracle = Oracle::default();
+        assert!(oracle.observe(&bad, 0.05).is_none() && oracle.last.is_empty());
+        let mut weaver = WebWeaver::default();
+        assert!(weaver.observe(&bad, 50.0).is_none() && weaver.last_qty.is_empty());
+        // WebWeaver: stale wall, replayed tick, synthetic/real mix.
+        let mut weaver = WebWeaver::default();
+        weaver.observe(&at("binance-global", 100.0, 100.0, 1_000), 50.0);
+        assert!(weaver.observe(&at("binance-global", 100.0, 1.0, 1_000 + MAX_EVENT_SKEW_MS + 1), 50.0).is_none());
+        let mut weaver = WebWeaver::default();
+        weaver.observe(&at("binance-global", 100.0, 100.0, 10_000), 50.0);
+        assert!(weaver.observe(&at("binance-global", 100.0, 1.0, 9_000), 50.0).is_none());
+        assert!(weaver.observe(&at("binance-global", 100.0, 1.0, 10_001), 50.0).is_some());
+        let synthetic_wall = MarketEvent::new(
+            Source::WorldWeaver, "synthetic", "BTCUSDT", 100.0, 100.0, 10_000, true,
+        ).unwrap();
+        let mut weaver = WebWeaver::default();
+        weaver.observe(&synthetic_wall, 50.0);
+        assert!(weaver.observe(&at("binance-global", 100.0, 1.0, 10_001), 50.0).is_none());
     }
 
     #[test]

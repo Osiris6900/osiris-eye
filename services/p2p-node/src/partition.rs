@@ -84,7 +84,10 @@ impl PartitionMonitor {
             return PartitionState::Majority;
         }
         let since = *self.minority_since_ms.get_or_insert(now_ms);
-        if now_ms.saturating_sub(since) >= self.grace_ms {
+        // Clock rollback (now before the minority start) makes the
+        // elapsed grace unknowable; saturating_sub would read it as
+        // zero and extend grace indefinitely. Fail fenced.
+        if now_ms < since || now_ms - since >= self.grace_ms {
             PartitionState::MinorityFenced { since_ms: since }
         } else {
             PartitionState::MinorityGrace { since_ms: since }
@@ -95,7 +98,7 @@ impl PartitionMonitor {
     /// transient disconnect shorter than the grace window is invisible.
     pub fn is_fenced(&self, now_ms: u64) -> bool {
         match self.minority_since_ms {
-            Some(since) => now_ms.saturating_sub(since) >= self.grace_ms,
+            Some(since) => now_ms < since || now_ms - since >= self.grace_ms,
             None => false,
         }
     }
@@ -240,7 +243,12 @@ impl RelayReservationTracker {
 
     pub fn is_active(&self, relay_peer: &str, now_ms: u64) -> bool {
         match self.last_confirmed_ms.get(relay_peer) {
-            Some(confirmed) => now_ms.saturating_sub(*confirmed) < self.stale_after_ms,
+            // Future-dated confirmation / clock rollback: saturating_sub
+            // read it as age zero, so a u64::MAX confirmation stayed
+            // active forever. Not yet confirmed at `now_ms` = inactive.
+            Some(confirmed) => {
+                now_ms >= *confirmed && now_ms - *confirmed < self.stale_after_ms
+            }
             None => false,
         }
     }
@@ -248,7 +256,9 @@ impl RelayReservationTracker {
     pub fn active_count(&self, now_ms: u64) -> usize {
         self.last_confirmed_ms
             .values()
-            .filter(|confirmed| now_ms.saturating_sub(**confirmed) < self.stale_after_ms)
+            .filter(|confirmed| {
+                now_ms >= **confirmed && now_ms - **confirmed < self.stale_after_ms
+            })
             .count()
     }
 
@@ -259,7 +269,7 @@ impl RelayReservationTracker {
             .last_confirmed_ms
             .iter()
             .filter(|(_, confirmed)| {
-                now_ms.saturating_sub(**confirmed) >= self.stale_after_ms
+                now_ms < **confirmed || now_ms - **confirmed >= self.stale_after_ms
             })
             .map(|(peer, _)| peer.clone())
             .collect();
@@ -380,4 +390,29 @@ mod tests {
         assert_eq!(action, NatRelayAction::EnsureRelayReservation);
     }
 
+    #[test]
+    fn clock_rollback_fails_closed_not_age_zero() {
+        // Minority start in the future relative to now (rollback):
+        // grace must not read as freshly started forever.
+        let mut monitor = PartitionMonitor::new(5, 15_000).unwrap();
+        assert_eq!(
+            monitor.observe(2, 100_000),
+            PartitionState::MinorityGrace { since_ms: 100_000 }
+        );
+        assert!(monitor.is_fenced(50_000));
+        assert_eq!(
+            monitor.observe(2, 50_000),
+            PartitionState::MinorityFenced { since_ms: 100_000 }
+        );
+        // Future-dated reservation confirmation is not active now and
+        // expires instead of staying active until u64::MAX.
+        let mut tracker = RelayReservationTracker::new(4, 60_000).unwrap();
+        tracker.confirm("relay-a", u64::MAX).unwrap();
+        assert!(!tracker.is_active("relay-a", 1_000));
+        assert_eq!(tracker.active_count(1_000), 0);
+        assert_eq!(tracker.expire_stale(1_000), vec!["relay-a".to_string()]);
+        tracker.confirm("relay-b", 10_000).unwrap();
+        assert!(!tracker.is_active("relay-b", 9_999));
+        assert!(tracker.is_active("relay-b", 10_000));
+    }
 }

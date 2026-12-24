@@ -42,6 +42,10 @@ const MAX_ROLE_LEN: usize = 64;
 const MAX_SIGNATURE_LEN: usize = 512;
 /// Small allowance for peer clock skew on `granted_at`.
 const MAX_FUTURE_SKEW_SECS: u64 = 300;
+/// Ceiling on caller-configured session lifetime: an unbounded
+/// `max_dur` (e.g. u64::MAX from the stdin protocol) made the
+/// max-duration check un-fireable and sessions effectively immortal.
+const MAX_SESSION_DURATION_SECS: u64 = 30 * 24 * 60 * 60;
 
 fn now_secs() -> Option<u64> {
     SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
@@ -66,7 +70,7 @@ impl IdentitySessionValidator {
             reason: Some(r.into()),
             action: "fail_closed".into(),
         };
-        if self.max_dur == 0 {
+        if self.max_dur == 0 || self.max_dur > MAX_SESSION_DURATION_SECS {
             return bad("max duration not configured");
         }
         if s.session_id.is_empty() || s.session_id.len() > MAX_ID_LEN {
@@ -200,6 +204,18 @@ mod t {
         assert!(!v.validate_at(&session(u64::MAX, None), Some(2_000)).valid);
         assert!(!v.validate_at(&session(1_000, None), None).valid);
         assert!(!IdentitySessionValidator::new(0).validate_at(&session(1_000, None), Some(1_000)).valid);
+    }
+
+    #[test]
+    fn unbounded_max_duration_cannot_make_session_immortal() {
+        // u64::MAX max_dur (stdin protocol) made the duration check
+        // un-fireable; far-future expiry must still fail closed.
+        let v = IdentitySessionValidator::new(u64::MAX);
+        assert!(!v.validate_at(&session(1_000, Some(u64::MAX - 1)), Some(2_000)).valid);
+        let v = IdentitySessionValidator::new(MAX_SESSION_DURATION_SECS + 1);
+        assert!(!v.validate_at(&session(1_000, None), Some(2_000)).valid);
+        let v = IdentitySessionValidator::new(MAX_SESSION_DURATION_SECS);
+        assert!(v.validate_at(&session(1_000, None), Some(2_000)).valid);
     }
 
     #[test]
