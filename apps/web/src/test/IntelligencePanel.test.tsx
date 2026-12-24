@@ -36,7 +36,7 @@ it('does not render a null score from an unavailable buffer', async () => {
 it('labels a submitted research sentiment and keeps execution disabled', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok(overview({
     status: 'submitted_only', market_feed: false, buffered_signals: 2, weighted_sentiment: 0.25,
-    forecast_verified: false, source: 'user_submitted_signals', timestamp: '2026-11-28T15:00:00+00:00',
+    forecast_verified: false, source: 'user_submitted_signals', timestamp: new Date().toISOString(),
   }))));
   render(<IntelligencePanel authorization="fixture-analyst-token"/>);
   expect(await screen.findByText(/user_submitted_signals/)).toBeInTheDocument();
@@ -80,7 +80,7 @@ it('withholds sentiment when live trading is claimed authorized', async () => {
     ...overview({
       status: 'submitted_only', market_feed: false, buffered_signals: 2,
       weighted_sentiment: 0.25, forecast_verified: false,
-      source: 'user_submitted_signals', timestamp: '2026-11-28T15:00:00+00:00',
+      source: 'user_submitted_signals', timestamp: new Date().toISOString(),
     }),
     live_trading_authorized: true,
   })));
