@@ -31,6 +31,7 @@ import asyncio
 import hashlib
 import json
 import math
+import re
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -83,6 +84,15 @@ MAX_RECONNECTS_LIMIT = 10
 DEFAULT_MAX_RECONNECTS = 3
 _RECONNECT_BASE_SECONDS = 1.0
 _RECONNECT_CAP_SECONDS = 30.0
+#: One venue frame is a ticker, not a document: cap it before parsing so
+#: a runaway or spoofed upstream cannot make the parser allocate or
+#: scan unbounded input. Same cap is handed to the websocket client.
+MAX_STREAM_FRAME_BYTES = 262_144
+MAX_STREAM_QUOTES_PER_FRAME = 100
+MAX_STREAM_PRICE = 1e12
+MAX_STREAM_VOLUME = 1e21
+_INSTRUMENT_TEXT = re.compile(r"[A-Z0-9][A-Z0-9-]{0,31}")
+_NUMBER_TEXT = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
 
 _STREAM_URLS = {
     PROVIDER_BINANCE: "wss://stream.binance.com:9443/stream",
@@ -140,11 +150,52 @@ def _subscribe_frames(provider: str, instruments: tuple[str, ...]) -> list[str]:
 
 
 def _optional_float(value: Any) -> float | None:
+    """Optional non-negative volume: no bool/container coercion, no
+    padded or unbounded text, never negative or absurdly large."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    if isinstance(value, str) and (
+            len(value) > 64 or not _NUMBER_TEXT.fullmatch(value)):
+        return None
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
         return None
-    return number if math.isfinite(number) else None
+    if not math.isfinite(number) or not 0 <= number <= MAX_STREAM_VOLUME:
+        return None
+    return number
+
+
+def _bounded_price(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError("invalid_quote_value")
+    if isinstance(value, str) and (
+            len(value) > 64 or not _NUMBER_TEXT.fullmatch(value)):
+        raise ValueError("invalid_quote_value")
+    price = _finite(value)
+    if price > MAX_STREAM_PRICE:
+        raise ValueError("invalid_quote_value")
+    return price
+
+
+def _instrument(value: Any) -> str:
+    """Canonical instrument label or refusal: a non-string symbol must
+    never be ``str()``-coerced into a plausible-looking instrument."""
+    if not isinstance(value, str):
+        raise ValueError("invalid_stream_frame")
+    instrument = value.strip().upper()
+    if not _INSTRUMENT_TEXT.fullmatch(instrument):
+        raise ValueError("invalid_stream_frame")
+    return instrument
+
+
+def _reject_duplicate_keys(pairs: list) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("invalid_stream_frame")
+        result[key] = value
+    return result
 
 
 def _venue_ts_ms(value: Any) -> datetime | None:
@@ -177,14 +228,25 @@ def parse_stream_message(provider: str, raw: bytes | str) -> list[dict[str, Any]
     (canonical), ``price``, optional ``volume_24h`` and optional
     ``venue_event_at`` (the venue's own timestamp, when it sends one).
     """
+    if not isinstance(provider, str) or provider not in STREAM_PROVIDERS:
+        raise ValueError("unknown_stream_source:" + str(provider)[:64])
     if isinstance(raw, bytes):
-        raw = raw.decode("utf-8", errors="replace")
+        if len(raw) > MAX_STREAM_FRAME_BYTES:
+            raise ValueError("invalid_stream_frame")
+        try:
+            raw = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            # Never errors="replace": mangled bytes are not the frame
+            # the venue sent and must not parse into a quote.
+            raise ValueError("invalid_stream_frame") from exc
+    if not isinstance(raw, str) or len(raw) > MAX_STREAM_FRAME_BYTES:
+        raise ValueError("invalid_stream_frame")
     text = raw.strip()
     if not text or text in {"pong", "ping"}:
         return []
     try:
-        message = json.loads(text)
-    except json.JSONDecodeError as exc:
+        message = json.loads(text, object_pairs_hook=_reject_duplicate_keys)
+    except (ValueError, RecursionError) as exc:
         raise ValueError("invalid_stream_frame") from exc
     if not isinstance(message, dict):
         return []
@@ -193,12 +255,11 @@ def parse_stream_message(provider: str, raw: bytes | str) -> list[dict[str, Any]
         data = message.get("data")
         if not isinstance(data, dict) or data.get("e") != "24hrMiniTicker":
             return []
-        symbol = str(data.get("s", "")).strip().upper()
-        if not symbol:
+        if not data.get("s"):
             return []
         return [{
-            "instrument": symbol,
-            "price": _finite(data.get("c")),
+            "instrument": _instrument(data.get("s")),
+            "price": _bounded_price(data.get("c")),
             "volume_24h": _optional_float(data.get("v")),
             "venue_event_at": _venue_ts_ms(data.get("E")),
         }]
@@ -207,26 +268,31 @@ def parse_stream_message(provider: str, raw: bytes | str) -> list[dict[str, Any]
         rows = message.get("data")
         if not isinstance(rows, list):
             return []  # subscribe confirmations and error notices
+        if len(rows) > MAX_STREAM_QUOTES_PER_FRAME:
+            raise ValueError("invalid_stream_frame")
         quotes = []
         for row in rows:
             if not isinstance(row, dict) or not row.get("instId"):
                 continue
+            if not isinstance(row["instId"], str):
+                raise ValueError("invalid_stream_frame")
             quotes.append({
-                "instrument": str(row["instId"]).replace("-", "").upper(),
-                "price": _finite(row.get("last")),
+                "instrument": _instrument(row["instId"].replace("-", "")),
+                "price": _bounded_price(row.get("last")),
                 "volume_24h": _optional_float(row.get("volCcy24h")),
                 "venue_event_at": _venue_ts_ms(row.get("ts")),
             })
         return quotes
 
     if provider == PROVIDER_BYBIT:
-        topic = str(message.get("topic", ""))
+        topic = message.get("topic")
         data = message.get("data")
-        if not topic.startswith("tickers.") or not isinstance(data, dict):
+        if not isinstance(topic, str) or not topic.startswith("tickers.") \
+                or not isinstance(data, dict):
             return []
         return [{
-            "instrument": str(data.get("symbol", "")).strip().upper(),
-            "price": _finite(data.get("lastPrice")),
+            "instrument": _instrument(data.get("symbol")),
+            "price": _bounded_price(data.get("lastPrice")),
             "volume_24h": _optional_float(data.get("volume24h")),
             "venue_event_at": _venue_ts_ms(message.get("ts")),
         }]
@@ -234,11 +300,13 @@ def parse_stream_message(provider: str, raw: bytes | str) -> list[dict[str, Any]
     if provider == PROVIDER_COINBASE:
         if message.get("type") != "ticker":
             return []
-        product = str(message.get("product_id", "")).strip().upper()
-        instrument = product.removesuffix("-USD")
+        product = message.get("product_id")
+        if not isinstance(product, str) or not product.strip().upper().endswith("-USD"):
+            raise ValueError("invalid_stream_frame")
+        instrument = product.strip().upper().removesuffix("-USD")
         return [{
-            "instrument": instrument,
-            "price": _finite(message.get("price")),
+            "instrument": _instrument(instrument),
+            "price": _bounded_price(message.get("price")),
             "volume_24h": _optional_float(message.get("volume_24h")),
             "venue_event_at": _iso_utc(message.get("time")),
         }]
@@ -257,7 +325,11 @@ def _default_connect(url: str):
             "stream_watch_requires_websockets_extra:pip install osiris-quant-api[streams]"
         ) from exc
 
-    return websockets.connect(url, ping_interval=20, ping_timeout=20)
+    return websockets.connect(
+        url, ping_interval=20, ping_timeout=20,
+        open_timeout=10, close_timeout=5,
+        max_size=MAX_STREAM_FRAME_BYTES,
+    )
 
 
 def _with_stream_stamp(
@@ -354,6 +426,8 @@ async def _run_venue(
                         raise ConnectionError("stream_inactive") from exc
                     stats["frames"] += 1
                     received = now_fn()
+                    if received.tzinfo is None:
+                        received = received.replace(tzinfo=timezone.utc)
                     try:
                         quotes = parse_stream_message(provider, raw)
                     except ValueError:
@@ -368,8 +442,15 @@ async def _run_venue(
                             stats["quotes_throttled"] += 1
                             continue
                         last_emit[instrument] = clock()
-                        stats["quotes_emitted"] += 1
                         venue_event_at = quote.get("venue_event_at")
+                        if venue_event_at is not None and (
+                                venue_event_at - received).total_seconds() > 60:
+                            # Future-dated venue stamp: refuse the quote
+                            # instead of stamping an observation from
+                            # the future or silently restamping it.
+                            stats["rejected"] += 1
+                            continue
+                        stats["quotes_emitted"] += 1
                         body = {"price": quote["price"]}
                         if quote.get("volume_24h") is not None:
                             body["volume_24h"] = quote["volume_24h"]
@@ -442,23 +523,46 @@ def run_stream_watch(
     finite. The ingestion kill switch gates every streamed quote exactly
     as it gates polled ones.
     """
-    if not MIN_STREAM_SECONDS <= stream_seconds <= MAX_STREAM_SECONDS:
+    def _bounded_number(value: Any, low: float, high: float) -> bool:
+        return (not isinstance(value, bool)
+                and isinstance(value, (int, float))
+                and math.isfinite(value) and low <= value <= high)
+
+    if not _bounded_number(stream_seconds, MIN_STREAM_SECONDS, MAX_STREAM_SECONDS):
         raise ValueError("invalid_stream_seconds")
-    if not MIN_MESSAGES <= max_messages <= MAX_MESSAGES:
+    if type(max_messages) is not int or not MIN_MESSAGES <= max_messages <= MAX_MESSAGES:
         raise ValueError("invalid_max_messages")
-    if not MIN_EMIT_INTERVAL_SECONDS <= emit_interval_seconds <= MAX_EMIT_INTERVAL_SECONDS:
+    if not _bounded_number(emit_interval_seconds,
+                           MIN_EMIT_INTERVAL_SECONDS, MAX_EMIT_INTERVAL_SECONDS):
         raise ValueError("invalid_emit_interval_seconds")
-    if not MIN_INACTIVITY_SECONDS <= inactivity_seconds <= MAX_INACTIVITY_SECONDS:
+    if not _bounded_number(inactivity_seconds,
+                           MIN_INACTIVITY_SECONDS, MAX_INACTIVITY_SECONDS):
         raise ValueError("invalid_inactivity_seconds")
-    if not 0 <= max_reconnects <= MAX_RECONNECTS_LIMIT:
+    if type(max_reconnects) is not int or not 0 <= max_reconnects <= MAX_RECONNECTS_LIMIT:
         raise ValueError("invalid_max_reconnects")
+    if not _bounded_number(max_age_seconds, 0.001, 86_400.0):
+        raise ValueError("invalid_max_age_seconds")
     watchlist = DEFAULT_STREAM_WATCHLIST if watchlist is None else watchlist
-    if not watchlist:
+    if not isinstance(watchlist, dict) or not watchlist:
         raise ValueError("empty_stream_watchlist")
-    unknown = set(watchlist) - STREAM_PROVIDERS
+    unknown = {key for key in watchlist if key not in STREAM_PROVIDERS}
     if unknown:
-        raise ValueError("unknown_stream_source:" + ",".join(sorted(unknown)))
+        raise ValueError("unknown_stream_source:"
+                         + ",".join(sorted(str(key)[:64] for key in unknown)))
+    for instruments in watchlist.values():
+        # A bare string would iterate as single-character instruments.
+        if (not isinstance(instruments, (tuple, list)) or not instruments
+                or len(instruments) > 100
+                or any(not isinstance(name, str) or not name
+                       or len(name) > 32 for name in instruments)):
+            raise ValueError("invalid_stream_watchlist")
+    if allowed_providers is not None and (
+            isinstance(allowed_providers, str)
+            or not isinstance(allowed_providers, (set, frozenset, list, tuple))):
+        raise ValueError("providers_not_allowlisted")
     providers = set(allowed_providers) if allowed_providers is not None else set(watchlist)
+    if not providers or not providers <= STREAM_PROVIDERS:
+        raise ValueError("providers_not_allowlisted")
 
     async def _gather() -> list[dict[str, Any]]:
         deadline = clock() + stream_seconds
