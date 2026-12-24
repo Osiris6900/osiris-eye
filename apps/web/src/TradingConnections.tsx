@@ -42,7 +42,13 @@ export function TradingConnections({ authorization }: { authorization: string })
     setPending(false); setError(''); setNotice(''); setPreferences(defaults);
     return () => { generation.current += 1; active.current?.abort(); };
   }, [authorization]);
-  useEffect(() => pollWhenVisible(() => setClock(Date.now()), 1000), []);
+  // Tick only while a probe result can expire (60s window).
+  const hasProbe = probe !== null;
+  useEffect(() => {
+    if (!hasProbe) return;
+    setClock(Date.now());
+    return pollWhenVisible(() => setClock(Date.now()), 1000);
+  }, [hasProbe]);
   const current = snapshot?.identity === authorization ? snapshot.state : null;
   const modified = !current || !same(current.preferences, preferences);
   const probeAge = probe ? clock - Date.parse(probe.checkedAt) : Infinity;

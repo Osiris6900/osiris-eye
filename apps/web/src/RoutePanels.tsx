@@ -3,6 +3,7 @@ import {
   amount, authorizationHeader, count, object, rows, textValue, type Row,
 } from './dashboardData';
 import { pollWhenVisible } from './visibility';
+import { withRequestTimeout } from './requestTimeout';
 
 /**
  * Panels for the remaining role-token-compatible GET routes.
@@ -303,21 +304,27 @@ function useRoutePanel<T>(
   useEffect(() => {
     if (!authorization.trim()) { setState({ identity: '', data: null, error: '' }); return; }
     let active = true;
+    let inFlight = false;
     const controller = new AbortController();
     const load = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
-        const response = await fetch(url, {
-          signal: controller.signal, cache: 'no-store',
-          headers: sendAuth ? { Authorization: authorizationHeader(authorization) } : {},
-        });
-        if (response.status === 403) throw new Error('denied');
-        // /health answers 503 with an honest degraded body when the
-        // store is down; that body is data, not an empty state.
-        if (!response.ok && !(degradedBody && response.status === 503)) {
-          throw new Error('unavailable');
-        }
-        const parsed = parse(text ? await response.text() : await response.json());
-        if (!parsed) throw new Error('unavailable');
+        const parsed = await withRequestTimeout(async signal => {
+          const response = await fetch(url, {
+            signal, cache: 'no-store',
+            headers: sendAuth ? { Authorization: authorizationHeader(authorization) } : {},
+          });
+          if (response.status === 403) throw new Error('denied');
+          // /health answers 503 with an honest degraded body when the
+          // store is down; that body is data, not an empty state.
+          if (!response.ok && !(degradedBody && response.status === 503)) {
+            throw new Error('unavailable');
+          }
+          const value = parse(text ? await response.text() : await response.json());
+          if (!value) throw new Error('unavailable');
+          return value;
+        }, 12_000, controller.signal);
         if (active) setState({ identity: authorization, data: parsed, error: '' });
       } catch (error) {
         if (active && !controller.signal.aborted) {
@@ -325,7 +332,7 @@ function useRoutePanel<T>(
             error: error instanceof Error && error.message === 'denied'
               ? 'denied' : 'unavailable' });
         }
-      }
+      } finally { inFlight = false; }
     };
     void load();
     const stopPolling = pollWhenVisible(() => void load(), 30_000);
@@ -388,7 +395,7 @@ export function DedicatedSystemsPanel({ authorization }: { authorization: string
           ['Status', data.status], ['Last run', data.ran_at],
         ]}/>
         <div className="dashboard-table"><table><caption>Dedicated system states</caption>
-          <thead><tr><th>System</th><th>State</th></tr></thead>
+          <thead><tr><th scope="col">System</th><th scope="col">State</th></tr></thead>
           <tbody>{data.systems.map(([id, status]) =>
             <tr key={id}><td>{id}</td><td>{status}</td></tr>)}</tbody>
         </table></div>
@@ -419,7 +426,7 @@ export function DurableStoragePanel({ authorization }: { authorization: string }
       {data.namespaces.length === 0
         ? <p>No durable research entries recorded yet.</p>
         : <div className="dashboard-table"><table><caption>Durable entries by namespace</caption>
-            <thead><tr><th>Namespace</th><th>Entries</th></tr></thead>
+            <thead><tr><th scope="col">Namespace</th><th scope="col">Entries</th></tr></thead>
             <tbody>{data.namespaces.map(([name, n]) =>
               <tr key={name}><td>{name}</td><td>{count(n)}</td></tr>)}</tbody>
           </table></div>}
@@ -445,7 +452,7 @@ export function AttributionPanel({ authorization }: { authorization: string }) {
       {data.fill_count === 0
         ? <p>No paper fills recorded on the canonical ledger yet.</p>
         : <div className="dashboard-table"><table><caption>Attribution by strategy</caption>
-            <thead><tr><th>Strategy</th><th>Fills</th><th>Realized P&L</th><th>Fees</th><th>Slippage</th></tr></thead>
+            <thead><tr><th scope="col">Strategy</th><th scope="col">Fills</th><th scope="col">Realized P&L</th><th scope="col">Fees</th><th scope="col">Slippage</th></tr></thead>
             <tbody>{data.strategies.map(row => <tr key={row.name}>
               <td>{row.name}</td><td>{count(row.fills)}</td><td>{row.realized_pnl}</td>
               <td>{row.fees}</td><td>{row.slippage}</td></tr>)}</tbody>
@@ -475,7 +482,7 @@ export function ExecutionTcaPanel({ authorization }: { authorization: string }) 
       {data.analyzed === 0
         ? <p>No strategy-tagged paper fills analyzed yet. Costs are unknown, not zero.</p>
         : <div className="dashboard-table"><table><caption>Per-order execution costs</caption>
-            <thead><tr><th>Order</th><th>Symbol</th><th>Side</th><th>Strategy</th><th>Status</th><th>Shortfall (bps)</th></tr></thead>
+            <thead><tr><th scope="col">Order</th><th scope="col">Symbol</th><th scope="col">Side</th><th scope="col">Strategy</th><th scope="col">Status</th><th scope="col">Shortfall (bps)</th></tr></thead>
             <tbody>{data.orders.slice(0, 20).map(order =>
               <tr key={String(order.client_order_id)}>
                 <td>{textValue(order.client_order_id)}</td><td>{textValue(order.symbol)}</td>
@@ -523,7 +530,7 @@ export function MetricsPanel({ authorization }: { authorization: string }) {
       {data.requests.length === 0
         ? <p>No request metrics recorded yet.</p>
         : <div className="dashboard-table"><table><caption>Recorded API requests</caption>
-            <thead><tr><th>Component</th><th>Status class</th><th>Requests</th></tr></thead>
+            <thead><tr><th scope="col">Component</th><th scope="col">Status class</th><th scope="col">Requests</th></tr></thead>
             <tbody>{data.requests.map(row =>
               <tr key={`${row.component}-${row.status_class}`}>
                 <td>{row.component}</td><td>{row.status_class}</td><td>{row.total}</td></tr>)}</tbody>
@@ -668,23 +675,26 @@ export function RecordLookupPanel({ authorization }: { authorization: string }) 
     const controller = new AbortController(); pending.current = controller;
     setResult(null); setMessage(''); setLoadingLookup(true);
     try {
-      const response = await fetch(LOOKUP_PATHS[kind](encodeURIComponent(id)), {
-        signal: controller.signal, cache: 'no-store',
-        headers: { Authorization: authorizationHeader(authorization) },
-      });
+      const outcome = await withRequestTimeout(async signal => {
+        const response = await fetch(LOOKUP_PATHS[kind](encodeURIComponent(id)), {
+          signal, cache: 'no-store',
+          headers: { Authorization: authorizationHeader(authorization) },
+        });
+        if (response.status === 403) return { message: 'Access denied for this role.' };
+        if (response.status === 404) {
+          // A recorded absence is not an outage: say which one it is.
+          return { message: kind === 'model-quarantine'
+            ? 'No active quarantine recorded for this model.'
+            : `No ${LOOKUP_LABELS[kind].toLowerCase()} recorded with this ID.` };
+        }
+        if (!response.ok) throw new Error('unavailable');
+        const parsed = parseLookup(kind, id, await response.json());
+        if (!parsed) throw new Error('unavailable');
+        return { parsed };
+      }, 12_000, controller.signal);
       if (current !== generation.current) return;
-      if (response.status === 403) { setMessage('Access denied for this role.'); return; }
-      if (response.status === 404) {
-        // A recorded absence is not an outage: say which one it is.
-        setMessage(kind === 'model-quarantine'
-          ? 'No active quarantine recorded for this model.'
-          : `No ${LOOKUP_LABELS[kind].toLowerCase()} recorded with this ID.`);
-        return;
-      }
-      if (!response.ok) throw new Error('unavailable');
-      const parsed = parseLookup(kind, id, await response.json());
-      if (!parsed) throw new Error('unavailable');
-      if (current === generation.current) setResult(parsed);
+      if (outcome.message) setMessage(outcome.message);
+      else if (outcome.parsed) setResult(outcome.parsed);
     } catch {
       if (current === generation.current && !controller.signal.aborted) {
         setMessage('Record lookup unavailable. Absence is not assumed.');

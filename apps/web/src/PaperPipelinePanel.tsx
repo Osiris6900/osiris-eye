@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { authorizationHeader } from './dashboardData';
 import { pollWhenVisible } from './visibility';
+import { withRequestTimeout } from './requestTimeout';
 
 export type PaperPipelineStatus = {
   mode: 'offline-paper';
@@ -126,12 +127,16 @@ export function PaperPipelinePanel({ authorization = '' }: { authorization?: str
       if (pending) return;
       pending = true;
       try {
-        const response = await fetch('/api/paper/pipeline/status', {
-          signal: controller.signal, cache: 'no-store',
-          headers: { Authorization: authorizationHeader(authorization) },
-        });
-        if (!response.ok) throw new Error('backend unavailable');
-        const data = parsePaperPipelineStatus(await response.json());
+        // Bounded: without a deadline one hung response blocks every
+        // later poll (pending guard) and stale balances stay shown.
+        const data = await withRequestTimeout(async signal => {
+          const response = await fetch('/api/paper/pipeline/status', {
+            signal, cache: 'no-store',
+            headers: { Authorization: authorizationHeader(authorization) },
+          });
+          if (!response.ok) throw new Error('backend unavailable');
+          return parsePaperPipelineStatus(await response.json());
+        }, 12_000, controller.signal);
         if (active) { setStatus(data); setError(''); }
       } catch {
         if (active && !controller.signal.aborted) { setStatus(null); setError('Backend unavailable or authorization required'); }

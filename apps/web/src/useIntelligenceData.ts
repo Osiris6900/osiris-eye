@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { authorizationHeader } from './dashboardData';
 import { pollWhenVisible } from './visibility';
+import { withRequestTimeout } from './requestTimeout';
 
 export interface IntelligenceOverview {
   mode: string;
@@ -37,16 +38,24 @@ export function useIntelligenceData(authorization: string) {
       return;
     }
     let active = true;
+    let inFlight = false;
     const controller = new AbortController();
     const load = async () => {
+      // Never overlap polls: a slow response must not land after (and
+      // overwrite) a newer one, and a hung one times out instead of
+      // leaving the last sentiment reading on screen indefinitely.
+      if (inFlight) return;
+      inFlight = true;
       try {
-        const response = await fetch('/api/v1/intelligence/dashboard/intelligence-overview', {
-          signal: controller.signal, credentials: 'same-origin', cache: 'no-store',
-          headers: { Authorization: authorizationHeader(authorization) },
-        });
-        if (response.status === 403) throw new Error('Access denied for this role.');
-        if (!response.ok) throw new Error('Intelligence API unavailable');
-        const result: IntelligenceOverview = await response.json();
+        const result = await withRequestTimeout(async signal => {
+          const response = await fetch('/api/v1/intelligence/dashboard/intelligence-overview', {
+            signal, credentials: 'same-origin', cache: 'no-store',
+            headers: { Authorization: authorizationHeader(authorization) },
+          });
+          if (response.status === 403) throw new Error('Access denied for this role.');
+          if (!response.ok) throw new Error('Intelligence API unavailable');
+          return await response.json() as IntelligenceOverview;
+        }, 12_000, controller.signal);
         if (active) setState({ identity: authorization, data: result, error: null });
       } catch (err) {
         if (active && !controller.signal.aborted) {
@@ -55,7 +64,7 @@ export function useIntelligenceData(authorization: string) {
             error: err instanceof Error ? err.message : 'Intelligence API unavailable',
           });
         }
-      }
+      } finally { inFlight = false; }
     };
     void load();
     const stopPolling = pollWhenVisible(() => void load(), 15000);

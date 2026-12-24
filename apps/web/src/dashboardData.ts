@@ -226,9 +226,14 @@ export function useDashboard(authorization: string) {
   const [state, setState] = useState<{ identity: string; data: Dashboard | null; error: string; loading: boolean; received: number }>(
     { identity: '', data: null, error: '', loading: false, received: 0 });
   const [now, setNow] = useState(Date.now());
+  // The 1s clock only drives snapshot expiry; ticking it with no data
+  // re-renders the whole workspace every second for nothing.
+  const hasSnapshot = state.data !== null;
   useEffect(() => {
+    if (!hasSnapshot) return;
+    setNow(Date.now());
     return pollWhenVisible(() => setNow(Date.now()), 1000);
-  }, []);
+  }, [hasSnapshot]);
   useEffect(() => {
     if (!authorization.trim()) return;
     let active = true;

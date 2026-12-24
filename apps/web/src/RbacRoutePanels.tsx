@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { authorizationHeader, object, rows, type Row } from './dashboardData';
+import { withRequestTimeout } from './requestTimeout';
 
 /**
  * Dashboard wiring for the 41 formerly shared-token-only GET routes.
@@ -329,17 +330,19 @@ async function fetchRoute(
   spec: RbacRouteSpec, authorization: string, signal: AbortSignal,
 ): Promise<RouteState> {
   try {
-    const response = await fetch(spec.url(), {
-      signal, cache: 'no-store',
-      headers: { Authorization: authorizationHeader(authorization) },
-    });
-    if (response.status === 403) return { kind: 'denied' };
-    if (response.status === 404 && spec.notFoundText) return { kind: 'notfound' };
-    if (!response.ok && !(spec.degradedBody && response.status === 503)) {
-      return { kind: 'unavailable' };
-    }
-    const summary = parseRbacSummary(spec, await response.json());
-    return summary ? { kind: 'ready', summary } : { kind: 'unavailable' };
+    return await withRequestTimeout(async requestSignal => {
+      const response = await fetch(spec.url(), {
+        signal: requestSignal, cache: 'no-store',
+        headers: { Authorization: authorizationHeader(authorization) },
+      });
+      if (response.status === 403) return { kind: 'denied' } as RouteState;
+      if (response.status === 404 && spec.notFoundText) return { kind: 'notfound' } as RouteState;
+      if (!response.ok && !(spec.degradedBody && response.status === 503)) {
+        return { kind: 'unavailable' } as RouteState;
+      }
+      const summary = parseRbacSummary(spec, await response.json());
+      return (summary ? { kind: 'ready', summary } : { kind: 'unavailable' }) as RouteState;
+    }, 12_000, signal);
   } catch {
     return { kind: 'unavailable' };
   }
@@ -366,7 +369,7 @@ function RouteSection({ spec, state }: { spec: RbacRouteSpec; state: RouteState 
         <div className="dashboard-table"><table>
           <caption>{spec.title}</caption>
           <thead><tr>{state.summary.columns.map(col =>
-            <th key={col}>{pretty(col)}</th>)}</tr></thead>
+            <th key={col} scope="col">{pretty(col)}</th>)}</tr></thead>
           <tbody>{state.summary.tableRows.map((row, i) =>
             <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody>
         </table></div>}
@@ -402,11 +405,16 @@ export function RbacGroupPanel({ group, authorization }: {
   const specs = RBAC_ROUTES.filter(spec => spec.group === group);
   const [states, setStates] = useState<Record<string, RouteState>>({});
   const generation = useRef(0);
+  const active = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
     if (!authorization.trim()) { setStates({}); return; }
     const current = ++generation.current;
-    setStates(Object.fromEntries(specs.map(spec => [spec.id, { kind: 'loading' }])));
+    // Superseding a load aborts its requests instead of letting a
+    // whole group of fetches run on behind the new one.
+    active.current?.abort();
     const controller = new AbortController();
+    active.current = controller;
+    setStates(Object.fromEntries(specs.map(spec => [spec.id, { kind: 'loading' }])));
     const results = await Promise.all(specs.map(async spec =>
       [spec.id, await fetchRoute(spec, authorization, controller.signal)] as const));
     if (current === generation.current) setStates(Object.fromEntries(results));
@@ -415,12 +423,13 @@ export function RbacGroupPanel({ group, authorization }: {
   }, [authorization, group]);
   useEffect(() => {
     void load();
-    return () => { generation.current += 1; };
+    return () => { generation.current += 1; active.current?.abort(); };
   }, [load]);
+  const loading = specs.some(spec => (states[spec.id]?.kind ?? 'loading') === 'loading');
   return <section className="panel dashboard-panel" aria-label={GROUP_TITLES[group]}>
     <div className="panel-head"><h2>{GROUP_TITLES[group]}</h2><small>PAPER ONLY</small></div>
     <p className="muted">{GROUP_NOTES[group]}</p>
-    <button type="button" disabled={!authorization.trim()}
+    <button type="button" disabled={!authorization.trim() || loading} aria-busy={loading}
       onClick={() => { void load(); }}>Refresh {GROUP_TITLES[group]}</button>
     {specs.map(spec => <RouteSection key={spec.id} spec={spec}
       state={states[spec.id] ?? { kind: 'loading' }}/>)}

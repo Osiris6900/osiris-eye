@@ -27,8 +27,16 @@ export function parseAngelTrade(data: unknown): AngelTrade | null {
   if (typeof frame !== 'object' || frame === null) return null;
   const { e, s, p, q } = frame as Record<string, unknown>;
   if (e !== 'trade' || s !== 'BTCUSDT') return null;
-  const price = Number(p);
-  const quantity = Number(q);
+  // Binance sends plain decimal strings. Reject coercible non-strings
+  // (Number(true) === 1, Number(null) === 0, Number([]) === 0) and
+  // non-decimal spellings (hex, whitespace, exponents) outright
+  // instead of displaying a fabricated price/quantity.
+  const decimal = (value: unknown): number | null =>
+    typeof value === 'string' && value.length <= 32 &&
+    /^\d+(\.\d+)?$/.test(value) ? Number(value) : null;
+  const price = decimal(p);
+  const quantity = decimal(q);
+  if (price === null || quantity === null) return null;
   if (!Number.isFinite(price) || price <= 0) return null;
   if (!Number.isFinite(quantity) || quantity < 0) return null;
   return { price, quantity };
@@ -66,6 +74,10 @@ function initAngelPage(): void {
       const trade = parseAngelTrade(data);
       if (!trade) return;
       price!.textContent = formatAngelPrice(trade.price);
+      // Recover the status line after a stale period: a fresh trade
+      // must not keep reading "Stale trade feed".
+      connection!.textContent = 'Connected · public trade feed';
+      dot!.style.background = '#22c55e';
       lastTrade = Date.now();
       intensity = Math.min(1, trade.quantity / 2);
     };

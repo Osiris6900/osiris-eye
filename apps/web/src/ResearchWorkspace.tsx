@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import './researchWorkspace.css';
+import { RequestTimeoutError, withRequestTimeout } from './requestTimeout';
 
 type Page = 'Strategy Lab' | 'Backtesting' | 'Reports';
 type Job = { id: string; kind: string; status: string; result: unknown };
@@ -32,19 +33,25 @@ export function ResearchWorkspace({ page, authorization, onAuthorization }: {
     const controller = new AbortController(); pending.current = controller;
     setLoading(true); setError('');
     try {
-      const response = await fetch(`/api${path}`, {
-        method: body === undefined ? 'GET' : 'POST', signal: controller.signal, cache: 'no-store',
-        headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-          ...(authorization.trim() ? { Authorization: /^(Bearer|Session) /.test(authorization.trim()) ? authorization.trim() : `Bearer ${authorization.trim()}` } : {}) },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-      if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? 'Authorization or an MFA session is required.' : `Backend request failed (${response.status}).`);
-      const data: unknown = await response.json();
+      const data: unknown = await withRequestTimeout(async signal => {
+        const response = await fetch(`/api${path}`, {
+          method: body === undefined ? 'GET' : 'POST', signal, cache: 'no-store',
+          headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+            ...(authorization.trim() ? { Authorization: /^(Bearer|Session) /.test(authorization.trim()) ? authorization.trim() : `Bearer ${authorization.trim()}` } : {}) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? 'Authorization or an MFA session is required.' : `Backend request failed (${response.status}).`);
+        return response.json();
+      }, 30_000, controller.signal);
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid backend response.');
       if (generation.current !== current) return null;
       return data as Record<string, unknown>;
     } catch (failure) {
-      if (generation.current === current && !controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Backend unavailable.');
+      if (generation.current === current && !controller.signal.aborted) {
+        setError(failure instanceof RequestTimeoutError
+          ? 'Backend request timed out. Try again.'
+          : failure instanceof Error ? failure.message : 'Backend unavailable.');
+      }
       return null;
     } finally { if (generation.current === current) setLoading(false); }
   }
@@ -73,9 +80,9 @@ export function ResearchWorkspace({ page, authorization, onAuthorization }: {
     setReports(null);
     const data = await request('/control-plane/reports');
     if (!data) return;
-    if (!Array.isArray(data.jobs) || !data.jobs.every(job => job && typeof job.id === 'string' && typeof job.kind === 'string' && typeof job.status === 'string') ||
-      !Array.isArray(data.experiments) || !data.experiments.every(review => review && typeof review.id === 'string' && review.value && typeof review.value.status === 'string') ||
-      !Array.isArray(data.models) || !Array.isArray(data.shadow_runs)) {
+    if (!Array.isArray(data.jobs) || data.jobs.length > 10_000 || !data.jobs.every(job => job && typeof job.id === 'string' && typeof job.kind === 'string' && typeof job.status === 'string') ||
+      !Array.isArray(data.experiments) || data.experiments.length > 10_000 || !data.experiments.every(review => review && typeof review.id === 'string' && review.value && typeof review.value.status === 'string') ||
+      !Array.isArray(data.models) || data.models.length > 10_000 || !Array.isArray(data.shadow_runs) || data.shadow_runs.length > 10_000) {
       setError('Invalid report response.'); return;
     }
     setReports(data as unknown as Reports);

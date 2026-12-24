@@ -6,11 +6,12 @@ function payload(overrides: Record<string, unknown> = {}) {
   const systems = Array.from({ length: 70 }, (_, i) => ({
     id: `system_${i}`, name: `System ${i}`, status: 'foundation',
     health: i === 0 ? 'healthy' : 'unknown',
-    last_run: i === 0 ? '2026-12-23T00:00:00+00:00' : null,
+    last_run: i === 0 ? new Date().toISOString() : null,
   }));
   return {
+    schema: 'osiris.systems_status.v1',
     expected_systems: 70, total_systems: 70, coverage_met: true,
-    generated_at: '2026-12-23T00:00:00+00:00', systems,
+    generated_at: new Date().toISOString(), systems,
     mode: 'paper_only', execution_enabled: false,
     live_trading_authorized: false, ...overrides,
   };
