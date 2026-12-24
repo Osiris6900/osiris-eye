@@ -7,7 +7,10 @@ fold geometry that keeps a backtest honest in the first place:
 * a purge gap between train end and test start (labels that look
   forward overlap the test window otherwise);
 * an embargo after each test window before its data may re-enter
-  training in later folds (rolling mode);
+  training in later folds (rolling mode only: an expanding train
+  window starts at 0 and always contains the embargoed indices, so
+  embargo + expanding is rejected instead of silently ignored while
+  still reporting leakage-free geometry);
 * a leakage audit of the produced folds (train/test disjoint, purge
   honoured, test windows ordered and non-overlapping);
 * train-vs-test score decay, so in-sample brilliance that evaporates
@@ -51,6 +54,11 @@ def plan_walk_forward(n_observations, *, train_size, test_size,
     embargo = _integer(embargo, "embargo", minimum=0)
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
+    if embargo > 0 and mode == "expanding":
+        raise ValueError(
+            "embargo cannot be honoured in expanding mode "
+            "(train window always re-includes embargoed indices); "
+            "use mode='rolling'")
     step = test if step is None else _integer(step, "step", minimum=1)
 
     folds: List[Dict] = []
@@ -82,6 +90,11 @@ def plan_walk_forward(n_observations, *, train_size, test_size,
     violations = []
     previous_test_end = None
     for fold in folds:
+        if embargo > 0 and previous_test_end is not None \
+                and fold["train_start"] < previous_test_end + embargo \
+                and previous_test_end < fold["train_end"]:
+            violations.append(
+                f"fold {fold['fold']}: embargo not honoured")
         if fold["train_end"] > fold["test_start"] - purge:
             violations.append(f"fold {fold['fold']}: purge not honoured")
         if fold["train_start"] < fold["test_end"] \

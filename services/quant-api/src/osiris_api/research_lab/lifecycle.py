@@ -7,9 +7,14 @@ passed shadow run, risk approval, a named approver, and (when the
 requester is known) an approver distinct from the requester.
 
 Versions must be pinned/reproducible: floating aliases (``latest``,
-``main``, ``head`` ...), wildcards, whitespace/control characters and
-over-long values are rejected, so a promotion can never silently point
-at whatever a mutable tag resolves to later. Identifiers echoed into
+``main``, ``head`` ...) anywhere as a token -- ``refs/heads/main``,
+``origin/main``, ``release/latest``, ``v1-latest`` -- branch-ref
+segments (``heads``/``remotes``), wildcard tokens (``v1.x``, ``1.X``),
+malformed separators (``v1/``, ``v1//v2``, trailing ``.``/``-``/``+``),
+whitespace/control characters and over-long values are rejected, so a
+promotion can never silently point at whatever a mutable ref resolves
+to later. A plain label such as ``v1`` stays valid: the registry binds
+it immutably to an artifact digest. Identifiers echoed into
 the audit entry are validated the same way, so a crafted approver or
 version cannot inject lines into audit logs or bloat them; invalid
 values are recorded as ``None`` with the denial reason, never raw.
@@ -38,15 +43,24 @@ _VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-+/]{0,127}$")
 _IDENT_RE = re.compile(r"^[^\s\x00-\x1f\x7f]{1,128}$")
 
 
+_MUTABLE_TOKENS = _FLOATING_ALIASES | {"heads", "remotes", "x"}
+_TOKEN_SPLIT_RE = re.compile(r"[/._\-+]")
+
+
 def is_pinned_version(version) -> bool:
     """True only for an immutable-looking, log-safe version string."""
-    return (
-        isinstance(version, str)
-        and _VERSION_RE.match(version) is not None
-        and version.casefold() not in _FLOATING_ALIASES
-        and "*" not in version
-        and ".." not in version
-    )
+    if not isinstance(version, str) \
+            or _VERSION_RE.match(version) is None \
+            or "*" in version or ".." in version:
+        return False
+    # Empty token == leading/trailing/doubled separator (v1/, v1//v2,
+    # v1., v1-): a malformed ref, not a pinned version.
+    tokens = _TOKEN_SPLIT_RE.split(version.casefold())
+    if any(not token for token in tokens):
+        return False
+    # A floating alias or wildcard as ANY token makes the whole ref
+    # mutable: refs/heads/main, origin/main, v1-latest, v1.x.
+    return not any(token in _MUTABLE_TOKENS for token in tokens)
 
 
 def is_valid_identifier(value) -> bool:

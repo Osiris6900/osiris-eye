@@ -63,8 +63,12 @@ def experiment_id_for(cfg: dict) -> str:
     caller, merging distinct experiments under one immutable ID. IDs for
     already-valid configs are unchanged.
     """
-    if not isinstance(cfg, dict):
-        raise ValueError("config must be a dict")
+    if not isinstance(cfg, dict) or not cfg:
+        # record()/get() already refuse an empty config; minting the
+        # well-known hash-of-{} ID here let a direct caller (or the
+        # promotion route) present a reproducible experiment identity
+        # for a config that can never be recorded.
+        raise ValueError("config must be a non-empty dict")
     return hashlib.sha256(
         json.dumps(_canonical(cfg), sort_keys=True).encode()).hexdigest()
 
