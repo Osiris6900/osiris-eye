@@ -24,3 +24,36 @@ describe('market observation admission', () => {
     expect(validateMarketObservation(observation, { ...policy, trustedSources: [42] as unknown as string[] })).toMatchObject({ accepted: false, reason: 'invalid_input' });
   });
 });
+
+describe('market observation bounds (slice-C)', () => {
+  it('rejects unbounded price, age window and absurd clocks', () => {
+    expect(validateMarketObservation({ ...observation, price: 1e15 + 1 }, policy))
+      .toMatchObject({ accepted: false, reason: 'invalid_numeric_input' });
+    expect(validateMarketObservation({ ...observation, price: 1e308 }, policy))
+      .toMatchObject({ accepted: false });
+    // An effectively infinite freshness window must not admit stale data.
+    expect(validateMarketObservation(observation, { ...policy, maxAgeMs: 1e15 }))
+      .toMatchObject({ accepted: false, reason: 'invalid_numeric_input' });
+    expect(validateMarketObservation(
+      { ...observation, timestampMs: 9e15 }, { ...policy, nowMs: 9e15 }))
+      .toMatchObject({ accepted: false });
+    expect(validateMarketObservation(observation, { ...policy, trustedSources: [] }))
+      .toMatchObject({ accepted: false, reason: 'invalid_input' });
+    expect(validateMarketObservation(observation, {
+      ...policy, trustedSources: Array.from({ length: 65 }, (_, i) => `feed-${i}`),
+    })).toMatchObject({ accepted: false, reason: 'invalid_input' });
+    expect(validateMarketObservation(observation, {
+      ...policy, trustedSources: ['x'.repeat(129)],
+    })).toMatchObject({ accepted: false, reason: 'invalid_input' });
+  });
+  it('returns a copy, not an alias of the caller object', () => {
+    const input = { ...observation };
+    const result = validateMarketObservation(input, policy);
+    expect(result.accepted).toBe(true);
+    if (result.accepted) {
+      input.price = 1;
+      expect(result.observation.price).toBe(24000);
+      expect(result.observation).not.toBe(input);
+    }
+  });
+});
