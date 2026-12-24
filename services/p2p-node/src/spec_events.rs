@@ -193,6 +193,9 @@ impl Signal {
         if !self.magnitude_pct.is_finite()
             || self.symbol.is_empty()
             || self.symbol.len() > 32
+            // Same log-safe charset as MarketEvent/Alert: the symbol
+            // flows into alert messages and node logs.
+            || !self.symbol.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/' | b'.'))
             || self.detail.is_empty()
             || self.detail.len() > 256
             || self.detail.chars().any(char::is_control)
@@ -260,6 +263,16 @@ mod tests {
         assert!(a.validate().is_err());
         a.contributors = vec!["ghost".into()];
         assert!(a.validate().is_err());
+        // Signal symbols get the same log-safe charset as events/alerts.
+        let signal = Signal {
+            source: Source::Oracle,
+            symbol: "BTCUSDT\nforged=1".into(),
+            magnitude_pct: 1.0,
+            detail: "gap".into(),
+            synthetic: false,
+            event_ms: 1,
+        };
+        assert!(signal.validate().is_err());
         // Synthetic alert without the SYNTHETIC label fails closed.
         let s = Alert::new(Severity::Warning, "BTCUSDT", "plain", vec!["oracle".into()], true);
         assert!(s.validate().is_err());

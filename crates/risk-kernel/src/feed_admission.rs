@@ -133,6 +133,12 @@ pub fn admit_feed_print(print: &FeedPrint<'_>, now_us: u64, max_age_us: u64) -> 
             }
         }
         Provenance::LicensedClaim => {
+            // Redistribution is never authorized here (flag stays false),
+            // so claiming it rejects instead of being silently relabelled,
+            // exactly as on the keyless path.
+            if print.redistribution_claim {
+                reasons.push("feed_redistribution_claim_rejected");
+            }
             if !print.licensed_claim {
                 reasons.push("feed_licensed_claim_missing");
             }
@@ -216,6 +222,13 @@ mod tests {
         // Operator claim only: never verified, never redistributable.
         assert!(!verdict.license_verified);
         assert!(!verdict.redistribution_authorized);
+        // A redistribution claim is never silently relabelled, even
+        // with a licensed claim + entitlement reference.
+        print.redistribution_claim = true;
+        let verdict = admit_feed_print(&print, NOW, MAX_AGE);
+        assert!(!verdict.admitted);
+        assert!(verdict.reasons.contains(&"feed_redistribution_claim_rejected"));
+        assert!(!verdict.licensed);
     }
 
     #[test]

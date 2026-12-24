@@ -189,9 +189,14 @@ pub fn verify_promotion(
     ) {
         return Err(PromotionFailure::ArtifactHashMismatch);
     }
-    if ap.expires_us <= ap.issued_us
-        || ap.expires_us - ap.issued_us > MAX_PROMOTION_LIFETIME_US
-    {
+    // Checked subtraction: expires=i64::MAX with a negative issued_us
+    // overflowed (panic in debug, wrap in release) and could slip past
+    // the lifetime bound. Untrusted timestamps must never panic here.
+    let lifetime_ok = ap
+        .expires_us
+        .checked_sub(ap.issued_us)
+        .is_some_and(|lifetime| lifetime > 0 && lifetime <= MAX_PROMOTION_LIFETIME_US);
+    if !lifetime_ok {
         return Err(PromotionFailure::LifetimeInvalid);
     }
     if ap.issued_us > now_us.saturating_add(CLOCK_SKEW_US) {
@@ -288,6 +293,16 @@ mod tests {
         // Over-long lifetime.
         let mut ap = approval(&artifact, "model-author", "independent-reviewer");
         ap.expires_us = ISSUED + MAX_PROMOTION_LIFETIME_US + 1;
+        let sig = sign_promotion(SECRET, &ap).unwrap();
+        ap.signature = &sig;
+        assert_eq!(
+            verify_promotion(SECRET, &ap, &artifact, NOW),
+            Err(PromotionFailure::LifetimeInvalid)
+        );
+        // Extreme timestamps must reject, never overflow/panic.
+        let mut ap = approval(&artifact, "model-author", "independent-reviewer");
+        ap.issued_us = i64::MIN;
+        ap.expires_us = i64::MAX;
         let sig = sign_promotion(SECRET, &ap).unwrap();
         ap.signature = &sig;
         assert_eq!(
