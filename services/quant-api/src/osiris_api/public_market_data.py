@@ -21,10 +21,37 @@ from typing import Any
 
 _ALLOWED_GRANULARITIES = frozenset({60, 300, 900, 3600, 21600, 86400})
 MAX_PUBLIC_RESPONSE_BYTES = 2_097_152
+#: Sanity bounds, not market claims: no keyless spot price or base volume
+#: comes near these, and anything beyond them would overflow downstream
+#: float arithmetic instead of describing a real bar.
+MAX_BAR_PRICE = 1e12
+MAX_BAR_VOLUME = 1e18
+_NUMBER_TEXT = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
+
+
+def _reject_duplicate_keys(pairs: list) -> dict:
+    """``json.loads`` last-wins would let a payload carry two different
+    values for an identity field (symbol echo, code, rate date) and have
+    only the second one checked -- duplicate keys are refused outright."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate_json_key")
+        result[key] = value
+    return result
+
+
+def _loads(raw: bytes, error: str) -> Any:
+    try:
+        return json.loads(raw.decode("utf-8"),
+                          object_pairs_hook=_reject_duplicate_keys)
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise ValueError(error) from exc
 
 
 def _time_range(start: str, end: str) -> tuple[datetime, datetime]:
-    if not isinstance(start, str) or not isinstance(end, str):
+    if (not isinstance(start, str) or not isinstance(end, str)
+            or len(start) > 64 or len(end) > 64):
         raise ValueError("invalid_market_data_time_range")
     try:
         first = datetime.fromisoformat(start.replace("Z", "+00:00"))
@@ -33,10 +60,19 @@ def _time_range(start: str, end: str) -> tuple[datetime, datetime]:
         raise ValueError("invalid_market_data_time_range") from exc
     if first.tzinfo is None or last.tzinfo is None or last <= first:
         raise ValueError("invalid_market_data_time_range")
-    return first.astimezone(timezone.utc), last.astimezone(timezone.utc)
+    first, last = first.astimezone(timezone.utc), last.astimezone(timezone.utc)
+    # Epoch arithmetic downstream assumes a representable window; a
+    # year-0001 or year-9999 range is a caller bug, not history.
+    if not (datetime(1970, 1, 1, tzinfo=timezone.utc) <= first
+            and last <= datetime(2100, 1, 1, tzinfo=timezone.utc)):
+        raise ValueError("invalid_market_data_time_range")
+    return first, last
 
 
 def _get(url: str, *, timeout: float = 8.0) -> bytes:
+    if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout) or not 0 < timeout <= 30):
+        raise ValueError("invalid_http_timeout")
     request = Request(url, headers={
         "Accept": "application/json,text/csv",
         "User-Agent": "Osiris-Eye/0.2 public-market-data",
@@ -55,15 +91,25 @@ def _bar(symbol: str, timestamp: datetime, available_at: str,
          open_price: Any, high: Any, low: Any, close: Any, volume: Any) -> dict[str, Any]:
     if not isinstance(timestamp, datetime) or timestamp.tzinfo is None:
         raise ValueError("invalid_market_data_timestamp")
-    if any(isinstance(value, bool) for value in (open_price, high, low, close, volume)):
-        raise ValueError("invalid_market_data_ohlcv")
+    raw_values = (open_price, high, low, close, volume)
+    # No silent coercion: bools, containers, padded/underscored/inf/nan
+    # text and unbounded digit strings are malformed bars, not numbers.
+    for value in raw_values:
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            raise ValueError("invalid_market_data_ohlcv")
+        if isinstance(value, str) and (
+                len(value) > 64 or not _NUMBER_TEXT.fullmatch(value)):
+            raise ValueError("invalid_market_data_ohlcv")
     try:
-        values = [float(value) for value in (open_price, high, low, close, volume)]
+        values = [float(value) for value in raw_values]
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("invalid_market_data_ohlcv") from exc
     if not all(math.isfinite(value) for value in values):
         raise ValueError("invalid_market_data_ohlcv")
     open_value, high_value, low_value, close_value, volume_value = values
+    if (max(open_value, high_value, low_value, close_value) > MAX_BAR_PRICE
+            or volume_value > MAX_BAR_VOLUME):
+        raise ValueError("invalid_market_data_ohlcv")
     if (min(open_value, high_value, low_value, close_value) <= 0
             or volume_value < 0
             or high_value < max(open_value, close_value, low_value)
@@ -105,13 +151,10 @@ class CoinbasePublicMarketDataAdapter:
             "granularity": self.granularity,
             "start": first.isoformat(), "end": last.isoformat(),
         })
-        try:
-            payload = json.loads(_get(
-                f"https://api.exchange.coinbase.com/products/{product_id}/candles?{query}",
-                timeout=self.timeout_seconds,
-            ).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError("invalid_coinbase_candles_response") from exc
+        payload = _loads(_get(
+            f"https://api.exchange.coinbase.com/products/{product_id}/candles?{query}",
+            timeout=self.timeout_seconds,
+        ), "invalid_coinbase_candles_response")
         if not isinstance(payload, list) or len(payload) > 300:
             raise ValueError("invalid_coinbase_candles_response")
         retrieved_at = datetime.now(timezone.utc)
@@ -130,6 +173,11 @@ class CoinbasePublicMarketDataAdapter:
             except (OverflowError, OSError, ValueError) as exc:
                 raise ValueError("invalid_coinbase_candle_timestamp") from exc
             if timestamp % self.granularity:
+                raise ValueError("invalid_coinbase_candle_timestamp")
+            if opened_at > retrieved_at:
+                # A candle that opens in the future is not market data;
+                # a still-forming current candle stays allowed and is
+                # flagged is_closed=False below.
                 raise ValueError("invalid_coinbase_candle_timestamp")
             bar = _bar(product_id, opened_at, available, open_price, high, low, close, volume)
             # Coinbase documents that responses can contain candles preceding
@@ -177,30 +225,32 @@ class BinancePublicMarketDataAdapter:
             "startTime": int(first.timestamp() * 1000),
             "endTime": int(last.timestamp() * 1000), "limit": 1000,
         })
-        try:
-            payload = json.loads(_get(
-                f"https://api.binance.com/api/v3/klines?{query}",
-                timeout=self.timeout_seconds,
-            ).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError("invalid_binance_klines_response") from exc
+        payload = _loads(_get(
+            f"https://api.binance.com/api/v3/klines?{query}",
+            timeout=self.timeout_seconds,
+        ), "invalid_binance_klines_response")
         if not isinstance(payload, list) or len(payload) > 1000:
             raise ValueError("invalid_binance_klines_response")
-        available = datetime.now(timezone.utc).isoformat()
+        received = datetime.now(timezone.utc)
+        available = received.isoformat()
         bars, seen = [], set()
         for row in payload:
             if not isinstance(row, list) or len(row) != 12:
                 raise ValueError("invalid_binance_kline")
             try:
-                if isinstance(row[0], bool) or not isinstance(row[0], (int, float)):
+                # Integer epoch ms, aligned to the interval, with the
+                # exact close instant: fractional/unaligned/string times
+                # and far-future closes are malformed, not coerced.
+                if (type(row[0]) is not int or type(row[6]) is not int
+                        or row[0] % (interval_seconds * 1000)
+                        or row[6] != row[0] + interval_seconds * 1000 - 1):
                     raise ValueError("invalid_binance_kline_timestamp")
                 timestamp = datetime.fromtimestamp(row[0] / 1000, timezone.utc)
+                if timestamp > received:
+                    raise ValueError("invalid_binance_kline_timestamp")
                 bar = _bar(product, timestamp, available, row[1], row[2],
                            row[3], row[4], row[5])
-                close_time = row[6]
-                if isinstance(close_time, bool) or not isinstance(close_time, (int, float)):
-                    raise ValueError("invalid_binance_kline_timestamp")
-                if close_time < row[0] or timestamp < first or timestamp >= last:
+                if timestamp < first or timestamp >= last:
                     raise ValueError("binance_kline_outside_requested_range")
             except (OverflowError, OSError) as exc:
                 raise ValueError("invalid_binance_kline_timestamp") from exc
@@ -236,11 +286,9 @@ class KrakenPublicMarketDataAdapter:
             raise ValueError("requested_range_exceeds_kraken_limit")
         pair, result_key = self.PRODUCTS[symbol]
         query = urlencode({"pair": pair, "interval": 1, "since": int(first.timestamp())})
-        try:
-            payload = json.loads(_get("https://api.kraken.com/0/public/OHLC?" + query,
-                                      timeout=self.timeout_seconds).decode("utf-8"))
-        except (UnicodeError, ValueError):
-            raise ValueError("invalid_kraken_response") from None
+        payload = _loads(_get("https://api.kraken.com/0/public/OHLC?" + query,
+                              timeout=self.timeout_seconds),
+                         "invalid_kraken_response")
         if (not isinstance(payload, dict) or payload.get("error") != []
                 or not isinstance(payload.get("result"), dict)
                 or set(payload["result"]) != {result_key, "last"}):
@@ -290,6 +338,8 @@ class StooqDailyMarketDataAdapter:
         if not re.fullmatch(r"[a-z0-9.^_-]{1,24}", ticker):
             raise ValueError("invalid_stooq_symbol")
         first, last = _time_range(start, end)
+        if (last - first).total_seconds() > 5000 * 86400:
+            raise ValueError("requested_range_exceeds_stooq_limit")
         query = urlencode({
             "s": ticker, "d1": first.strftime("%Y%m%d"),
             "d2": last.strftime("%Y%m%d"), "i": "d",
@@ -297,17 +347,34 @@ class StooqDailyMarketDataAdapter:
         raw = _get(f"https://stooq.com/q/d/l/?{query}", timeout=self.timeout_seconds)
         try:
             reader = csv.DictReader(io.StringIO(raw.decode("utf-8")))
-            if not reader.fieldnames or not {"Date", "Open", "High", "Low", "Close", "Volume"}.issubset(reader.fieldnames):
+            # Exact header: a duplicated column would let DictReader
+            # last-wins launder which Date/Close was checked, and an
+            # extra column is not the reviewed CSV shape.
+            if (not reader.fieldnames
+                    or len(reader.fieldnames) != 6
+                    or set(reader.fieldnames) != {
+                        "Date", "Open", "High", "Low", "Close", "Volume"}):
                 raise ValueError("invalid_stooq_csv_header")
-            available = datetime.now(timezone.utc).isoformat()
+            received = datetime.now(timezone.utc)
+            available = received.isoformat()
             bars, seen = [], set()
+            rows = 0
             for row in reader:
+                rows += 1
+                if rows > 10000:
+                    raise ValueError("stooq_response_exceeds_limit")
+                if None in row or any(value is None for value in row.values()):
+                    raise ValueError("invalid_stooq_csv_response")
                 day = datetime.strptime(row["Date"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
                 # Never return bars outside the requested window: a row
                 # after `end` is future data relative to the request
                 # (lookahead), whatever the upstream chose to send.
                 if day < first or day >= last:
                     continue
+                if day.date() > received.date():
+                    # Inside the window but dated after today: not an
+                    # observed daily bar, whatever the window asked for.
+                    raise ValueError("invalid_stooq_csv_response")
                 if day in seen:
                     raise ValueError("duplicate_stooq_bar")
                 seen.add(day)
@@ -316,7 +383,16 @@ class StooqDailyMarketDataAdapter:
                 if len(bars) > 5000:
                     raise ValueError("stooq_response_exceeds_limit")
             return sorted(bars, key=lambda bar: bar["event_time"])
-        except (UnicodeDecodeError, KeyError, TypeError) as exc:
+        except (UnicodeDecodeError, KeyError, TypeError, ValueError) as exc:
+            # Preserve the specific fail-closed codes above; map only
+            # raw parse failures (bad date, bad encoding) to the
+            # response error instead of leaking them as crashes.
+            if str(exc) in {
+                    "invalid_stooq_csv_header", "invalid_stooq_csv_response",
+                    "duplicate_stooq_bar", "stooq_response_exceeds_limit",
+                    "invalid_market_data_ohlcv",
+                    "inconsistent_market_data_ohlcv"}:
+                raise
             raise ValueError("invalid_stooq_csv_response") from exc
 
 
@@ -328,10 +404,7 @@ def _check_timeout(timeout_seconds: float) -> None:
 
 
 def _json_get(url: str, *, timeout: float, error: str) -> Any:
-    try:
-        return json.loads(_get(url, timeout=timeout).decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError(error) from exc
+    return _loads(_get(url, timeout=timeout), error)
 
 
 def _pair_symbol(symbol: Any, error: str) -> tuple[str, str, str]:
@@ -355,6 +428,11 @@ def _epoch_bar(symbol: str, epoch_seconds: Any, step_seconds: int,
         closed = opened + timedelta(seconds=step_seconds)
     except (OverflowError, OSError, ValueError) as exc:
         raise ValueError(error) from exc
+    if opened > received:
+        # Future-dated candle: refuse, never present it as observed
+        # data. A still-forming current candle (opened <= received)
+        # remains allowed and is flagged is_closed=False.
+        raise ValueError(error)
     bar = _bar(symbol, opened, available, *ohlcv)
     if opened < first or opened >= last:
         return None
@@ -622,12 +700,15 @@ class FrankfurterEcbDailyMarketDataAdapter:
         payload = _json_get(
             f"https://api.frankfurter.dev/v1/{span}?{query}",
             timeout=self.timeout_seconds, error="invalid_frankfurter_response")
+        amount = payload.get("amount") if isinstance(payload, dict) else None
         if (not isinstance(payload, dict) or payload.get("base") != base
-                or payload.get("amount") != 1.0
+                or isinstance(amount, bool)
+                or not isinstance(amount, (int, float)) or amount != 1.0
                 or not isinstance(payload.get("rates"), dict)
                 or len(payload["rates"]) > 400):
             raise ValueError("invalid_frankfurter_response")
-        available = datetime.now(timezone.utc).isoformat()
+        received = datetime.now(timezone.utc)
+        available = received.isoformat()
         bars, seen = [], set()
         for day_text, rates in payload["rates"].items():
             if not isinstance(rates, dict) or set(rates) != {quote}:
@@ -639,6 +720,8 @@ class FrankfurterEcbDailyMarketDataAdapter:
                 raise ValueError("invalid_frankfurter_response") from exc
             if day < first or day >= last:
                 continue
+            if day.date() > received.date():
+                raise ValueError("invalid_frankfurter_response")
             if day in seen:
                 raise ValueError("duplicate_frankfurter_rate")
             seen.add(day)

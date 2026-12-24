@@ -24,9 +24,15 @@ grants no licence, redistribution right, or live-trading authorization.
 """
 from __future__ import annotations
 
+import math
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+#: A fetch may never block unbounded: ``timeout=None`` would wait forever
+#: on a hung upstream, and a non-finite or oversized timeout is a caller
+#: bug, not a longer leash. Every sanctioned caller already uses 1..30s.
+MAX_TIMEOUT_SECONDS = 30.0
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -68,6 +74,10 @@ def open_https_get(request: Request, timeout: float):
         raise URLError("https_get_required")
     if request.data is not None:
         raise URLError("https_get_required")
+    if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or not 0 < timeout <= MAX_TIMEOUT_SECONDS):
+        raise URLError("https_timeout_unbounded")
     origin = _validated_origin(request.full_url)
     opener = build_opener(ProxyHandler({}), NoRedirect())
     response = opener.open(request, timeout=timeout)
@@ -76,7 +86,12 @@ def open_https_get(request: Request, timeout: float):
         if isinstance(status, int) and 300 <= status < 400:
             raise URLError("https_redirect_refused")
         final_url = response.geturl() if hasattr(response, "geturl") else None
-        if final_url is not None and _validated_origin(final_url) != origin:
+        # Exact URL, not just origin: bytes from a different path on the
+        # same host are not the reviewed endpoint they would be
+        # labelled as.
+        if final_url is not None and (
+                _validated_origin(final_url) != origin
+                or final_url != request.full_url):
             raise URLError("https_redirect_refused")
     except BaseException:
         response.close()
