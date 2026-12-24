@@ -6,6 +6,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 const STREAMS: &[&str] = &["btcusdt", "ethusdt", "solusdt", "bnbusdt"];
+/// Uppercase symbols the subscribed streams may legitimately report.
+/// Anything else is not printed: a server-supplied symbol flowed raw
+/// into stdout, so control characters were terminal/log injection.
+const SYMBOLS: &[&str] = &["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"];
 
 fn trade_fields(message: &str) -> Option<(String, String, u64)> {
     let envelope: Value = serde_json::from_str(message).ok()?;
@@ -17,7 +21,8 @@ fn trade_fields(message: &str) -> Option<(String, String, u64)> {
     let price = trade.get("p")?.as_str()?;
     let exchange_ms = trade.get("T")?.as_u64()?;
     let parsed_price = price.parse::<f64>().ok()?;
-    if symbol.is_empty() || !parsed_price.is_finite() || parsed_price <= 0.0 {
+    if !SYMBOLS.contains(&symbol) || exchange_ms == 0
+        || !parsed_price.is_finite() || parsed_price <= 0.0 {
         return None;
     }
     Some((symbol.to_owned(), price.to_owned(), exchange_ms))
@@ -29,12 +34,18 @@ async fn main() {
     let endpoint = format!("wss://stream.binance.com:9443/stream?streams={streams}");
     let mut retry = 1_u64;
     loop {
-        match connect_async(&endpoint).await {
-            Ok((socket, _)) => {
+        // Bounded connect/read like every sibling observer: a hung
+        // socket previously looked alive forever on stale data.
+        match tokio::time::timeout(Duration::from_secs(15), connect_async(&endpoint)).await {
+            Ok(Ok((socket, _))) => {
                 eprintln!("Connected to public Binance trade stream");
                 retry = 1;
                 let (_, mut incoming) = socket.split();
-                while let Some(result) = incoming.next().await {
+                loop {
+                    let result = match tokio::time::timeout(Duration::from_secs(30), incoming.next()).await {
+                        Ok(Some(result)) => result,
+                        _ => break,
+                    };
                     match result {
                         Ok(Message::Text(text)) => {
                             if let Some((symbol, price, exchange_ms)) = trade_fields(&text) {
@@ -52,7 +63,8 @@ async fn main() {
                     }
                 }
             }
-            Err(error) => eprintln!("Public trade stream unavailable: {error}"),
+            Ok(Err(error)) => eprintln!("Public trade stream unavailable: {error}"),
+            Err(_) => eprintln!("Public trade stream connection timed out"),
         }
         tokio::time::sleep(Duration::from_secs(retry)).await;
         retry = (retry * 2).min(60);
@@ -72,5 +84,9 @@ mod tests {
         assert!(trade_fields("{}").is_none());
         assert!(trade_fields(r#"{"data":{"e":"depthUpdate","s":"BTCUSDT","p":"1","T":1}}"#).is_none());
         assert!(trade_fields(r#"{"data":{"e":"trade","s":"BTCUSDT","p":"NaN","T":1}}"#).is_none());
+        // Unsubscribed / log-injecting symbols and epoch timestamps drop.
+        assert!(trade_fields(r#"{"data":{"e":"trade","s":"DOGEUSDT","p":"1","T":1}}"#).is_none());
+        assert!(trade_fields("{\"data\":{\"e\":\"trade\",\"s\":\"BTCUSDT\\nforged=1\",\"p\":\"1\",\"T\":1}}").is_none());
+        assert!(trade_fields(r#"{"data":{"e":"trade","s":"BTCUSDT","p":"1","T":0}}"#).is_none());
     }
 }

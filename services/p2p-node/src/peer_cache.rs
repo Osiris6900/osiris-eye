@@ -14,6 +14,10 @@ const MAX_PEER_ID_BYTES: usize = 128;
 const MAX_ADDRESSES_PER_PEER: usize = 16;
 const MAX_ADDRESS_BYTES: usize = 512;
 const MAX_SOURCE_BYTES: usize = 32;
+/// Stored `last_seen` may be at most this far ahead of `now` (clock
+/// skew). A future-dated row otherwise stays "recent" forever and
+/// wins newest-first ordering / eviction over honest peers.
+const MAX_FUTURE_SKEW_SECS: u64 = 300;
 const SCHEMA_VERSION: i64 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,8 +88,7 @@ impl PeerCache {
         if !valid_peer_id(peer_id) {
             return Err("invalid cached peer id".into());
         }
-        if source.is_empty() || source.len() > MAX_SOURCE_BYTES
-            || !source.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        if !valid_source(source) {
             return Err("invalid peer cache source".into());
         }
         let fresh = validate_addresses(addresses)?;
@@ -181,7 +184,9 @@ impl PeerCache {
             let source: String = row.get(3)?;
             let Ok(addresses) = decode_addresses(&addresses) else { continue; };
             if addresses.is_empty() || !valid_peer_id(&peer_id) { continue; }
+            if !valid_source(&source) { continue; }
             let Ok(last_seen) = u64::try_from(last_seen) else { continue; };
+            if last_seen > now.saturating_add(MAX_FUTURE_SKEW_SECS) { continue; }
             peers.push(CachedPeer { peer_id, addresses, last_seen, source });
         }
         Ok(peers)
@@ -212,8 +217,11 @@ impl PeerCache {
             let first_seen: i64 = row.get(2)?;
             let last_seen: i64 = row.get(3)?;
             let source: String = row.get(4)?;
+            // Stored rows get the same source charset as remember():
+            // the source is returned to callers/logs, so a tampered
+            // row must not smuggle control characters past open().
             if !valid_peer_id(&peer_id) || first_seen < 0 || last_seen < 0 || first_seen > last_seen
-                || source.is_empty() || source.len() > MAX_SOURCE_BYTES {
+                || !valid_source(&source) {
                 return Err("corrupt peer cache row; refusing to start".into());
             }
             let decoded = decode_addresses(&addresses)?;
@@ -223,6 +231,11 @@ impl PeerCache {
         }
         Ok(())
     }
+}
+
+fn valid_source(source: &str) -> bool {
+    !source.is_empty() && source.len() <= MAX_SOURCE_BYTES
+        && source.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 fn valid_peer_id(peer_id: &str) -> bool {
@@ -402,7 +415,7 @@ mod tests {
             ).unwrap();
         }
         assert_eq!(cache.len().unwrap(), MAX_CACHED_PEERS as usize);
-        let recent = cache.load_recent(MAX_CACHED_PEERS as usize, 10_000, 2_000).unwrap();
+        let recent = cache.load_recent(MAX_CACHED_PEERS as usize, 10_000, 6_000).unwrap();
         assert_eq!(recent.len(), MAX_CACHED_PEERS as usize);
         assert!(recent.iter().all(|peer| peer.last_seen >= 1005));
         cleanup(&path);
@@ -438,6 +451,29 @@ mod tests {
             let connection = rusqlite::Connection::open(&path).unwrap();
             connection.execute(
                 "UPDATE peer_cache SET addresses = 'junk not a multiaddr'", []
+            ).unwrap();
+        }
+        assert!(PeerCache::open(path.clone()).is_err());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn future_dated_and_tampered_source_rows_do_not_load() {
+        let path = temp_path("future");
+        {
+            let mut cache = PeerCache::open(path.clone()).unwrap();
+            cache.remember(&peer_id(10), &[addr(4001)], "dht", 100).unwrap();
+            cache.remember(&peer_id(11), &[addr(4002)], "dht", 100_000).unwrap();
+            // Within skew of now=1000 loads; far-future row does not.
+            let peers = cache.load_recent(10, 10_000, 1_000).unwrap();
+            assert_eq!(peers.len(), 1);
+            assert_eq!(peers[0].peer_id, peer_id(10));
+        }
+        {
+            let connection = rusqlite::Connection::open(&path).unwrap();
+            connection.execute(
+                "UPDATE peer_cache SET source = 'dht\nforged=1' WHERE peer_id = ?1",
+                rusqlite::params![peer_id(10)],
             ).unwrap();
         }
         assert!(PeerCache::open(path.clone()).is_err());
