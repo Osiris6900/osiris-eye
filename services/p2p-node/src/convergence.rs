@@ -266,6 +266,43 @@ impl ReceiptSyncGuard {
                 return Err("invalid_envelope_digest");
             }
         }
+        // The equivocated set must stay bounded like `digests`: a peer
+        // could otherwise poison unbounded invented keys, one page at
+        // a time, growing memory without limit (and pre-blocking
+        // future verified receipts for those keys). Pre-scan the keys
+        // this page would newly poison; if they would exceed capacity
+        // the whole page fails closed with no state change, exactly
+        // like a malformed page. (`record` may still poison a key it
+        // already holds in `digests`, so the set is bounded by twice
+        // capacity overall.)
+        {
+            let mut first_seen: HashMap<(String, String), &str> = HashMap::new();
+            let mut would_poison: HashSet<(String, String)> = HashSet::new();
+            for (recipient, message_id, digest) in remote {
+                let key = (recipient.clone(), message_id.clone());
+                match first_seen.get(&key) {
+                    Some(first) if *first != digest.as_str() => {
+                        would_poison.insert(key);
+                    }
+                    Some(_) => {}
+                    None => {
+                        first_seen.insert(key.clone(), digest.as_str());
+                        if let Some(existing) = self.digests.get(&key) {
+                            if existing != digest {
+                                would_poison.insert(key);
+                            }
+                        }
+                    }
+                }
+            }
+            let new_poisons = would_poison
+                .iter()
+                .filter(|key| !self.equivocated.contains(*key))
+                .count();
+            if self.equivocated.len() + new_poisons > self.capacity {
+                return Err("sync_log_full");
+            }
+        }
         let mut plan = SyncPlan::default();
         // Track the digest first seen per key *within this page*: the
         // same key carrying two different digests in one page is
@@ -366,6 +403,12 @@ impl QuorumFence {
         }
         if epoch < self.epoch {
             return Err("stale_epoch");
+        }
+        if epoch == self.epoch && self.split_brain {
+            // Split brain fences BOTH sides: the incumbent re-claiming
+            // the same epoch must not clear the fence unilaterally.
+            // Only a higher-epoch quorum claim resolves it.
+            return Err("split_brain_fenced");
         }
         if epoch == self.epoch {
             match &self.leader {
@@ -603,6 +646,12 @@ mod tests {
         // Same-epoch second leader: split brain fences the incumbent too.
         assert_eq!(fence.claim("n2", 1, &voters, 1000), Err("split_brain_detected"));
         assert_eq!(fence.check_write("n1", 1, 1000), Err("split_brain_fenced"));
+        // The incumbent cannot clear the fence by re-claiming the
+        // same epoch, and neither can the challenger.
+        assert_eq!(fence.claim("n1", 1, &voters, 1000), Err("split_brain_fenced"));
+        assert_eq!(fence.claim("n2", 1, &voters, 1000), Err("split_brain_fenced"));
+        assert_eq!(fence.check_write("n1", 1, 1000), Err("split_brain_fenced"));
+        assert_eq!(fence.check_write("n2", 1, 1000), Err("split_brain_fenced"));
         // A higher-epoch quorum claim resolves it; stale tokens stay fenced.
         assert_eq!(fence.claim("n2", 2, &voters, 1000), Ok(2));
         assert_eq!(fence.check_write("n1", 1, 1000), Err("not_leader"));
@@ -707,6 +756,32 @@ mod tests {
         assert_eq!(local.record("peer-a", "missing", &fingerprint('b')), Err("receipt_equivocation"));
         assert_eq!(local.record("peer-a", "held", &fingerprint('a')), Err("receipt_equivocation"));
         assert!(local.digest_page(0, 100).is_empty());
+    }
+
+    #[test]
+    fn reconcile_equivocation_poisoning_is_bounded_and_atomic() {
+        // Capacity 2: two invented forked keys fill the poison budget.
+        let mut local = ReceiptSyncGuard::new(2);
+        let fork = |id: &str| {
+            vec![
+                ("peer-a".to_owned(), id.to_owned(), fingerprint('a')),
+                ("peer-a".to_owned(), id.to_owned(), fingerprint('b')),
+            ]
+        };
+        assert_eq!(local.reconcile_page(&fork("x1")).unwrap().equivocated.len(), 1);
+        assert_eq!(local.reconcile_page(&fork("x2")).unwrap().equivocated.len(), 1);
+        // A third poison would exceed capacity: the page fails closed
+        // atomically -- x3 is neither poisoned nor requested, and a
+        // later verified copy of x3 still records normally.
+        assert_eq!(local.reconcile_page(&fork("x3")), Err("sync_log_full"));
+        assert_eq!(
+            local.record("peer-a", "x3", &fingerprint('a')),
+            Ok(SyncOutcome::New)
+        );
+        // Already-poisoned keys stay poisoned and re-reporting them
+        // needs no new budget.
+        assert_eq!(local.record("peer-a", "x1", &fingerprint('a')), Err("receipt_equivocation"));
+        assert_eq!(local.reconcile_page(&fork("x1")).unwrap().equivocated.len(), 1);
     }
 
     #[test]
