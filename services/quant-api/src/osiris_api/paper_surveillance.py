@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from . import paper_execution as ledger
+from .decimal_safety import bounded_decimal
 
 # Every stored state except transient "new" was a submitted order;
 # excluding rejected/expired would dilute the cancel ratio.  A state
@@ -22,6 +23,13 @@ _SUBMIT_STATES = frozenset(
 _MIN_SUBMITS = 3
 _CANCEL_RATIO = Decimal("0.8")
 _BURST_WINDOW = timedelta(seconds=1)
+# Journal-size bounds, checked with COUNT(*) before audit verification or
+# any fetchall: an oversized journal is unavailable, never a clear review
+# computed from a silently truncated prefix.
+_MAX_ORDERS = 200_000
+_MAX_FILLS = 200_000
+_MAX_AUDIT_ROWS = 2_000_000
+_MAX_SYMBOL_LEN = 256
 
 
 def review_paper_journal() -> dict[str, Any]:
@@ -64,6 +72,19 @@ def review_paper_journal() -> dict[str, Any]:
             if account is None:
                 report["reason"] = "account_not_initialized"
                 return report
+            counts = {
+                table: conn.execute(
+                    f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                for table in ("paper_exec_orders", "paper_exec_fills",
+                              "paper_exec_audit")
+            }
+            if counts["paper_exec_orders"] > _MAX_ORDERS \
+                    or counts["paper_exec_fills"] > _MAX_FILLS \
+                    or counts["paper_exec_audit"] > _MAX_AUDIT_ROWS:
+                report["reason"] = "journal_too_large"
+                report["orders_reviewed"] = counts["paper_exec_orders"]
+                report["fills_reviewed"] = counts["paper_exec_fills"]
+                return report
             try:
                 ledger._verify_audit(conn)
             except ValueError:
@@ -73,10 +94,14 @@ def review_paper_journal() -> dict[str, Any]:
                 report["reason"] = "reconciliation_break"
                 return report
             orders = conn.execute(
-                "SELECT client_order_id, symbol, state, created_at FROM paper_exec_orders"
+                "SELECT client_order_id, symbol, state, created_at"
+                " FROM paper_exec_orders LIMIT ?",
+                (_MAX_ORDERS,),
             ).fetchall()
             fills = conn.execute(
-                "SELECT symbol, side, quantity, price FROM paper_exec_fills"
+                "SELECT symbol, side, quantity, price"
+                " FROM paper_exec_fills LIMIT ?",
+                (_MAX_FILLS,),
             ).fetchall()
             head = conn.execute(
                 "SELECT seq, row_hash FROM paper_exec_audit "
@@ -87,6 +112,13 @@ def review_paper_journal() -> dict[str, Any]:
                 report["evidence_audit_head"] = head["row_hash"]
         finally:
             conn.close()
+    if any(not _valid_order(row) for row in orders):
+        # e.g. a BLOB/empty symbol: corrupt evidence is unavailable, and
+        # must never reach sorted() over mixed-type symbols and crash.
+        report["reason"] = "invalid_order_record"
+        report["orders_reviewed"] = len(orders)
+        report["fills_reviewed"] = len(fills)
+        return report
     if any(row["state"] not in _SUBMIT_STATES for row in orders):
         report["reason"] = "unknown_order_state"
         report["orders_reviewed"] = len(orders)
@@ -118,14 +150,28 @@ def review_paper_journal() -> dict[str, Any]:
     return report
 
 
+def _valid_symbol(value) -> bool:
+    return isinstance(value, str) and bool(value.strip()) \
+        and len(value) <= _MAX_SYMBOL_LEN
+
+
+def _valid_order(row) -> bool:
+    return _valid_symbol(row["symbol"]) \
+        and isinstance(row["client_order_id"], str) \
+        and bool(row["client_order_id"].strip()) \
+        and len(row["client_order_id"]) <= _MAX_SYMBOL_LEN
+
+
 def _valid_fill(row) -> bool:
     if row["side"] not in ("BUY", "SELL"):
         return False
-    if not isinstance(row["symbol"], str) or not row["symbol"].strip():
+    if not _valid_symbol(row["symbol"]):
         return False
     try:
-        quantity = Decimal(str(row["quantity"]))
-        price = Decimal(str(row["price"]))
+        # bounded_decimal also rejects huge exponents ("1e100000") that a
+        # plain Decimal parse would accept as corrupt reviewed volume.
+        quantity = bounded_decimal(str(row["quantity"]))
+        price = bounded_decimal(str(row["price"]))
         # Decimal("Infinity") > 0 is True: non-finite fills are corrupt
         # evidence, not reviewed volume.
         return quantity.is_finite() and price.is_finite() \
@@ -177,8 +223,9 @@ def _round_trip_alerts(fills) -> list[dict[str, Any]]:
     for row in fills:
         by_symbol[row["symbol"]].append(row)
     for symbol, rows in sorted(by_symbol.items()):
-        buys = [(row["price"], row["quantity"]) for row in rows if row["side"] == "BUY"]
-        sells = [(row["price"], row["quantity"]) for row in rows if row["side"] == "SELL"]
-        if any(buy in sells for buy in buys):
+        buys = {(row["price"], row["quantity"]) for row in rows if row["side"] == "BUY"}
+        sells = {(row["price"], row["quantity"]) for row in rows if row["side"] == "SELL"}
+        # Set intersection, not a quadratic scan over an unbounded journal.
+        if buys & sells:
             alerts.append({"symbol": symbol, "indicator": "same_price_round_trip"})
     return alerts

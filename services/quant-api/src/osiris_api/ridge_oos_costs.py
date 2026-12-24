@@ -29,6 +29,15 @@ POLICY = {
     "observed_spread": "half_quoted_spread_per_unit_turnover",
 }
 SOURCE_FILES = ("ridge_oos_costs.py", "control_plane/models.py", "control_plane/database.py")
+# Resource bound: fold decisions are test_size rows in production use; a
+# direct caller list larger than this is refused before the cost loop.
+MAX_COST_DECISIONS = 100_000
+_COST_FIELDS = {"prediction", "target", "entry_spread_bps", "exit_spread_bps"}
+# Row fields evaluate_archive carries alongside the cost inputs. Anything
+# else is an unknown field and must not be silently ignored; the known
+# optional fields are type-checked below for the same reason.
+_ROW_FIELDS = {"event_ms", "available_ms", "label_available_ms", "features",
+               "tick_index"}
 
 
 def source_manifest() -> dict:
@@ -122,12 +131,25 @@ def cost_diagnostic(decisions: list[dict], cost_bps: int, *, observed_spread: bo
     """
     if type(cost_bps) is not int or cost_bps not in {0, 10, 25} or type(observed_spread) is not bool:
         raise ValueError("invalid_ridge_cost_policy")
-    if not isinstance(decisions, list) or not decisions:
+    if not isinstance(decisions, list) or not decisions \
+            or len(decisions) > MAX_COST_DECISIONS:
         raise ValueError("ridge_cost_decisions_required")
     previous, gross_equity, net_equity, turnover, fixed_cost, spread_cost = 0, 1.0, 1.0, 0.0, 0.0, 0.0
     for index, decision in enumerate(decisions):
-        if not isinstance(decision, dict):
+        if not isinstance(decision, dict) \
+                or not set(decision) <= _COST_FIELDS | _ROW_FIELDS:
             raise ValueError("invalid_ridge_cost_decision")
+        for stamp in ("event_ms", "available_ms", "label_available_ms",
+                      "tick_index"):
+            if stamp in decision and type(decision[stamp]) is not int:
+                raise ValueError("invalid_ridge_cost_decision")
+        if "features" in decision:
+            features = decision["features"]
+            if not isinstance(features, (list, tuple)) \
+                    or len(features) > 64 or any(
+                        type(value) not in (int, float)
+                        or not math.isfinite(value) for value in features):
+                raise ValueError("invalid_ridge_cost_decision")
         prediction, actual = decision.get("prediction"), decision.get("target")
         entry, exit_spread = decision.get("entry_spread_bps"), decision.get("exit_spread_bps")
         if any(type(value) not in (int, float) or not math.isfinite(value)

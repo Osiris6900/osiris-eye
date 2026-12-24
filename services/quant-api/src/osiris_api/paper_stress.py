@@ -7,11 +7,19 @@ from __future__ import annotations
 
 import hashlib
 import json
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from fractions import Fraction
 from typing import Any
 
 from . import paper_execution as ledger
+from .decimal_safety import bounded_decimal
+
+# Resource bounds: shock scope and book size are refused before any
+# Decimal -> Fraction conversion, so a huge exponent or scope cannot
+# materialize an unbounded rational. Paper-only either way.
+_MAX_SHOCKS = 10_000
+_MAX_SYMBOL_LEN = 128
+_MAX_BOOK_ROWS = 100_000
 
 
 def _loss_limit(loss_limit: object) -> Decimal | None:
@@ -20,8 +28,10 @@ def _loss_limit(loss_limit: object) -> Decimal | None:
     if isinstance(loss_limit, bool) or not isinstance(loss_limit, str):
         raise ValueError("invalid_stress_loss_limit")
     try:
-        number = Decimal(loss_limit)
-    except InvalidOperation as exc:
+        # bounded_decimal caps digits/exponent before Fraction(limit) or
+        # canonical formatting can expand e.g. "1e100000".
+        number = bounded_decimal(loss_limit)
+    except ValueError as exc:
         raise ValueError("invalid_stress_loss_limit") from exc
     if not number.is_finite() or number < 0:
         raise ValueError("invalid_stress_loss_limit")
@@ -81,15 +91,34 @@ def stress_paper_book(as_of: object, shocks: object,
                 report["reason"] = "reconciliation_break"
                 return report
             positions = conn.execute(
-                "SELECT symbol, quantity, average_cost FROM paper_exec_positions ORDER BY symbol"
+                "SELECT symbol, quantity, average_cost FROM paper_exec_positions"
+                " ORDER BY symbol LIMIT ?",
+                (_MAX_BOOK_ROWS + 1,),
             ).fetchall()
-            marks = {
-                row["symbol"]: row
-                for row in conn.execute("SELECT symbol, price, observed_at FROM paper_exec_marks")
-            }
+            mark_rows = conn.execute(
+                "SELECT symbol, price, observed_at FROM paper_exec_marks LIMIT ?",
+                (_MAX_BOOK_ROWS + 1,),
+            ).fetchall()
         finally:
             conn.close()
-    held = [row for row in positions if Decimal(row["quantity"]) != 0]
+    if len(positions) > _MAX_BOOK_ROWS or len(mark_rows) > _MAX_BOOK_ROWS:
+        report["reason"] = "book_too_large"
+        return report
+    marks = {row["symbol"]: row for row in mark_rows}
+    try:
+        held = [
+            row for row in positions
+            if bounded_decimal(str(row["quantity"])) != 0
+        ]
+    except ValueError:
+        # A corrupt stored quantity is unavailable evidence, not a crash
+        # and never a stressed total.
+        report["reason"] = "corrupt_position_record"
+        return report
+    if any(not isinstance(row["symbol"], str) or not row["symbol"].strip()
+           or len(row["symbol"]) > _MAX_SYMBOL_LEN for row in held):
+        report["reason"] = "corrupt_position_record"
+        return report
     _scope(parsed, {row["symbol"] for row in held})
     rows = []
     current = Fraction(0)
@@ -102,9 +131,15 @@ def stress_paper_book(as_of: object, shocks: object,
             report.update(state="incomplete", reason="mark_required",
                           positions=[], held_count=len(held))
             return report
-        qty = Fraction(Decimal(row["quantity"]))
-        average = Fraction(Decimal(row["average_cost"]))
-        price = Fraction(Decimal(mark["price"]))
+        try:
+            qty = Fraction(bounded_decimal(str(row["quantity"])))
+            average = Fraction(bounded_decimal(str(row["average_cost"])))
+            price = Fraction(bounded_decimal(str(mark["price"])))
+        except ValueError:
+            report.update(state="unavailable",
+                          reason="corrupt_position_record",
+                          positions=[], held_count=len(held))
+            return report
         shocked = ledger._finite_decimal(price * (1 + Fraction(shock)))
         if shocked <= 0:
             raise ValueError("invalid_stress_shock")
@@ -137,17 +172,21 @@ def stress_paper_book(as_of: object, shocks: object,
 
 
 def _shocks(shocks: object) -> dict[str, Decimal]:
-    if not isinstance(shocks, dict) or not shocks:
+    if not isinstance(shocks, dict) or not shocks \
+            or len(shocks) > _MAX_SHOCKS:
         raise ValueError("invalid_stress_shocks")
     parsed = {}
     for symbol, value in shocks.items():
-        if not isinstance(symbol, str) or not symbol.strip():
+        if not isinstance(symbol, str) or not symbol.strip() \
+                or len(symbol.strip()) > _MAX_SYMBOL_LEN:
             raise ValueError("invalid_stress_shocks")
         if isinstance(value, bool) or not isinstance(value, str):
             raise ValueError("invalid_stress_shock")
         try:
-            number = Decimal(value)
-        except InvalidOperation as exc:
+            # Cap digits/exponent here: Fraction(shock) downstream must
+            # never see "1e-100000" and build a 100k-digit denominator.
+            number = bounded_decimal(value)
+        except ValueError as exc:
             raise ValueError("invalid_stress_shock") from exc
         if not number.is_finite() or number <= -1 or number > 5:
             raise ValueError("invalid_stress_shock")

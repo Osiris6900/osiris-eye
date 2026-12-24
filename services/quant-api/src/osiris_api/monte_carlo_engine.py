@@ -28,6 +28,9 @@ from ._systems_a_common import PAPER_ONLY, finite, integer, mean, series
 
 _MAX_PATH_PERIODS = 2_000_000
 _MAX_HISTORY = 100_000
+# Beyond this the Student-t is indistinguishable from the gaussian mode;
+# an unbounded df only feeds absurd gamma shapes into the generator.
+_MAX_DEGREES_OF_FREEDOM = 10_000.0
 
 
 def _require_finite_result(value: Any) -> None:
@@ -61,7 +64,11 @@ def evaluate_monte_carlo(payload: Any) -> dict[str, Any]:
                "drawdown_threshold"}
     unknown = set(payload) - allowed
     if unknown:
-        raise ValueError(f"unknown fields: {sorted(unknown)}")
+        # Non-string keys must refuse, not crash sorted() on mixed types.
+        if all(isinstance(key, str) for key in unknown):
+            raise ValueError(f"unknown fields: {sorted(unknown)}")
+        raise ValueError(
+            f"unknown fields: {sorted(repr(key) for key in unknown)}")
     mode = payload.get("mode", "block_bootstrap")
     if mode not in _MODES:
         raise ValueError(f"mode must be one of {_MODES}")
@@ -121,9 +128,10 @@ def evaluate_monte_carlo(payload: Any) -> dict[str, Any]:
         if mode == "student_t":
             df = finite(payload.get("degrees_of_freedom", 5.0),
                         "degrees_of_freedom")
-            if df <= 2.0:
+            if df <= 2.0 or df > _MAX_DEGREES_OF_FREEDOM:
                 raise ValueError("degrees_of_freedom must be > 2 "
-                                 "(finite variance)")
+                                 "(finite variance) and <= "
+                                 f"{int(_MAX_DEGREES_OF_FREEDOM)}")
 
     rng = random.Random(seed)
 
