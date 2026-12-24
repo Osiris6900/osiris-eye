@@ -72,7 +72,19 @@ export function SourceViews({ kind, authorization }: { kind: 'options' | 'news';
                 Array.isArray(payload.contracts) && payload.contracts.length <= 1000 &&
                 payload.contracts.every(contract => {
                   const row = object(contract);
-                  return !!row && label(row.symbol, 128) && label(row.option_type, 32);
+                  if (!row || !label(row.symbol, 128) || !label(row.option_type, 32)) return false;
+                  // A quote with a crossed book (bid above ask), a
+                  // negative strike/bid/ask or negative volume/open
+                  // interest is not a market observation; rendering
+                  // it as one would fabricate a tradable-looking
+                  // price. Reject the snapshot whole, fail-closed.
+                  const quote = (value: unknown) =>
+                    amount(value) !== 'Unavailable' ? Number(value) : NaN;
+                  const strike = quote(row.strike), bid = quote(row.bid), ask = quote(row.ask);
+                  const tally = (value: unknown) =>
+                    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+                  return strike > 0 && bid >= 0 && ask >= bid &&
+                    tally(row.volume) && tally(row.open_interest);
                 }));
             return record.kind === kind && record.entity === requested && record.live_execution === false &&
               label(record.id, 256) && label(record.source, 256) &&
@@ -103,7 +115,7 @@ export function SourceViews({ kind, authorization }: { kind: 'options' | 'news';
     {!loading && data?.status === 'available' && records.length === 0 && <p>No records in this snapshot. The source answered, but recorded nothing for this entity.</p>}
     {data && <p>Query as of: {textValue(data.as_of)} · {records.length} records · {textValue(data.reason, 'Available')}
       {Date.now() - Date.parse(String(data.as_of)) > 15 * 60_000 && <> · <strong>Stale snapshot</strong> — treat as historical, not current.</>}</p>}
-    {records.map((record, i) => {
+    {records.slice(0, 20).map((record, i) => {
       const payload = object(record.payload)!;
       const sourceUrl = kind === 'news' ? safeSourceUrl(payload.url) : null;
       return <article key={textValue(record.id, String(i))} className="source-record">
@@ -117,12 +129,13 @@ export function SourceViews({ kind, authorization }: { kind: 'options' | 'news';
         </> : <>
           <h3>{textValue(payload.underlying)} · Expiry {textValue(payload.expiry)} · {textValue(payload.currency)}</h3>
           <div className="dashboard-table" tabIndex={0} role="region" aria-label="Recorded option quotes table"><table><caption>Recorded option quotes</caption><thead><tr><th scope="col">Contract</th><th scope="col">Type</th><th scope="col">Strike</th><th scope="col">Bid</th><th scope="col">Ask</th><th scope="col">Volume</th><th scope="col">Open interest</th></tr></thead>
-            <tbody>{rows(payload.contracts).slice(0, 100).map((contract, j) => <tr key={j}><td>{textValue(contract.symbol)}</td><td>{textValue(contract.option_type)}</td><td>{amount(contract.strike)}</td><td>{amount(contract.bid)}</td><td>{amount(contract.ask)}</td><td>{count(contract.volume)}</td><td>{count(contract.open_interest)}</td></tr>)}</tbody></table></div>
-          <p>Showing up to 100 contracts from this snapshot. Quotes are historical observations; no order routing is available.</p>
+            <tbody>{rows(payload.contracts).slice(0, 20).map((contract, j) => <tr key={j}><td>{textValue(contract.symbol)}</td><td>{textValue(contract.option_type)}</td><td>{amount(contract.strike)}</td><td>{amount(contract.bid)}</td><td>{amount(contract.ask)}</td><td>{count(contract.volume)}</td><td>{count(contract.open_interest)}</td></tr>)}</tbody></table></div>
+          <p>Showing up to 20 contracts per record from this snapshot{rows(payload.contracts).length > 20 ? <>; {count(rows(payload.contracts).length - 20)} more not shown</> : null}. Quotes are historical observations; no order routing is available.</p>
         </>}
         <p className="muted">Record SHA-256: {textValue(record.record_sha256)}</p>
       </article>;
     })}
+    {records.length > 20 && <p className="muted">Showing first 20 of {count(records.length)} records; {count(records.length - 20)} more not shown.</p>}
     <p className="muted">Source configuration is an operator declaration. A stored record does not prove vendor licensing, data authenticity, sentiment/model approval or permission to trade.</p>
   </section>;
 }
