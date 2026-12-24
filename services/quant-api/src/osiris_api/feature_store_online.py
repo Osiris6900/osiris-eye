@@ -166,7 +166,7 @@ class OnlineFeatureStore:
             "entity": name(entity, "entity"), "feature": fname,
             "value": finite(value, "value"),
             "event_time_ms": event_ms, "ingestion_time_ms": ingest_ms,
-            "source": name(source, "source") if source else definition["source"],
+            "source": name(source, "source") if source is not None else definition["source"],
             "version": definition["version"],
         }
         row["content_hash"] = _row_hash(row)
@@ -206,13 +206,16 @@ class OnlineFeatureStore:
         wanted = [name(f, "feature") for f in features]
         if len(set(wanted)) != len(wanted):
             raise ValueError("features must not contain duplicates")
-        unknown = [f for f in wanted if f not in self._definitions]
+        with self._lock:
+            definitions = {k: dict(v) for k, v in self._definitions.items()}
+            rows_snapshot = list(self._rows)
+        unknown = [f for f in wanted if f not in definitions]
         if unknown:
             raise ValueError(f"unregistered features: {unknown}")
         values: dict[str, Any] = {}
         for fname in wanted:
             candidates = [
-                r for r in self._rows
+                r for r in rows_snapshot
                 if r["entity"] == ent and r["feature"] == fname
                 and r["event_time_ms"] <= as_of and r["ingestion_time_ms"] <= as_of
             ]
@@ -225,7 +228,7 @@ class OnlineFeatureStore:
             latest = max(candidates,
                          key=lambda r: (r["event_time_ms"], r["ingestion_time_ms"]))
             age = as_of - latest["event_time_ms"]
-            ttl = self._definitions[fname]["max_staleness_ms"]
+            ttl = definitions[fname]["max_staleness_ms"]
             stale = None if ttl is None else age > ttl
             if fail_on_missing and stale:
                 raise ValueError(f"stale point-in-time value for {ent}/{fname}")
@@ -242,9 +245,17 @@ class OnlineFeatureStore:
                 "leakage_guard": "event_time_and_ingestion_time_both_lte_as_of"}
 
     def online_latest(self, entity: Any, features: Any, *,
-                      now_ms: Any) -> dict[str, Any]:
-        """Online serving read = point-in-time read at ``now_ms``."""
-        result = self.get_point_in_time(entity, features, as_of_ms=now_ms)
+                      now_ms: Any,
+                      fail_on_missing: bool = False) -> dict[str, Any]:
+        """Online serving read = point-in-time read at ``now_ms``.
+
+        ``fail_on_missing`` must reach the point-in-time read: previously
+        the online path silently dropped it, so a caller asking to fail
+        closed on missing/stale values got a missing value instead.
+        """
+        result = self.get_point_in_time(
+            entity, features, as_of_ms=now_ms,
+            fail_on_missing=fail_on_missing)
         result["serving_mode"] = "online_latest_single_node"
         return result
 
@@ -300,7 +311,9 @@ def evaluate_feature_store(payload: Any) -> dict[str, Any]:
             max_staleness_ms=definition.get("max_staleness_ms"),
             source=definition.get("source", "caller"),
             version=definition.get("version", 1))
-    rows = payload.get("rows") or []
+    rows = payload.get("rows")
+    if rows is None:
+        rows = []
     if not isinstance(rows, (list, tuple)) or len(rows) > 10_000:
         raise ValueError("rows must be a list of at most 10000 objects")
     for row in rows:
@@ -319,5 +332,6 @@ def evaluate_feature_store(payload: Any) -> dict[str, Any]:
         return store.event_time_join(
             payload["events"], features,
             fail_on_missing=payload.get("fail_on_missing", False))
-    return store.online_latest(payload.get("entity"), features,
-                               now_ms=payload.get("as_of_ms"))
+    return store.online_latest(
+        payload.get("entity"), features, now_ms=payload.get("as_of_ms"),
+        fail_on_missing=payload.get("fail_on_missing", False))
