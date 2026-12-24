@@ -163,8 +163,9 @@ def stress_portfolio(payload: Any) -> dict[str, Any]:
         raise ValueError("at most 500 scenarios per evaluation")
     scenarios = [_scenario(s, i, set(positions)) for i, s in enumerate(raw_scenarios)]
     names = [s["name"] for s in scenarios]
-    if len(set(names)) != len(names):
-        raise ValueError("scenario names must be unique")
+    if len({n.casefold() for n in names}) != len(names):
+        # "Crash"/"crash" would make worst_scenario ambiguous.
+        raise ValueError("scenario names must be unique ignoring case")
 
     probabilities = [s["probability"] for s in scenarios]
     if any(p is not None for p in probabilities):

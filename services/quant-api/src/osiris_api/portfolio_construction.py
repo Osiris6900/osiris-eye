@@ -113,7 +113,9 @@ def allocation_preview(
         ):
             raise ValueError("invalid_asset_fields")
         symbol = _name(asset["symbol"], "asset_symbol")
-        if symbol in symbols:
+        if symbol.casefold() in {known.casefold() for known in symbols}:
+            # "AAPL"/"aapl" are one asset; splitting it across two rows
+            # would let each row take its own cap and scenario shock.
             raise ValueError("duplicate_asset_symbol")
         symbols.add(symbol)
         volatility = finite_number(asset["volatility"], "volatility")
@@ -135,7 +137,8 @@ def allocation_preview(
         if not isinstance(scenario, dict) or set(scenario) != {"id", "shocks"}:
             raise ValueError("invalid_scenario_fields")
         scenario_id = _name(scenario["id"], "scenario_id")
-        if scenario_id in scenario_ids:
+        if scenario_id.casefold() in {known.casefold()
+                                      for known in scenario_ids}:
             raise ValueError("duplicate_scenario_id")
         scenario_ids.add(scenario_id)
         shocks = scenario["shocks"]

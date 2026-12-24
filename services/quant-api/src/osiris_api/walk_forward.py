@@ -39,9 +39,12 @@ class ResearchModel(Protocol):
 
 
 def _bounded_exposure(value: Any) -> float:
+    # A model returning True/"0.5" has not produced a measured exposure.
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise WalkForwardRejection("model_exposure_not_numeric")
     try:
         exposure = float(value)
-    except (TypeError, ValueError) as exc:
+    except OverflowError as exc:
         raise WalkForwardRejection("model_exposure_not_numeric") from exc
     if not isfinite(exposure) or not -1.0 <= exposure <= 1.0:
         raise WalkForwardRejection("model_exposure_out_of_bounds")
@@ -122,14 +125,20 @@ def run_walk_forward(
     the next test_size decisions out of sample. Exposure at decision i-1 is
     applied to the return ending at i; turnover is charged cost bps.
     """
-    if not isinstance(train_min, int) or not 4 <= train_min <= MAX_TICKS - 2:
+    if isinstance(train_min, bool) or not isinstance(train_min, int) \
+            or not 4 <= train_min <= MAX_TICKS - 2:
         raise WalkForwardRejection("train_min_out_of_bounds")
-    if not isinstance(test_size, int) or not 2 <= test_size <= MAX_TICKS // 2:
+    if isinstance(test_size, bool) or not isinstance(test_size, int) \
+            or not 2 <= test_size <= MAX_TICKS // 2:
         raise WalkForwardRejection("test_size_out_of_bounds")
     step = step if step is not None else test_size
-    if not isinstance(step, int) or not 1 <= step <= MAX_TICKS // 2:
+    if isinstance(step, bool) or not isinstance(step, int) \
+            or not 1 <= step <= MAX_TICKS // 2:
         raise WalkForwardRejection("step_out_of_bounds")
-    if not isfinite(cost_bps_per_unit_turnover) or not 0 <= cost_bps_per_unit_turnover <= 10_000:
+    if isinstance(cost_bps_per_unit_turnover, bool) \
+            or not isinstance(cost_bps_per_unit_turnover, (int, float)) \
+            or not isfinite(cost_bps_per_unit_turnover) \
+            or not 0 <= cost_bps_per_unit_turnover <= 10_000:
         raise WalkForwardRejection("cost_bps_out_of_bounds")
     if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
         raise WalkForwardRejection("now_missing_timezone")
@@ -137,6 +146,10 @@ def run_walk_forward(
     prepared = _prepare_ticks(ticks, symbol=symbol, now=now)
     prices = _price_series(prepared)
     returns = [prices[i] / prices[i - 1] - 1.0 for i in range(1, len(prices))]
+    if any(not isfinite(r) for r in returns):
+        # e.g. 1e308 / 1e-308 overflowed to inf and would otherwise be
+        # published (and hashed) as a non-finite fold/drift metric.
+        raise WalkForwardRejection("return_not_finite")
     if any(r <= -1.0 for r in returns):
         raise WalkForwardRejection("return_below_minus_100_percent")
     # Decision points align with returns: decision i uses ticks[0..i], its
@@ -174,6 +187,12 @@ def run_walk_forward(
             previous_exposure = exposure
             if (exposure > 0 and returns[decision] > 0) or (exposure < 0 and returns[decision] < 0):
                 hits += 1
+        fold_metrics = (
+            sum(fold_returns), mean(fold_returns),
+            pstdev(fold_returns) if len(fold_returns) > 1 else 0.0,
+            _max_drawdown(fold_returns), fold_turnover, fold_costs)
+        if not all(isfinite(x) for x in fold_metrics):
+            raise WalkForwardRejection("fold_metrics_not_finite")
         folds.append({
             "fold": fold_index,
             "train_points": len(train_ticks),
@@ -233,7 +252,11 @@ def run_walk_forward(
         "execution": "not_simulated",
         "live_trading_authorized": False,
     }
-    canonical = json.dumps(report, sort_keys=True, separators=(",", ":"))
+    try:
+        canonical = json.dumps(report, sort_keys=True,
+                               separators=(",", ":"), allow_nan=False)
+    except ValueError as exc:
+        raise WalkForwardRejection("report_metrics_not_finite") from exc
     report["report_sha256"] = hashlib.sha256(canonical.encode()).hexdigest()
     return report
 
@@ -250,12 +273,29 @@ def governance_record(
     for value, field in ((model_id, "model_id"), (model_version, "model_version")):
         if not isinstance(value, str) or not value.strip() or len(value.strip()) > 128:
             raise WalkForwardRejection(f"{field}_invalid")
-    if report.get("schema") != REPORT_SCHEMA or not isinstance(report.get("report_sha256"), str):
+    if not isinstance(report, Mapping) \
+            or report.get("schema") != REPORT_SCHEMA \
+            or not isinstance(report.get("report_sha256"), str) \
+            or len(report["report_sha256"]) != 64 \
+            or any(c not in "0123456789abcdef"
+                   for c in report["report_sha256"]) \
+            or not isinstance(report.get("data_sha256"), str) \
+            or len(report["data_sha256"]) != 64 \
+            or any(c not in "0123456789abcdef"
+                   for c in report["data_sha256"]) \
+            or not isinstance(report.get("aggregate"), Mapping) \
+            or not isinstance(report.get("drift"), Mapping):
         raise WalkForwardRejection("report_not_validated_walk_forward")
+    if not isinstance(params, Mapping):
+        raise WalkForwardRejection("params_not_json_serializable")
     try:
-        json.dumps(params, sort_keys=True)
-    except (TypeError, ValueError) as exc:
+        # allow_nan=False: NaN/Infinity params are not a reproducible
+        # governance record, however json.dumps would emit them.
+        encoded = json.dumps(params, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError, RecursionError) as exc:
         raise WalkForwardRejection("params_not_json_serializable") from exc
+    if len(encoded) > 65_536:
+        raise WalkForwardRejection("params_too_large")
     return {
         "schema": GOVERNANCE_SCHEMA,
         "model_id": model_id.strip(),
@@ -276,7 +316,10 @@ class MomentumReferenceModel:
     """Small deterministic reference model for tests and sandbox studies."""
 
     def __init__(self, window: int = 4, scale: float = 0.5) -> None:
-        if not 1 <= window <= 256 or not 0 < scale <= 1.0:
+        if isinstance(window, bool) or not isinstance(window, int) \
+                or isinstance(scale, bool) \
+                or not isinstance(scale, (int, float)) \
+                or not 1 <= window <= 256 or not 0 < scale <= 1.0:
             raise WalkForwardRejection("reference_model_config_invalid")
         self._window = window
         self._scale = scale

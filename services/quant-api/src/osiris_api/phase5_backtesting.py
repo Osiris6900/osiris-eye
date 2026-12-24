@@ -8,6 +8,25 @@ from math import isfinite, sqrt
 from statistics import mean, pstdev
 from typing import Any
 
+MAX_ROWS = 100_000
+MAX_ASSETS = 1_000
+MAX_COST_BPS = 10_000.0
+MAX_PERIODS_PER_YEAR = 100_000
+
+
+def _strict_number(value: Any, name: str) -> float:
+    # bool/string coercion via float() is not a measured input.
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number")
+    try:
+        number = float(value)
+    except OverflowError:
+        raise ValueError(f"{name} must be a finite number") from None
+    if not isfinite(number):
+        raise ValueError(f"{name} must be a finite number")
+    return number
+
+
 
 def run_portfolio_backtest(
     asset_returns: list[dict[str, float]],
@@ -22,35 +41,66 @@ def run_portfolio_backtest(
     initial_capital: float = 1_000_000.0,
 ) -> dict[str, Any]:
     """Apply target_weights[t-1] to asset_returns[t]; weights are signed fractions."""
-    if len(asset_returns) != len(target_weights) or len(asset_returns) < 3:
-        raise ValueError("asset_returns and target_weights must have equal length >= 3")
-    if not isinstance(periods_per_year, int) or periods_per_year < 1:
+    if not isinstance(asset_returns, list) or not isinstance(target_weights, list) \
+            or len(asset_returns) != len(target_weights) \
+            or not 3 <= len(asset_returns) <= MAX_ROWS:
+        raise ValueError(
+            "asset_returns and target_weights must have equal length "
+            f"between 3 and {MAX_ROWS}")
+    if isinstance(periods_per_year, bool) \
+            or not isinstance(periods_per_year, int) \
+            or not 1 <= periods_per_year <= MAX_PERIODS_PER_YEAR:
         raise ValueError("periods_per_year must be a positive integer")
-    scalars = [commission_bps, spread_bps, slippage_bps, impact_bps,
-               max_gross_leverage, initial_capital]
-    if not all(isfinite(float(x)) for x in scalars):
-        raise ValueError("costs, leverage and capital must be finite")
-    if any(x < 0 for x in scalars[:5]) or initial_capital <= 0:
-        raise ValueError("costs and leverage must be non-negative; capital must be positive")
+    commission_bps = _strict_number(commission_bps, "commission_bps")
+    spread_bps = _strict_number(spread_bps, "spread_bps")
+    slippage_bps = _strict_number(slippage_bps, "slippage_bps")
+    impact_bps = _strict_number(impact_bps, "impact_bps")
+    max_gross_leverage = _strict_number(max_gross_leverage, "max_gross_leverage")
+    initial_capital = _strict_number(initial_capital, "initial_capital")
+    costs_bps = [commission_bps, spread_bps, slippage_bps, impact_bps]
+    if any(not 0.0 <= x <= MAX_COST_BPS for x in costs_bps) \
+            or max_gross_leverage < 0 or initial_capital <= 0:
+        raise ValueError(
+            "costs must be between 0 and 10000 bps, leverage non-negative; "
+            "capital must be positive")
+    if any(not isinstance(row, dict) for row in asset_returns + target_weights):
+        raise ValueError("every return/weight row must be an object")
 
     assets = set(asset_returns[0])
-    if not assets or any(set(row) != assets for row in asset_returns):
+    if not assets or len(assets) > MAX_ASSETS \
+            or any(not isinstance(a, str) or not a.strip() or len(a) > 128
+                   for a in assets) \
+            or len({a.strip().casefold() for a in assets}) != len(assets):
+        # "A"/"a" (or padded variants) are one asset; as two rows each
+        # could carry its own weight/return and split the exposure.
+        raise ValueError(
+            "asset universe must be bounded with names unique ignoring "
+            "case and padding")
+    if any(set(row) != assets for row in asset_returns):
         raise ValueError("every return row must contain the same non-empty asset universe")
     if any(set(row) != assets for row in target_weights):
         raise ValueError("every weight row must match the return asset universe")
     clean_returns = []
     clean_weights = []
     for row in asset_returns:
-        values = {k: float(v) for k, v in row.items()}
-        if not all(isfinite(v) and v > -1 for v in values.values()):
+        try:
+            values = {k: _strict_number(v, "asset return")
+                      for k, v in row.items()}
+        except ValueError:
+            raise ValueError(
+                "asset returns must be finite and greater than -100%"
+            ) from None
+        if not all(v > -1 for v in values.values()):
             raise ValueError("asset returns must be finite and greater than -100%")
         clean_returns.append(values)
     for row in target_weights:
-        values = {k: float(v) for k, v in row.items()}
-        if not all(isfinite(v) for v in values.values()):
-            raise ValueError("target weights must be finite")
+        try:
+            values = {k: _strict_number(v, "target weight")
+                      for k, v in row.items()}
+        except ValueError:
+            raise ValueError("target weights must be finite") from None
         gross = sum(abs(v) for v in values.values())
-        if gross > max_gross_leverage + 1e-9:
+        if not isfinite(gross) or gross > max_gross_leverage + 1e-9:
             raise ValueError("target gross exposure exceeds max_gross_leverage")
         clean_weights.append(values)
 
@@ -77,15 +127,26 @@ def run_portfolio_backtest(
     max_drawdown = 0.0
     for ret in portfolio_returns:
         equity_curve.append(equity_curve[-1] * (1.0 + ret))
+        if not isfinite(equity_curve[-1]):
+            raise ValueError("equity curve overflowed finite range")
         peak = max(peak, equity_curve[-1])
         max_drawdown = max(max_drawdown, (peak - equity_curve[-1]) / peak)
     years = len(portfolio_returns) / periods_per_year
     total_return = equity_curve[-1] / initial_capital - 1.0
-    cagr = (equity_curve[-1] / initial_capital) ** (1.0 / years) - 1.0 if years else 0.0
-    volatility = pstdev(portfolio_returns) * sqrt(periods_per_year)
-    avg_return = mean(portfolio_returns)
-    sharpe = (avg_return / pstdev(portfolio_returns) * sqrt(periods_per_year)
-              if pstdev(portfolio_returns) > 0 else 0.0)
+    try:
+        cagr = (equity_curve[-1] / initial_capital) ** (1.0 / years) - 1.0 \
+            if years else 0.0
+        volatility = pstdev(portfolio_returns) * sqrt(periods_per_year)
+        avg_return = mean(portfolio_returns)
+        deviation = pstdev(portfolio_returns)
+        sharpe = (avg_return / deviation * sqrt(periods_per_year)
+                  if deviation > 0 else 0.0)
+    except (OverflowError, ValueError):
+        raise ValueError("backtest metrics overflowed finite range") from None
+    if not all(isfinite(x) for x in
+               (total_return, cagr, volatility, sharpe, max_drawdown,
+                sum(turnovers), sum(costs))):
+        raise ValueError("backtest metrics overflowed finite range")
     return {
         "periods": len(portfolio_returns),
         "assets": sorted(assets),
