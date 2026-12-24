@@ -53,12 +53,25 @@ pub mod verified_receipt_bridge;
 #[cfg(not(target_os = "linux"))]
 pub mod verified_receipt_bridge {
     //! The peer-credential bridge is Linux-only. Configuring it elsewhere fails closed.
+    //! This stub must keep method parity with the Linux implementation so
+    //! every binary (including `verified-receipt-bridge`) still compiles on
+    //! Windows/macOS; each method refuses at runtime instead of silently
+    //! downgrading to unauthenticated delivery.
     use crate::delivery_receipt::VerifiedReceiptEvent;
+    use std::path::Path;
     use std::time::Duration;
 
     pub struct VerifiedReceiptBridge;
 
     impl VerifiedReceiptBridge {
+        pub fn open(
+            _socket_path: &Path,
+            _spool_path: &Path,
+            _listener_pid: i32,
+        ) -> Result<Self, String> {
+            Err("linux_peer_credentials_required".into())
+        }
+
         pub fn open_configured(
             _receipts_enabled: bool,
             socket: Option<&str>,
@@ -86,6 +99,28 @@ pub mod verified_receipt_bridge {
 
         pub fn pending_events(&self, _limit: usize) -> Result<Vec<VerifiedReceiptEvent>, String> {
             Err("linux_peer_credentials_required".into())
+        }
+
+        pub fn unacked_count(&self) -> Result<i64, String> {
+            Err("linux_peer_credentials_required".into())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::VerifiedReceiptBridge;
+        use std::path::Path;
+
+        #[test]
+        fn stub_refuses_to_open_without_linux_peer_credentials() {
+            let error = VerifiedReceiptBridge::open(
+                Path::new("/tmp/receipt.sock"),
+                Path::new("/tmp/spool.sqlite3"),
+                42,
+            )
+            .err()
+            .expect("non-Linux bridge must fail closed");
+            assert_eq!(error, "linux_peer_credentials_required");
         }
     }
 }
