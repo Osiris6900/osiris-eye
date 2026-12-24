@@ -247,11 +247,17 @@ def score(records, as_of: str, max_age_seconds: float = 300.0,
         flag(index, "outlier")
 
     missing_sequences = 0
+    duplicate_sequences = 0
     sequence_regressions = 0
     for entries in sequences.values():
         ordered = sorted(entries)
         for (prev_seq, _, prev_time), (seq, index, parsed) in zip(
                 ordered, ordered[1:]):
+            if seq == prev_seq:
+                # One stream position claimed twice: distinct record ids
+                # must not launder a reused sequence number into a pass.
+                duplicate_sequences += 1
+                flag(index, "duplicate_sequence")
             if seq > prev_seq + 1:
                 missing_sequences += seq - prev_seq - 1
                 flag(index, "sequence_gap")
@@ -267,7 +273,8 @@ def score(records, as_of: str, max_age_seconds: float = 300.0,
         missing_provenance == 0 and missing_identity == 0)
     ok = invalid == 0 and stale == 0 and future == 0 \
         and duplicates == 0 and conflicts == 0 \
-        and missing_sequences == 0 and sequence_regressions == 0 \
+        and missing_sequences == 0 and duplicate_sequences == 0 \
+        and sequence_regressions == 0 \
         and not outlier_indexes and provenance_ok
     rejections = [{"index": index, "reasons": sorted(set(reasons[index]))}
                   for index in sorted(reasons)
@@ -281,6 +288,7 @@ def score(records, as_of: str, max_age_seconds: float = 300.0,
             "missing_provenance": missing_provenance,
             "missing_identity": missing_identity,
             "missing_sequences": missing_sequences,
+            "duplicate_sequences": duplicate_sequences,
             "sequence_regressions": sequence_regressions,
             "rejections": rejections,
             "records": total, "live_execution": False,

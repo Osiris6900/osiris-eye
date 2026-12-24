@@ -22,6 +22,32 @@ STAGE_SCHEMA = "osiris.cross_module_stage.v1"
 MAX_EVIDENCE_BYTES = 1_048_576
 
 
+
+def _unique_object(pairs):
+    # Duplicate JSON keys must not launder a failing field into a passing
+    # one (json.loads silently keeps the last value).
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _load_evidence(path):
+    # Bounded read: never materialise an unbounded evidence file.
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_EVIDENCE_BYTES + 1)
+    if len(raw) > MAX_EVIDENCE_BYTES:
+        raise ValueError("evidence file too large")
+    return json.loads(raw, object_pairs_hook=_unique_object,
+                      parse_constant=_reject_constant)
+
+
 def validate(report, root):
     errors = []
     if not isinstance(report, dict):
@@ -84,9 +110,10 @@ def validate(report, root):
             if hashlib.sha256(raw).hexdigest() != digest:
                 errors.append(f"{name}: digest mismatch")
             try:
-                payload = json.loads(raw)
-            except (UnicodeError, ValueError):
-                errors.append(f"{name}: invalid stage JSON")
+                payload = json.loads(raw, object_pairs_hook=_unique_object,
+                                     parse_constant=_reject_constant)
+            except (UnicodeError, ValueError) as exc:
+                errors.append(f"{name}: invalid stage JSON: {exc}")
                 payload = None
             if not isinstance(payload, dict):
                 errors.append(f"{name}: stage evidence must be JSON object")
@@ -130,16 +157,25 @@ def validate(report, root):
     return errors
 
 
-if __name__ == "__main__":
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--evidence-dir", type=Path, required=True)
-    args = parser.parse_args()
-    errors = validate(json.loads(args.manifest.read_text()), args.evidence_dir)
+    args = parser.parse_args(argv)
+    try:
+        errors = validate(_load_evidence(args.manifest), args.evidence_dir)
+    except (OSError, ValueError) as exc:
+        # Malformed/missing manifest fails closed with a JSON verdict,
+        # never a traceback.
+        errors = [f"manifest unreadable: {exc}"]
     print(json.dumps({
         "passed_offline_contract": not errors,
         "t19_gate_accepted": False,
         "external_artifact_provenance_verified": False,
         "errors": errors,
     }, indent=2))
-    raise SystemExit(bool(errors))
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
