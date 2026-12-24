@@ -56,5 +56,20 @@ class GhostConsistencyTests(unittest.TestCase):
         self.assertIn("symbol_mismatch", check(data, now_ms=1300)["errors"])
 
 
+
+    def test_case_and_whitespace_source_splitting_rejected(self):
+        for source in ("public-feed-a", "public-feed-A ", " public-feed-A"):
+            data = fixture()
+            data["observations"][1]["source"] = source
+            self.assertEqual(check(data, now_ms=1300)["status"], "rejected",
+                             source)
+
+    def test_bool_and_laundered_price_rejected(self):
+        for price in (True, " 100", "1_00", "1e999", 100.5):
+            data = fixture()
+            data["observations"][0]["price"] = price
+            self.assertEqual(check(data, now_ms=1300)["status"], "rejected",
+                             price)
+
 if __name__ == "__main__":
     unittest.main()

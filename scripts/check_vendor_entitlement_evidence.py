@@ -7,12 +7,41 @@ from __future__ import annotations
 
 import argparse
 from datetime import date
+import ipaddress
 import json
 import re
 from pathlib import Path
 from urllib.parse import urlparse
 
 SHA = re.compile(r"[0-9a-f]{64}\Z")
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
+
+
+def _is_filler_hex(value) -> bool:
+    """Repeated-block hex (``aaaa…``/``abab…``) is template filler, never
+    a real evidence digest; it must not pass this gate."""
+    return isinstance(value, str) and bool(value) and any(
+        value == (value[:period] * (len(value) // period + 1))[:len(value)]
+        for period in range(1, len(value) // 2 + 1))
+
+
+def _label(value, limit=200):
+    return isinstance(value, str) and 0 < len(value) <= limit \
+        and value == value.strip() \
+        and not any(ord(c) < 32 or ord(c) == 127 for c in value)
+
+
+def _unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(name):
+    raise ValueError(f"non-finite JSON constant: {name}")
 ALLOWED = {"internal_research", "paper_trading", "derived_data", "redistribution"}
 
 
@@ -28,9 +57,16 @@ def validate(record: object, *, as_of: date) -> dict:
     if record["schema"] != "osiris.vendor-entitlement-evidence.v1":
         problems.append("invalid_schema")
     for key in ("vendor", "contract_reference", "reviewer"):
-        if not isinstance(record[key], str) or not record[key].strip() or len(record[key]) > 200:
+        if not _label(record[key]):
             problems.append("invalid_" + key)
+    if _label(record["vendor"]) and _label(record["reviewer"]) \
+            and record["vendor"].casefold() == record["reviewer"].casefold():
+        # The vendor reviewing its own entitlement is not a review.
+        problems.append("reviewer_is_vendor")
     try:
+        if not all(isinstance(record[k], str) and _DATE.fullmatch(record[k])
+                   for k in ("reviewed_on", "expires_on")):
+            raise ValueError("dates must be YYYY-MM-DD")
         reviewed = date.fromisoformat(record["reviewed_on"])
         expires = date.fromisoformat(record["expires_on"])
         if reviewed > as_of or expires < as_of or expires < reviewed:
@@ -43,14 +79,24 @@ def validate(record: object, *, as_of: date) -> dict:
     ):
         problems.append("invalid_permitted_uses")
     instruments = record["instruments"]
-    if not isinstance(instruments, list) or not instruments or any(
-        not isinstance(x, str) or not x.strip() or len(x) > 100 for x in instruments
-    ):
+    if not isinstance(instruments, list) or not 1 <= len(instruments) <= 1000 or any(
+        not _label(x, 100) or any(c.isspace() for c in x) for x in instruments
+    ) or len({x.casefold() for x in instruments
+              if isinstance(x, str)}) != len(instruments):
         problems.append("invalid_instruments")
     url = record["evidence_url"]
     try:
         parsed = urlparse(url) if isinstance(url, str) else None
-        valid_url = (parsed and parsed.scheme == "https" and parsed.hostname
+        host = parsed.hostname if parsed else None
+        try:
+            ip = ipaddress.ip_address(host) if host else None
+        except ValueError:
+            ip = None
+        valid_url = (parsed and parsed.scheme == "https" and host
+                     and host != "localhost" and not host.endswith(".localhost")
+                     and (ip is None or ip.is_global)
+                     and not any(c.isspace() or ord(c) < 32 or ord(c) == 127
+                                 for c in url)
                      and not parsed.username and not parsed.password
                      and len(url) <= 2048 and (parsed.port is None or parsed.port > 0))
     except ValueError:
@@ -58,7 +104,8 @@ def validate(record: object, *, as_of: date) -> dict:
     if not valid_url:
         problems.append("invalid_evidence_url")
     digest = record["evidence_sha256"]
-    if not isinstance(digest, str) or not SHA.fullmatch(digest):
+    if not isinstance(digest, str) or not SHA.fullmatch(digest) \
+            or _is_filler_hex(digest):
         problems.append("invalid_evidence_sha256")
     if type(record["vendor_countersignature_verified"]) is not bool:
         problems.append("invalid_countersignature_flag")
@@ -80,7 +127,10 @@ def main() -> int:
     parser.add_argument("--as-of", type=date.fromisoformat, default=date.today())
     args = parser.parse_args()
     try:
-        result = validate(json.loads(args.record.read_text(encoding="utf-8")), as_of=args.as_of)
+        result = validate(json.loads(args.record.read_text(encoding="utf-8"),
+                                      object_pairs_hook=_unique_object,
+                                      parse_constant=_reject_constant),
+                          as_of=args.as_of)
     except (OSError, ValueError) as exc:
         result = {"metadata_valid": False, "errors": [str(exc)], "t09_accepted": False}
     print(json.dumps(result, sort_keys=True))

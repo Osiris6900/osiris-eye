@@ -9,7 +9,7 @@ import unittest
 from check_paper_failure_matrix import validate
 from run_paper_failure_exercise import run_failure_matrix
 
-SHA = "f" * 40
+SHA = "3f794c12ec28ac91fb16931ff7a30619a239fb9f"
 URL = "https://github.com/Osiris6900/osiris-eye/actions/runs/123456789"
 
 

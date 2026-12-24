@@ -11,6 +11,29 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
+import re
+
+_DECIMAL = re.compile(r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z")
+
+
+def _label(value, limit=128):
+    return isinstance(value, str) and 0 < len(value) <= limit \
+        and value == value.strip() \
+        and not any(ord(c) < 32 or ord(c) == 127 or c.isspace()
+                    for c in value)
+
+
+def _unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(name):
+    raise ValueError(f"non-finite JSON constant: {name}")
 
 
 def check(payload: object, *, now_ms: int, max_age_ms: int = 5000,
@@ -21,7 +44,7 @@ def check(payload: object, *, now_ms: int, max_age_ms: int = 5000,
                 "provider_truth_verified": False, "live_trading_authorized": False}
     if payload["schema"] != "osiris.ghost-public-trade-consistency.v1":
         errors.append("invalid_schema")
-    if not isinstance(payload["symbol"], str) or not payload["symbol"].strip():
+    if not _label(payload["symbol"], 32):
         errors.append("invalid_symbol")
     if type(now_ms) is not int or now_ms < 0 or type(max_age_ms) is not int or not 1 <= max_age_ms <= 60000:
         errors.append("invalid_time_policy")
@@ -40,15 +63,29 @@ def check(payload: object, *, now_ms: int, max_age_ms: int = 5000,
                 errors.append("invalid_observation")
                 continue
             source = obs["source"]
-            if not isinstance(source, str) or not source.strip() or source in sources:
+            # "Binance"/"binance " is one source reporting twice, not two
+            # independent sources agreeing.
+            canonical = source.strip().casefold() \
+                if isinstance(source, str) else None
+            if not _label(source) or canonical in sources:
                 errors.append("duplicate_or_invalid_source")
             else:
-                sources.add(source)
+                sources.add(canonical)
             if obs["symbol"] != payload["symbol"]:
                 errors.append("symbol_mismatch")
+            raw_price = obs["price"]
             try:
-                price = Decimal(obs["price"])
-                if not price.is_finite() or price <= 0:
+                # Decimal(True)==1 and Decimal(" 1_0 ") launder; only a
+                # strict decimal string or a real int is a price.
+                if isinstance(raw_price, bool) or not (
+                        isinstance(raw_price, int)
+                        or (isinstance(raw_price, str)
+                            and len(raw_price) <= 64
+                            and _DECIMAL.fullmatch(raw_price))):
+                    raise ValueError()
+                price = Decimal(raw_price)
+                if not price.is_finite() or price <= 0 \
+                        or price > Decimal("1e18"):
                     raise ValueError()
                 prices.append(price)
             except (InvalidOperation, ValueError, TypeError):
@@ -83,7 +120,10 @@ def main() -> int:
     parser.add_argument("--now-ms", type=int, required=True)
     args = parser.parse_args()
     try:
-        result = check(json.loads(args.fixture.read_text(encoding="utf-8")), now_ms=args.now_ms)
+        result = check(json.loads(args.fixture.read_text(encoding="utf-8"),
+                                   object_pairs_hook=_unique_object,
+                                   parse_constant=_reject_constant),
+                       now_ms=args.now_ms)
     except (OSError, ValueError) as exc:
         result = {"status": "rejected", "errors": [str(exc)],
                   "live_trading_authorized": False}

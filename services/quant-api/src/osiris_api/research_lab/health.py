@@ -51,12 +51,19 @@ def evaluate_health(checks) -> Dict:
             worst = max(worst, 3)
             continue
         name, status = check["name"], check.get("status")
-        if name in seen:
+        if len(name) > 256 or name != name.strip() \
+                or any(ord(c) < 32 or ord(c) == 127 for c in name):
+            detail.append({"name": name, "status": "unknown",
+                           "reason": "malformed_check"})
+            worst = max(worst, 3)
+            continue
+        # "api"/" API" is one check reported twice, not two checks.
+        if name.casefold() in seen:
             detail.append({"name": name, "status": "unknown",
                            "reason": "duplicate_check"})
             worst = max(worst, 3)
             continue
-        seen.add(name)
+        seen.add(name.casefold())
         age, max_age = check.get("age_seconds"), check.get("max_age_seconds")
         fresh = all(_finite(v) for v in (age, max_age)) \
             and 0 <= age <= max_age
@@ -86,8 +93,12 @@ def slo_burn_rate(good, total, target, *, alert_threshold=2.0) -> Dict:
     >= ``alert_threshold`` (default 2x, the usual fast-burn page) alerts.
     No events means no evidence: verdict ``unknown``, never ``ok``.
     """
-    for name, value in (("good", good), ("total", total),
-                        ("target", target),
+    # Event counts are integers: fractional good/total laundered a
+    # ratio with no events behind it.
+    for name, value in (("good", good), ("total", total)):
+        if type(value) is not int or value > 10 ** 15:
+            raise ValueError(f"{name} must be an integer count")
+    for name, value in (("target", target),
                         ("alert_threshold", alert_threshold)):
         if not _finite(value):
             raise ValueError(f"{name} must be a finite number")
