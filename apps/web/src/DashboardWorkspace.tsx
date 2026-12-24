@@ -38,11 +38,11 @@ function PaperAccount({ data }: { data: Dashboard }) {
           empty book: only a real empty array may say "no positions". */}
       {Array.isArray(paper.positions) ? <>
         <p>Open paper positions: {count(paper.positions.length)}</p>
-        <div className="dashboard-table"><table><caption>Canonical positions</caption><thead><tr><th>Symbol</th><th>Quantity</th><th>Average cost</th></tr></thead>
+        <div className="dashboard-table"><table><caption>Canonical positions</caption><thead><tr><th scope="col">Symbol</th><th scope="col">Quantity</th><th scope="col">Average cost</th></tr></thead>
           <tbody>{rows(paper.positions).map((position, i) => <tr key={i}><td>{textValue(position.symbol)}</td><td>{amount(position.quantity)}</td><td>{amount(position.average_cost)}</td></tr>)}</tbody></table></div>
         {paper.positions.length === 0 && <p>No paper positions recorded.</p>}
       </> : <p role="status">Paper positions unavailable in this snapshot. An empty book is not assumed.</p>}
-      {Array.isArray(paper.recent_fills) ? <div className="dashboard-table"><table><caption>Recent paper fills</caption><thead><tr><th>Symbol</th><th>Side</th><th>Quantity</th><th>Price</th></tr></thead>
+      {Array.isArray(paper.recent_fills) ? <div className="dashboard-table"><table><caption>Recent paper fills</caption><thead><tr><th scope="col">Symbol</th><th scope="col">Side</th><th scope="col">Quantity</th><th scope="col">Price</th></tr></thead>
         <tbody>{rows(paper.recent_fills).map((fill, i) => <tr key={i}><td>{textValue(fill.symbol)}</td><td>{textValue(fill.side)}</td><td>{amount(fill.quantity)}</td><td>{amount(fill.price)}</td></tr>)}</tbody></table></div>
         : <p>Recent paper fills unavailable in this snapshot.</p>}
     </>}
@@ -66,7 +66,7 @@ function Portfolio({ data }: { data: Dashboard }) {
         ['Realized P&L', amount(portfolio?.realized_pnl)], ['Fees', amount(portfolio?.fees)],
         ['Unrealized P&L', amount(portfolio?.unrealized_pnl)], ['Price movement', amount(portfolio?.price_movement)],
       ]}/>
-      <div className="dashboard-table"><table><caption>Symbol price movement</caption><thead><tr><th>Symbol</th><th>Realized</th><th>Fees</th><th>Unrealized</th><th>Price movement</th></tr></thead>
+      <div className="dashboard-table"><table><caption>Symbol price movement</caption><thead><tr><th scope="col">Symbol</th><th scope="col">Realized</th><th scope="col">Fees</th><th scope="col">Unrealized</th><th scope="col">Price movement</th></tr></thead>
         <tbody>{symbols.map(row => <tr key={textValue(row.symbol)}><td>{textValue(row.symbol)}</td><td>{amount(row.realized_pnl)}</td><td>{amount(row.fees)}</td><td>{amount(row.unrealized_pnl)}</td><td>{amount(row.price_movement)}</td></tr>)}</tbody></table></div>
       {symbols.length === 0 && <p>No symbol P&amp;L recorded on the reconciled paper book.</p>}
     </>}
@@ -94,7 +94,7 @@ function Feeds({ data }: { data: Dashboard }) {
       ['Suspended feeds', count(data.feeds.suspended_count)], ['Stale quality reviews', count(data.feeds.stale_review_count)],
     ]}/>
     {rows(data.feeds.adapters).map((feed, i) => <p key={i}>{textValue(feed.adapter)} · {feed.suspended === true ? 'Suspended' : feed.suspended === false ? 'Registered' : 'Suspension state unavailable'} · quality review {object(feed.quality_review)?.fresh === true ? 'fresh' : 'stale or unavailable'}</p>)}
-    <div className="dashboard-table"><table><caption>Configured market adapters</caption><thead><tr><th>Provider</th><th>Source mode</th><th>Asset classes</th><th>Request capability</th></tr></thead>
+    <div className="dashboard-table"><table><caption>Configured market adapters</caption><thead><tr><th scope="col">Provider</th><th scope="col">Source mode</th><th scope="col">Asset classes</th><th scope="col">Request capability</th></tr></thead>
       <tbody>{data.providers.map(p => <tr key={p.provider}><td>{p.provider}</td><td>{p.mode}</td><td>{p.supported_asset_classes.join(', ')}</td><td>{p.available ? 'Configured' : 'Unavailable'}</td></tr>)}</tbody></table></div>
     <p className="muted">Adapter configuration does not verify upstream connectivity, real-time coverage or redistribution rights.</p>
   </Panel>;
@@ -116,7 +116,7 @@ function KeylessArchive({ data }: { data: Dashboard }) {
       ]}/>
       {archive.available !== true && <p>No keyless bars archived yet. Expected series are shown as missing, not as data.</p>}
       {archive.chain_verified !== true && <p role="alert">Archive chain is not verified. Its contents are withheld from signals.</p>}
-      <div className="dashboard-table"><table><caption>Keyless archive series</caption><thead><tr><th>Provider</th><th>Symbol</th><th>Bars</th><th>Latest bar (UTC)</th><th>State</th><th>Usable close</th></tr></thead>
+      <div className="dashboard-table"><table><caption>Keyless archive series</caption><thead><tr><th scope="col">Provider</th><th scope="col">Symbol</th><th scope="col">Bars</th><th scope="col">Latest bar (UTC)</th><th scope="col">State</th><th scope="col">Usable close</th></tr></thead>
         <tbody>{series.map((row, i) => <tr key={i}><td>{textValue(row.provider)}</td><td>{textValue(row.symbol)}</td><td>{count(row.bars)}</td><td>{textValue(row.latest_event_time)}</td><td>{row.fresh === true ? 'Fresh' : 'Stale / missing'}</td><td>{usable && row.fresh === true && typeof row.usable_close === 'number' ? String(row.usable_close) : 'Withheld'}</td></tr>)}</tbody></table></div>
       {series.length === 0 && <p>No keyless series reported in this snapshot.</p>}
     </>}
@@ -141,7 +141,7 @@ function Network({ data }: { data: Dashboard }) {
     ]}/>
     {recent ? <>
       <p>Local peer report captured: {new Date(captured).toISOString()}</p>
-      <div className="dashboard-table"><table><caption>Recorded local peer metrics</caption><thead><tr><th>Peer</th><th>Connected at capture</th><th>Verified receipts</th><th>Timeouts</th><th>Disconnects</th></tr></thead>
+      <div className="dashboard-table"><table><caption>Recorded local peer metrics</caption><thead><tr><th scope="col">Peer</th><th scope="col">Connected at capture</th><th scope="col">Verified receipts</th><th scope="col">Timeouts</th><th scope="col">Disconnects</th></tr></thead>
         <tbody>{rows(report.peers).map((peer, i) => <tr key={i}><td>{textValue(peer.peer_id)}</td><td>{typeof peer.connected === 'boolean' ? peer.connected ? 'Yes' : 'No' : 'Unavailable'}</td><td>{count(peer.cryptographically_verified_receipts)}</td><td>{count(peer.unconfirmed_timeouts)}</td><td>{count(peer.disconnects)}</td></tr>)}</tbody></table></div>
     </> : <p>Recent per-peer telemetry unavailable. Stored or uncollected metrics are not shown as current.</p>}
     <p className="muted">Enrollment is not a live peer count. Independent-host connectivity and acceptance remain unverified.</p>
@@ -299,7 +299,7 @@ function MarketBars({ authorization, providers, diagnostic = false, oos = false,
           {bars.length === 1 && <circle cx="20" cy="185" r="4" fill="#35d6ec"/>}
         </svg>
         <p>Chart: last {bars.length} returned bars. History snapshot; refresh manually for a new observation.</p>
-        <div className="dashboard-table"><table><caption>Latest 20 provider bars</caption><thead><tr><th>Time (UTC)</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Volume</th></tr></thead>
+        <div className="dashboard-table"><table><caption>Latest 20 provider bars</caption><thead><tr><th scope="col">Time (UTC)</th><th scope="col">Open</th><th scope="col">High</th><th scope="col">Low</th><th scope="col">Close</th><th scope="col">Volume</th></tr></thead>
           <tbody>{data.bars.slice(-20).map(bar => <tr key={bar.event_time}><td>{bar.event_time}</td><td>{bar.open}</td><td>{bar.high}</td><td>{bar.low}</td><td>{bar.close}</td><td>{bar.volume}</td></tr>)}</tbody></table></div>
       </>}
     </>}

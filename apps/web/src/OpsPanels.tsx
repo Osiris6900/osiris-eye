@@ -200,7 +200,7 @@ export function JobsPanel({ authorization }: { authorization: string }) {
     {!data ? loading('research jobs') : data.length === 0
       ? <p>No research jobs recorded.</p>
       : <div className="dashboard-table"><table><caption>Recent research jobs</caption>
-          <thead><tr><th>Job</th><th>Kind</th><th>Status</th><th>Attempts</th></tr></thead>
+          <thead><tr><th scope="col">Job</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col">Attempts</th></tr></thead>
           <tbody>{data.slice(0, 20).map(job => <tr key={String(job.id)}>
             <td>{textValue(job.id)}</td><td>{textValue(job.kind)}</td>
             <td>{textValue(job.status)}</td><td>{count(job.attempts)}</td></tr>)}</tbody>
@@ -215,7 +215,7 @@ export function ExperimentsPanel({ authorization }: { authorization: string }) {
     {!data ? loading('experiments') : data.length === 0
       ? <p>No experiments recorded.</p>
       : <><div className="dashboard-table"><table><caption>Recorded experiments</caption>
-          <thead><tr><th>Experiment</th><th>Status</th><th>Created</th></tr></thead>
+          <thead><tr><th scope="col">Experiment</th><th scope="col">Status</th><th scope="col">Created</th></tr></thead>
           <tbody>{data.map(row => <tr key={String(row.experiment_id)}>
             <td>{textValue(row.experiment_id)}</td><td>{textValue(row.status)}</td>
             <td>{textValue(row.created_at)}</td></tr>)}</tbody>

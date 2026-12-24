@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { RequestTimeoutError, withRequestTimeout } from './requestTimeout';
 
 export function SecuritySetup({ authorization, onAuthorization }: { authorization: string; onAuthorization: (value: string) => void }) {
   const [seed, setSeed] = useState('');
@@ -30,11 +31,15 @@ export function SecuritySetup({ authorization, onAuthorization }: { authorizatio
     setPending(true); setError(''); setMessage('');
     try {
       const header = /^(Bearer|Session) /.test(authorization.trim()) ? authorization.trim() : `Bearer ${authorization.trim()}`;
-      const response = await fetch(`/api/control-plane/auth/${action}`, { method: 'POST',
-        signal: controller.signal, cache: 'no-store',
-        headers: { Authorization: header, 'Content-Type': 'application/json' }, body: JSON.stringify(action === 'login' ? { code } : {}) });
-      if (!response.ok) throw new Error(`Authentication request failed (${response.status}).`);
-      const result = await response.json();
+      // Bounded: a hung auth request must not leave every control
+      // disabled (pending) with no way to retry.
+      const result = await withRequestTimeout(async signal => {
+        const response = await fetch(`/api/control-plane/auth/${action}`, { method: 'POST',
+          signal, cache: 'no-store',
+          headers: { Authorization: header, 'Content-Type': 'application/json' }, body: JSON.stringify(action === 'login' ? { code } : {}) });
+        if (!response.ok) throw new Error(`Authentication request failed (${response.status}).`);
+        return response.json();
+      }, 15_000, controller.signal);
       if (generation.current !== current || controller.signal.aborted) return;
       const expiresSeconds = typeof result.expires_seconds === 'number'
         && Number.isSafeInteger(result.expires_seconds)
@@ -51,7 +56,7 @@ export function SecuritySetup({ authorization, onAuthorization }: { authorizatio
           setMessage('Authenticator setup key expired. Enroll again for a new key.');
         }, (expiresSeconds ?? 600) * 1000);
       } else if (action === 'login') {
-        if (typeof result.session_token !== 'string' || result.session_token.length < 32) throw new Error('Invalid session response.');
+        if (typeof result.session_token !== 'string' || result.session_token.length < 32 || result.session_token.length > 512 || /\s/.test(result.session_token)) throw new Error('Invalid session response.');
         currentAuthorization.current = `Session ${result.session_token}`;
         const session = currentAuthorization.current;
         onAuthorization(session); setSeed(''); setCode('');
@@ -65,7 +70,11 @@ export function SecuritySetup({ authorization, onAuthorization }: { authorizatio
         }, (expiresSeconds ?? 900) * 1000);
       } else { currentAuthorization.current = ''; onAuthorization(''); setSeed(''); setCode(''); setMessage('Session revoked.'); }
     } catch (failure) {
-      if (generation.current === current && !controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Authentication unavailable.');
+      if (generation.current === current && !controller.signal.aborted) {
+        setError(failure instanceof RequestTimeoutError
+          ? 'Authentication request timed out. Try again.'
+          : failure instanceof Error ? failure.message : 'Authentication unavailable.');
+      }
     } finally { if (generation.current === current) setPending(false); }
   }
   return <section className="panel research-workspace" aria-label="MFA and session settings">

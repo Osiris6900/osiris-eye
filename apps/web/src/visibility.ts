@@ -12,9 +12,12 @@
  * still expires through the existing freshness checks.
  */
 export function pollWhenVisible(callback: () => void, intervalMs: number): () => void {
+  // Fail closed on a bogus interval: setInterval(0/NaN) would spin the
+  // callback (and its fetches) as fast as the browser allows.
+  const interval = Number.isFinite(intervalMs) ? Math.max(1000, intervalMs) : 30_000;
   const timer = setInterval(() => {
     if (document.visibilityState !== 'hidden') callback();
-  }, intervalMs);
+  }, interval);
   const onVisibilityChange = () => {
     if (document.visibilityState === 'visible') callback();
   };

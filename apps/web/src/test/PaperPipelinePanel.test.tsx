@@ -51,7 +51,9 @@ test('missing marks are shown as unavailable rather than zero P&L', async () => 
 
 test('failed refresh removes previous balances and unmount aborts pending work', async () => {
   vi.useFakeTimers();
-  const fetcher = vi.fn().mockResolvedValueOnce(response(status)).mockResolvedValue(response({}, false));
+  const fetcher = vi.fn().mockResolvedValueOnce(response(status))
+    .mockResolvedValueOnce(response({}, false))
+    .mockImplementation(() => new Promise(() => {}));
   vi.stubGlobal('fetch', fetcher);
   const view = render(<PaperPipelinePanel authorization="fixture-token" />);
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
@@ -59,8 +61,11 @@ test('failed refresh removes previous balances and unmount aborts pending work',
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   expect(screen.getByRole('alert')).toHaveTextContent('Backend unavailable');
   expect(screen.queryByRole('group', { name: 'Paper execution ledger' })).not.toBeInTheDocument();
+  // A third poll hangs; unmount must abort that pending request.
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(fetcher).toHaveBeenCalledTimes(3);
   view.unmount();
-  expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true);
+  expect(fetcher.mock.calls[2][1].signal.aborted).toBe(true);
 });
 
 test('rejects truthy non-boolean reconciliation and live flags instead of showing balances', async () => {
