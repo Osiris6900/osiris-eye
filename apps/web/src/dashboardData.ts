@@ -25,7 +25,11 @@ export function rows(value: unknown): Row[] {
   return Array.isArray(value) ? value.flatMap(item => object(item) ? [item as Row] : []) : [];
 }
 export function textValue(value: unknown, fallback = 'Unavailable'): string {
-  return typeof value === 'string' && value.trim() ? value : fallback;
+  // Display text is bounded: an unbounded backend string (titles, ids,
+  // summaries inside a multi-MiB body) must not become an unbounded DOM
+  // node. Over-long values are unavailable, never silently truncated
+  // into a different-looking label.
+  return typeof value === 'string' && value.trim() && value.length <= 2000 ? value : fallback;
 }
 export function amount(value: unknown): string {
   // Preserve the canonical ledger's decimal precision; reject coercions/NaN/Infinity.
@@ -50,13 +54,17 @@ export function authorizationHeader(value: string): string {
   // fetch instead of being sent as a malformed/smuggled header; the
   // caller surfaces it as an unavailable/invalid authorization.
   const trimmed = typeof value === 'string' ? value.trim() : '';
-  const match = /^(Bearer|Session) (\S+)$/.exec(trimmed);
-  if (match) return `${match[1]} ${match[2]}`;
-  if (!trimmed || trimmed === 'Bearer' || trimmed === 'Session' ||
-      /\s/.test(trimmed) || trimmed.length > 4096) {
+  // The credential cap applies with and without a scheme prefix, and
+  // the credential itself must be printable ASCII: control/non-ASCII
+  // bytes are not a header value fetch can send, so reject them here
+  // instead of surfacing as a misleading backend failure.
+  const credential = /^(?:Bearer|Session) (\S+)$/.exec(trimmed)?.[1] ?? trimmed;
+  if (!credential || credential === 'Bearer' || credential === 'Session' ||
+      credential.length > 4096 || !/^[\x21-\x7e]+$/.test(credential)) {
     throw new Error('Invalid authorization.');
   }
-  return `Bearer ${trimmed}`;
+  const scheme = trimmed.startsWith('Session ') ? 'Session' : 'Bearer';
+  return `${scheme} ${credential}`;
 }
 function instant(value: unknown): number {
   return typeof value === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;

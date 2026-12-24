@@ -91,9 +91,29 @@ export function ResearchWorkspace({ page, authorization, onAuthorization }: {
     setReports(null);
     const data = await request('/control-plane/reports');
     if (!data) return;
-    if (!Array.isArray(data.jobs) || data.jobs.length > 10_000 || !data.jobs.every(job => job && typeof job.id === 'string' && typeof job.kind === 'string' && typeof job.status === 'string') ||
-      !Array.isArray(data.experiments) || data.experiments.length > 10_000 || !data.experiments.every(review => review && typeof review.id === 'string' && review.value && typeof review.value.status === 'string') ||
-      !Array.isArray(data.models) || data.models.length > 10_000 || !Array.isArray(data.shadow_runs) || data.shadow_runs.length > 10_000) {
+    // Bounded, unique rows and a known role: duplicate ids collide as
+    // React keys and can hide a second job/review behind the first,
+    // unbounded labels render as unbounded DOM, and an unknown role
+    // must never be the basis for showing Approve controls.
+    const label = (value: unknown) =>
+      typeof value === 'string' && value.trim().length > 0 && value.length <= 200;
+    const jobIds = Array.isArray(data.jobs) ? data.jobs.map(job => job?.id) : [];
+    const reviewIds = Array.isArray(data.experiments)
+      ? data.experiments.map(review => review?.id) : [];
+    if (!['viewer', 'analyst', 'risk_officer', 'operator', 'security_admin'].includes(String(data.role)) ||
+      !Array.isArray(data.jobs) || data.jobs.length > 10_000 ||
+      new Set(jobIds).size !== jobIds.length ||
+      !data.jobs.every(job => job && label(job.id) && label(job.kind) && label(job.status)) ||
+      !Array.isArray(data.experiments) || data.experiments.length > 10_000 ||
+      new Set(reviewIds).size !== reviewIds.length ||
+      !data.experiments.every(review => review && label(review.id) && review.value &&
+        label(review.value.tool) && label(review.value.status)) ||
+      !Array.isArray(data.models) || data.models.length > 10_000 ||
+      !data.models.every(model => label(model) ||
+        (!!model && typeof model === 'object' && !Array.isArray(model))) ||
+      !Array.isArray(data.shadow_runs) || data.shadow_runs.length > 10_000 ||
+      !data.shadow_runs.every(run => label(run) ||
+        (!!run && typeof run === 'object' && !Array.isArray(run)))) {
       setError('Invalid report response.'); return;
     }
     setReports(data as unknown as Reports);

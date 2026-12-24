@@ -18,6 +18,17 @@ const label = (value: unknown): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= 200;
 const nonNegativeInt = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+// Timezone-stamped, bounded, not future: a timezone-less or future
+// stamp is not point-in-time evidence for a recorded event.
+const instant = (value: unknown): number =>
+  typeof value === 'string' && value.length <= 64 &&
+  /(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;
+const pastInstant = (value: unknown): boolean => {
+  const stamp = instant(value);
+  return Number.isFinite(stamp) && stamp <= Date.now() + 5000;
+};
+const unique = (values: unknown[]): boolean =>
+  new Set(values).size === values.length;
 
 export type ControlPlaneStatus = {
   role: string; storage: string; recent_job_count: number;
@@ -46,11 +57,15 @@ export function parseIncidentStatus(value: unknown): IncidentStatus | null {
       !Array.isArray(data.clock_decisions) || data.clock_decisions.length > 1000) return null;
   const incidents = rows(data.open_incidents);
   if (incidents.length !== data.open_incidents.length ||
+      !unique(incidents.map(row => row.incident_id)) ||
+      !unique(data.quarantined_peers) ||
       !incidents.every(row => label(row.incident_id) && label(row.severity) &&
         label(row.source) && typeof row.summary === 'string' &&
+        row.summary.length <= 1000 &&
         typeof row.kill_latched === 'boolean')) return null;
   const clocks = rows(data.clock_decisions);
   if (clocks.length !== data.clock_decisions.length ||
+      !unique(clocks.map(row => row.peer_id)) ||
       !clocks.every(row => label(row.peer_id) && typeof row.admitted === 'boolean' &&
         row.time_source_authenticated === false && row.independent_host_verified === false)) return null;
   return {
@@ -63,7 +78,7 @@ export function parseJobs(value: unknown): Row[] | null {
   const data = object(value);
   if (!data || !Array.isArray(data.jobs) || data.jobs.length > 100) return null;
   const jobs = rows(data.jobs);
-  if (jobs.length !== data.jobs.length ||
+  if (jobs.length !== data.jobs.length || !unique(jobs.map(job => job.id)) ||
       !jobs.every(job => label(job.id) && label(job.kind) && label(job.status) &&
         nonNegativeInt(job.attempts))) return null;
   return jobs;
@@ -74,8 +89,9 @@ export function parseExperiments(value: unknown): Row[] | null {
   if (!data || !Array.isArray(data.experiments) || data.experiments.length > 100) return null;
   const experiments = rows(data.experiments);
   if (experiments.length !== data.experiments.length ||
+      !unique(experiments.map(row => row.experiment_id)) ||
       !experiments.every(row => label(row.experiment_id) && label(row.status) &&
-        label(row.created_at) && row.live_execution === false &&
+        pastInstant(row.created_at) && row.live_execution === false &&
         row.deployment_authorized === false)) return null;
   return experiments;
 }
@@ -97,13 +113,22 @@ export function parseKeylessFreshness(value: unknown): KeylessFreshness | null {
       (data.fresh && data.records === 0) ||
       !Array.isArray(data.stale_series) || data.stale_series.length > 64 ||
       !data.stale_series.every(series => label(series)) ||
+      !unique(data.stale_series) ||
       (data.fresh && data.stale_series.length > 0) ||
-      !Array.isArray(data.series) || data.series.length > 64) return null;
+      // Series rows back the fresh/stale claim: non-object rows or a
+      // bogus evaluated_at cannot support it.
+      !pastInstant(data.evaluated_at) ||
+      !Array.isArray(data.series) || data.series.length > 64 ||
+      !data.series.every(item => {
+        const row = object(item);
+        return !!row && label(row.provider) && label(row.symbol) &&
+          typeof row.fresh === 'boolean' && row.stale === !row.fresh;
+      })) return null;
   return {
     status: data.status as string, fresh: data.fresh,
     signals_allowed: data.signals_allowed, records: data.records,
     stale_series: data.stale_series as string[],
-    evaluated_at: typeof data.evaluated_at === 'string' ? data.evaluated_at : 'Unavailable',
+    evaluated_at: data.evaluated_at as string,
   };
 }
 

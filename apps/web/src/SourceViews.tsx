@@ -33,18 +33,47 @@ export function SourceViews({ kind, authorization }: { kind: 'options' | 'news';
       const result = object(await readApi(`/market/views/${kind}?${new URLSearchParams({ entity: requested, limit: kind === 'options' ? '5' : '30' })}`, authorization, controller.signal));
       const asOf = typeof result?.as_of === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(result.as_of)
         ? Date.parse(result.as_of) : NaN;
+      // Record lineage is all-or-nothing (#415): a headline/quote whose
+      // id, source, rights reference or record hash is missing or
+      // unbounded, or whose event/available stamps are timezone-less
+      // (local-time guesses, not point-in-time evidence), is not a
+      // traceable record and rejects the whole snapshot.
+      const label = (value: unknown, max: number) =>
+        typeof value === 'string' && value.trim().length > 0 && value.length <= max;
+      const instant = (value: unknown) =>
+        typeof value === 'string' && value.length <= 64 &&
+        /(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;
+      const recordIds = Array.isArray(result?.records)
+        ? result.records.map(item => object(item)?.id) : [];
       if (!result || result.kind !== kind || result.entity !== requested || result.live_execution !== false ||
           // as_of anchors freshness: an unparseable/timezone-less/future
           // stamp cannot support a "current snapshot" claim.
           !Number.isFinite(asOf) || asOf > Date.now() + 5000 ||
           !['available', 'unavailable'].includes(String(result.status)) || !Array.isArray(result.records) || result.records.length > 100 ||
+          new Set(recordIds).size !== recordIds.length ||
           !result.records.every(item => {
             const record = object(item);
-            return record && record.kind === kind && record.entity === requested && record.live_execution === false &&
-              ['synthetic', 'operator_licensed'].includes(String(record.source_mode)) && object(record.payload) &&
-              typeof record.event_time === 'string' && Number.isFinite(Date.parse(record.event_time)) &&
-              typeof record.available_at === 'string' && Number.isFinite(Date.parse(record.available_at)) &&
-              Date.parse(record.event_time) <= Date.parse(record.available_at) && Date.parse(record.available_at) <= asOf + 5000;
+            if (!record) return false;
+            const payload = object(record.payload);
+            const eventAt = instant(record.event_time), availableAt = instant(record.available_at);
+            const payloadOk = !!payload && (kind === 'news'
+              ? label(payload.title, 500)
+              : label(payload.underlying, 128) && label(payload.currency, 16) &&
+                typeof payload.expiry === 'string' &&
+                /^\d{4}-\d{2}-\d{2}$/.test(payload.expiry) &&
+                Array.isArray(payload.contracts) && payload.contracts.length <= 1000 &&
+                payload.contracts.every(contract => {
+                  const row = object(contract);
+                  return !!row && label(row.symbol, 128) && label(row.option_type, 32);
+                }));
+            return record.kind === kind && record.entity === requested && record.live_execution === false &&
+              label(record.id, 256) && label(record.source, 256) &&
+              label(record.rights_reference, 512) &&
+              typeof record.record_sha256 === 'string' &&
+              /^[0-9a-f]{64}$/.test(record.record_sha256) &&
+              ['synthetic', 'operator_licensed'].includes(String(record.source_mode)) && payloadOk &&
+              Number.isFinite(eventAt) && Number.isFinite(availableAt) &&
+              eventAt <= availableAt && availableAt <= asOf + 5000;
           }) || (result.status === 'unavailable' && result.records.length !== 0)) throw new Error('Invalid source snapshot.');
       if (current === generation.current && !controller.signal.aborted) setData(result);
     } catch (failure) {
