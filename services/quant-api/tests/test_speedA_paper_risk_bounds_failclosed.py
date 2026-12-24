@@ -29,7 +29,7 @@ def test_huge_max_feed_age_cannot_disable_staleness():
         False, "invalid_feed_timestamp")
 
 
-@pytest.mark.parametrize("value", ["101.25", "1_000", " 1e3 ", True, None, [1]])
+@pytest.mark.parametrize("value", ["1_000", " 1e3 ", "1e3", "+100", "0100", "inf", True, None, [1]])
 def test_reference_price_rejects_coerced_types(value):
     with pytest.raises(PaperBridgeRefused, match="price_invalid"):
         _reference_price({"last": value})
@@ -38,6 +38,8 @@ def test_reference_price_rejects_coerced_types(value):
 def test_reference_price_accepts_plain_numbers():
     assert _reference_price({"last": 101}) == 101.0
     assert _reference_price({"last": 101.25, "price": 101.25}) == 101.25
+    # Canonical decimal string is the receipt path's stored contract.
+    assert _reference_price({"last": "100"}) == 100.0
 
 
 def test_bridge_freshness_bounds_and_provider_coercion(monkeypatch):

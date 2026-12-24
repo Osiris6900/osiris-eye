@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
@@ -88,9 +89,12 @@ def _reference_price(payload: dict[str, Any]) -> float:
         if field not in payload:
             continue
         value = payload[field]
-        # No string coercion: float() accepts "1_000"/" 1e3 " spellings a
-        # stored JSON number never produces; other paper modules reject str.
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        # Canonical decimal strings are the receipt path's contract
+        # ("100"); float() spellings "1_000"/" 1e3 "/"inf" are not.
+        if isinstance(value, str):
+            if not re.fullmatch(r"(0|[1-9][0-9]*)(\.[0-9]+)?", value):
+                raise PaperBridgeRefused("stored_observation_price_invalid")
+        elif isinstance(value, bool) or not isinstance(value, (int, float)):
             raise PaperBridgeRefused("stored_observation_price_invalid")
         try:
             number = float(value)
