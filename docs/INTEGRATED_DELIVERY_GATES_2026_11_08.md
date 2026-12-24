@@ -1,5 +1,20 @@
 # Integrated Delivery Gates — verified inventory 2026-11-08
 
+## 2026-12-24 docs/registry sync note (no gate promoted)
+
+Status as of 2026-12-24, `main` @ `d501b11` (through #887): counts
+remain **3 Implemented with evidence / 14 Partial / 3 Remaining**
+(T06 independent crypto review, T09 feed entitlements, T20 independent
+paper-only signoff remaining on external/human evidence);
+`live_trading_authorized=false` (PAPER-ONLY). The 70-system registry
+stands at 19 implemented / 51 partial / 0 gap (every registry code/test
+path re-verified present, 0 missing), 19 keyless sources are registered
+in code (`licensed=false`, peer relay unauthorized, own-node only),
+and 0/32 open issues are close-ready. This note is a status sync only;
+it does not rebind `baseline_commit` in `docs/release-gate-status.json`
+or claim any new gate evidence. The dated notes below are historical
+records of their sync points and are left unchanged.
+
 ## 2026-12-23 docs/registry sync note (no gate promoted)
 
 Status as of 2026-12-23, `main` @ `cf9726b` (includes

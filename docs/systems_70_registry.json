@@ -1,8 +1,8 @@
 {
   "schema": "osiris-eye.systems-registry/v1",
   "generated_from_main": "8b4ac02046916d93ee941c2d655a49795fa2d125",
-  "reverified_against_main": "cf9726bdfed7bf6c53d4cb7beadbe464222a06a4",
-  "reverified_note": "2026-12-23 docs/registry sync (main cf9726b, includes #830/#831/#834/#835/#836/#837/#838): counts unchanged at 19 implemented / 51 partial / 0 gap (partials 22 code / 29 external); every registry code/test path verified present; deepened systems remain partial, no status promoted, gates unchanged.",
+  "reverified_against_main": "d501b11951e26f09ec36cf0d368bf70322397709",
+  "reverified_note": "2026-12-24 docs/registry sync (main d501b11, through #887): counts unchanged at 19 implemented / 51 partial / 0 gap (partials 22 code / 29 external); every registry code/test path verified present (0 missing); keyless providers now 19 in code (licensed=false, own-node only); 32 issues open, 0 close-ready; deepened systems remain partial, no status promoted, gates unchanged at 3 Implemented / 14 Partial / 3 Remaining (T06/T09/T20).",
   "paper_only": true,
   "live_trading_authorized": false,
   "total_systems": 70,

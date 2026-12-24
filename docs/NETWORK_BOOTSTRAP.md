@@ -48,7 +48,7 @@ command, or builds it with `--build`
    `<state-dir>/evidence-auto/`. It never posts anything;
    `acceptance=false` always — independent-host review remains external.
 4. **Keyless data, own node only** (`--keyless`): Coinbase/Kraken public
-   bars (defaults; 14 keyless sources registered in total — see
+   bars (defaults; 19 keyless sources registered in total — see
    [KEYLESS_PIPELINE.md](KEYLESS_PIPELINE.md)) ingest into the local
    hash-chained archive on an interval and are published to this node's
    dashboard/status only (`broadcast_scope=own_node_only`). Keyless is
