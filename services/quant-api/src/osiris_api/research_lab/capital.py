@@ -10,6 +10,12 @@ from decimal import ROUND_FLOOR, Decimal, localcontext
 from typing import Dict, List
 
 
+def _clean_id(value) -> bool:
+    return (isinstance(value, str) and bool(value.strip())
+            and len(value.strip()) <= 256
+            and not any(ord(c) < 32 or ord(c) == 127 for c in value))
+
+
 def _finite(value) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
@@ -35,7 +41,7 @@ def risk_budget(strategies: List[Dict], total_budget: float,
         if not isinstance(strategy, dict):
             raise ValueError("strategy must be an object")
         sid = strategy.get("id")
-        if not isinstance(sid, str) or not sid.strip():
+        if not _clean_id(sid):
             raise ValueError("strategy id required")
         sid = sid.strip()  # "s1" and " s1" are one strategy, one cap
         if any(sid.casefold() == known.casefold() for known in weights):
@@ -85,8 +91,7 @@ def aggregate_exposure(positions: Dict[str, float],
             or len(positions) > 10_000 \
             or not _finite(aggregate_limit) \
             or aggregate_limit < 0 \
-            or any(not isinstance(k, str) or not k.strip()
-                   for k in positions) \
+            or any(not _clean_id(k) for k in positions) \
             or any(not _finite(v) for v in positions.values()):
         return {"within_limit": False, "reason": "invalid_input",
                 "fail_closed": True, "paper_only": True,

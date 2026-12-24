@@ -26,7 +26,9 @@ MFA_REQUIRED_ROLES = frozenset({"admin", "trader"})
 
 def can(grants, required: str) -> Dict:
     """Exact-match grant check. Malformed input denies, never raises."""
-    if not isinstance(required, str) or not required.strip():
+    if not isinstance(required, str) or not required.strip() \
+            or required != required.strip() or len(required) > 128 \
+            or any(ord(c) < 32 or ord(c) == 127 for c in required):
         return {"granted": False, "role": required, "fail_closed": True,
                 "reason": "invalid_required_role", "live_execution": False}
     if isinstance(grants, (str, bytes)) or not isinstance(
@@ -77,7 +79,10 @@ def session_valid(role: str, *, issued_at: float, now: float,
             finite = False
         if not finite:
             return deny("invalid_timestamp")
-    if issued_at < 0 or now < 0:
+    if issued_at < 0 or now < 0 or issued_at > 4_102_444_800 \
+            or now > 4_102_444_800:
+        # Beyond 2100-01-01 epoch seconds is a forged/broken clock, not a
+        # fresh session (issued_at == now == 1e15 used to validate).
         # A pre-epoch "session" is a broken/forged clock reading, not a
         # fresh session that happens to satisfy the age arithmetic.
         return deny("invalid_timestamp")

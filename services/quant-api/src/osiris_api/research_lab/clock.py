@@ -69,7 +69,8 @@ def sequence_check(events) -> Dict:
         return {**fail("timestamp_regression"), "events": len(events)}
     ids = [event.get("event_id") for event in events]
     if any(event_id is not None for event_id in ids):
-        if any(not isinstance(i, str) or not i or len(i) > 128
+        if any(not isinstance(i, str) or not i.strip() or len(i) > 128
+               or i != i.strip()
                or any(ord(c) < 32 or ord(c) == 127 for c in i)
                for i in ids):
             return {**fail("invalid_event_id"), "events": len(events)}

@@ -28,6 +28,7 @@ _EVENT_FIELDS = frozenset({"key", "severity", "raised_at",
 _SEVERITIES = ("critical", "high", "medium", "low")
 _ROUTE = {"critical": "page", "high": "page",
           "medium": "ticket", "low": "log"}
+_SEVERITY_RANK = {name: rank for rank, name in enumerate(reversed(_SEVERITIES))}
 
 
 def _parse(value) -> Optional[datetime]:
@@ -113,7 +114,7 @@ def decide_alerts(events, *, now, dedup_window_seconds=900,
     parsed.sort(key=lambda e: (e["raised"], e["index"]))
 
     decisions: List[Dict] = []
-    last_emitted: Dict[str, datetime] = {}
+    last_emitted: Dict[str, tuple] = {}  # key -> (raised, severity rank)
     raises_by_key: Dict[str, List[datetime]] = {}
     suppressed_duplicates = 0
     for event in parsed:
@@ -124,23 +125,31 @@ def decide_alerts(events, *, now, dedup_window_seconds=900,
                   if (event["raised"] - t).total_seconds()
                   <= flap_window]
         flapping = len(recent) >= flap_threshold
+        # A severity upgrade is not a duplicate: a low "log" emit must not
+        # dedup-suppress the critical page for the same key minutes later.
         duplicate = key in last_emitted and (
-            event["raised"] - last_emitted[key]).total_seconds() < dedup
+            event["raised"] - last_emitted[key][0]).total_seconds() < dedup \
+            and _SEVERITY_RANK[event["severity"]] <= last_emitted[key][1]
         age = (moment - event["raised"]).total_seconds()
         escalate = (event["acked"] is None
                     and event["severity"] in ("critical", "high")
                     and age > ack_timeout)
         if flapping:
             action, reason = "suppress", "flapping"
-        elif duplicate and not escalate:
+        elif duplicate:
+            # Escalation does not bypass dedup: repeated raises of the
+            # same unacked alert inside the window escalate once, not
+            # once per raise.
             action, reason = "suppress", "duplicate_within_dedup_window"
             suppressed_duplicates += 1
         elif escalate:
             action, reason = "escalate", "unacknowledged_past_ack_timeout"
-            last_emitted[key] = event["raised"]
+            last_emitted[key] = (event["raised"],
+                                 _SEVERITY_RANK[event["severity"]])
         else:
             action, reason = "emit", "new_alert"
-            last_emitted[key] = event["raised"]
+            last_emitted[key] = (event["raised"],
+                                 _SEVERITY_RANK[event["severity"]])
         decisions.append({
             "index": event["index"], "key": key,
             "severity": event["severity"], "action": action,
