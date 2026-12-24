@@ -22,7 +22,7 @@ trap cleanup EXIT
 setsid "$test_python" scripts/browser_platform20_fixture.py > "$fixture_dir/api.log" 2>&1 &
 runtime_pids+=("$!")
 ready=false
-for attempt in {1..300}; do
+for attempt in {1..600}; do
   if [ -f "$fixture_dir/ca.pem" ] && curl --noproxy 127.0.0.1 --cacert "$fixture_dir/ca.pem" -fsS "https://127.0.0.1:$OSIRIS_BROWSER_API_PORT/health" > /dev/null 2>&1; then ready=true; break; fi
   sleep .1
 done
@@ -40,7 +40,7 @@ setsid "$chrome_binary" --headless=new --no-sandbox --disable-dev-shm-usage --di
   --remote-debugging-port="$OSIRIS_BROWSER_DEBUG_PORT" --window-size=1440,1100 about:blank > "$fixture_dir/chrome.log" 2>&1 &
 runtime_pids+=("$!")
 ready=false
-for attempt in {1..300}; do
+for attempt in {1..600}; do
   if curl --noproxy 127.0.0.1 -fsS "http://127.0.0.1:$OSIRIS_BROWSER_DEBUG_PORT/json/list" > /dev/null 2>&1 && \
      curl --noproxy 127.0.0.1 -fsS "http://127.0.0.1:$OSIRIS_BROWSER_WEB_PORT" > /dev/null 2>&1; then ready=true; break; fi
   sleep .1
