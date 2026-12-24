@@ -2,7 +2,7 @@ import copy
 import unittest
 from check_paper_failure_matrix import SCENARIOS, validate
 
-SHA = "a" * 40
+SHA = "3f794c12ec28ac91fb16931ff7a30619a239fb9f"
 URL = "https://github.com/Osiris6900/osiris-eye/actions/runs/123"
 
 def sample():
@@ -35,6 +35,21 @@ class FailureMatrixEvidenceTests(unittest.TestCase):
         r = sample(); r["scenarios"]["kill_switch"]["orders_accepted_after_failure"] = False
         self.assertTrue(validate(r))
         r = sample(); r["scenarios"]["kill_switch"]["unreconciled_orders"] = 0.0
+        self.assertTrue(validate(r))
+
+
+    def test_filler_sha_and_trivial_command_rejected(self):
+        r = sample()
+        r["commit_sha"] = "0" * 40
+        for item in r["scenarios"].values():
+            item["commit_sha"] = "0" * 40
+        self.assertTrue(validate(r))
+        for command in ("true", "echo ok", "pytest -q x\nrm -rf /"):
+            r = sample()
+            r["scenarios"]["kill_switch"]["test_command"] = command
+            self.assertTrue(validate(r), command)
+        r = sample()
+        r["scenarios"]["kill_switch"]["extra"] = True
         self.assertTrue(validate(r))
 
 if __name__ == "__main__":

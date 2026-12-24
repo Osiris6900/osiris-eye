@@ -75,4 +75,32 @@ class LedgerTests(unittest.TestCase):
         d["kill_switch_active"] = "false"
         self.assertFalse(reconcile(d)["passed"])
 
+
+    def test_int_gate_flags_do_not_bypass_blocks(self):
+        # 1 == True and 0 == False: int gates must not slip past.
+        for field, value in (("kill_switch_active", 1),
+                             ("market_data_fresh", 0),
+                             ("kill_switch_active", 0)):
+            d = self.data(); d[field] = value
+            self.assertFalse(reconcile(d)["passed"], (field, value))
+
+    def test_bool_and_laundered_amounts_rejected(self):
+        for bad in (True, " 1", "1_000", "1e999", "+1"):
+            d = self.data(); d["orders"][0]["quantity"] = bad
+            self.assertFalse(reconcile(d)["passed"], bad)
+        d = self.data(); d["starting_cash"] = True
+        self.assertFalse(reconcile(d)["passed"])
+
+    def test_whitespace_ids_and_split_symbols_rejected_or_merged(self):
+        d = self.data(); d["orders"][0]["id"] = " o1"
+        self.assertFalse(reconcile(d)["passed"])
+        d = self.data()
+        d["orders"].append({"id": "o2", "symbol": "btc", "side": "sell",
+                            "quantity": "1"})
+        d["fills"].append({"id": "f2", "order_id": "o2", "quantity": "1",
+                           "price": "100"})
+        result = reconcile(d)
+        self.assertTrue(result["passed"], result)
+        self.assertEqual(result["positions"], {"BTC": "0"})
+
 if __name__=="__main__": unittest.main()

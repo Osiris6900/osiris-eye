@@ -17,7 +17,7 @@ def example():
         "permitted_uses": ["internal_research", "paper_trading"],
         "instruments": ["BTC-USD"],
         "evidence_url": "https://example.invalid/sample-only",
-        "evidence_sha256": "a" * 64,
+        "evidence_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
         "vendor_countersignature_verified": False,
     }
 
@@ -64,6 +64,30 @@ class VendorEvidenceTests(unittest.TestCase):
         self.assertTrue(result["metadata_valid"])
         self.assertFalse(result["vendor_rights_verified"])
 
+
+
+    def test_filler_digest_and_self_review_rejected(self):
+        for digest in ("0" * 64, "ab" * 32):
+            data = example(); data["evidence_sha256"] = digest
+            self.assertFalse(validate(data, as_of=date(2026, 11, 11))
+                             ["metadata_valid"], digest)
+        data = example()
+        data["reviewer"] = data["vendor"].lower()
+        self.assertIn("reviewer_is_vendor",
+                      validate(data, as_of=date(2026, 11, 11))["errors"])
+
+    def test_split_instruments_and_local_evidence_rejected(self):
+        data = example(); data["instruments"] = ["BTC-USD", "btc-usd"]
+        self.assertFalse(validate(data, as_of=date(2026, 11, 11))
+                         ["metadata_valid"])
+        for url in ("https://127.0.0.1/evidence", "https://localhost/e",
+                    "https://10.0.0.5/e"):
+            data = example(); data["evidence_url"] = url
+            self.assertFalse(validate(data, as_of=date(2026, 11, 11))
+                             ["metadata_valid"], url)
+        data = example(); data["reviewed_on"] = "20261101"
+        self.assertFalse(validate(data, as_of=date(2026, 11, 11))
+                         ["metadata_valid"])
 
 if __name__ == "__main__":
     unittest.main()

@@ -52,5 +52,20 @@ class SelfHealHealthTests(unittest.TestCase):
         self.assertIn("outage_not_observed", evaluate(data)["errors"])
 
 
+
+    def test_bootstrap_shrink_and_restart_masking_rejected(self):
+        data = fixture()
+        data["after"]["bootstrap_peers_total"] = 1
+        data["after"]["bootstrap_peers_connected"] = 1
+        data["after"]["connected_peers"] = 1
+        self.assertIn("bootstrap_config_shrunk", evaluate(data)["errors"])
+        data = fixture()
+        data["after"]["uptime_seconds"] = 5
+        self.assertIn("node_restarted_during_outage",
+                      evaluate(data)["errors"])
+        data = fixture()
+        data["before"]["peer_id"] = data["after"]["peer_id"] = "peer 1\n"
+        self.assertEqual(evaluate(data)["state"], "rejected")
+
 if __name__ == "__main__":
     unittest.main()
