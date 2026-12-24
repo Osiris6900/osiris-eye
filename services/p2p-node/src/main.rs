@@ -483,23 +483,54 @@ fn discovery_address_allowed(peer: &PeerId, address: &Multiaddr, allow_loopback:
     }
     match address.iter().next() {
         Some(Protocol::Ip4(ip)) => {
-            if ip.is_unspecified() || ip.is_multicast() {
+            // 0.0.0.0/8 ("this host") dials localhost on Linux and
+            // 240/4 is reserved; neither is ever a peer endpoint.
+            if ip.is_unspecified() || ip.is_multicast() || ip.octets()[0] == 0 || ip.octets()[0] >= 240 {
                 return false;
             }
             allow_loopback || !(ip.is_loopback() || ip.is_link_local())
         }
         Some(Protocol::Ip6(ip)) => {
+            let seg = ip.segments();
             if ip.is_unspecified() || ip.is_multicast() {
                 return false;
             }
+            // Translation forms embedding an IPv4 target (NAT64,
+            // 6to4, Teredo) are never a direct listen address and
+            // can embed loopback/metadata past the checks below.
+            if (seg[0] == 0x0064 && seg[1] == 0xff9b)
+                || seg[0] == 0x2002
+                || (seg[0] == 0x2001 && seg[1] == 0x0000)
+            {
+                return false;
+            }
+            // IPv4-mapped/compatible forms are judged by the IPv4
+            // they embed, so ::ffff:127.0.0.1 cannot smuggle
+            // loopback; a mapped LAN address stays usable in the
+            // local realms that pass `allow_loopback`.
+            if let Some(embedded) = ip.to_ipv4() {
+                if embedded.is_unspecified()
+                    || embedded.is_multicast()
+                    || embedded.octets()[0] == 0
+                    || embedded.octets()[0] >= 240
+                {
+                    return false;
+                }
+                return allow_loopback
+                    || !(embedded.is_loopback() || embedded.is_link_local());
+            }
             allow_loopback
-                || !(ip.is_loopback() || (ip.segments()[0] & 0xffc0) == 0xfe80)
+                || !(ip.is_loopback()
+                    || (seg[0] & 0xffc0) == 0xfe80 // link-local
+                    || (seg[0] & 0xffc0) == 0xfec0) // site-local (deprecated)
         }
         Some(Protocol::Dns(name)) | Some(Protocol::Dns4(name)) | Some(Protocol::Dns6(name)) => {
             let name = name.to_ascii_lowercase();
             allow_loopback || !(name == "localhost" || name.ends_with(".localhost"))
         }
-        _ => true,
+        // Unknown first protocol (unix/memory/circuit-first/...):
+        // peer-supplied discovery data fails closed, never open.
+        _ => false,
     }
 }
 
@@ -988,6 +1019,25 @@ mod tests {
     }
     #[test] fn rejects_external_address_without_tcp() {
         assert!(parse_external_addresses(Some("/ip4/203.0.113.10/udp/4001")).is_err());
+    }
+    #[test] fn rejects_unbounded_or_non_endpoint_external_addresses() {
+        // Operator config is still bounded input: an unbounded list
+        // would advertise unbounded external addresses, and port 0 /
+        // unspecified / circuit forms are never a reachable endpoint.
+        let many = (0..64)
+            .map(|index| format!("/ip4/203.0.113.10/tcp/{}", 4000 + index))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(parse_external_addresses(Some(&many)).is_err());
+        for raw in [
+            "/ip4/203.0.113.10/tcp/0",
+            "/ip4/0.0.0.0/tcp/4001",
+            "/ip6/::/tcp/4001",
+            "/ip4/224.0.0.1/tcp/4001",
+            "/ip4/203.0.113.10/tcp/4001/p2p-circuit",
+        ] {
+            assert!(parse_external_addresses(Some(raw)).is_err(), "accepted {raw}");
+        }
     }
     #[test] fn rejects_external_address_with_peer_id() {
         let peer = PeerId::random();
@@ -1561,6 +1611,38 @@ mod tests {
         assert!(!super::discovery_address_allowed(&peer, &mismatched, true));
         let matched = addr(&format!("/ip4/203.0.113.7/tcp/4001/p2p/{peer}"));
         assert!(super::discovery_address_allowed(&peer, &matched, false));
+        // Embedded-IPv4 IPv6 forms must not smuggle loopback or the
+        // cloud-metadata address past the loopback/link-local check,
+        // and unknown first protocols fail closed instead of open.
+        for raw in [
+            "/ip6/::ffff:127.0.0.1/tcp/2375",
+            "/ip6/::ffff:169.254.169.254/tcp/80",
+            "/ip6/64:ff9b::a9fe:a9fe/tcp/80",
+            "/ip6/2002:7f00:1::/tcp/2375",
+            "/ip4/0.0.0.1/tcp/2375",
+            "/ip4/240.0.0.1/tcp/4001",
+            "/ip6/fec0::1/tcp/4001",
+            "/dnsaddr/node.example",
+            "/memory/1234",
+        ] {
+            assert!(
+                !super::discovery_address_allowed(&peer, &addr(raw), false),
+                "accepted {raw}"
+            );
+        }
+        // Local realms (mDNS/cache/connection endpoint) may still use
+        // a mapped LAN address, but never an embedded loopback via
+        // NAT64/6to4 translation forms.
+        assert!(super::discovery_address_allowed(
+            &peer,
+            &addr("/ip6/::ffff:192.168.1.20/tcp/4001"),
+            true
+        ));
+        assert!(!super::discovery_address_allowed(
+            &peer,
+            &addr("/ip6/64:ff9b::7f00:1/tcp/2375"),
+            true
+        ));
     }
 
     #[test]
@@ -1918,14 +2000,28 @@ fn parse_external_addresses(raw: Option<&str>) -> Result<Vec<Multiaddr>, Box<dyn
 
     let mut addresses = Vec::new();
     for entry in raw.split(',').map(str::trim).filter(|entry| !entry.is_empty()) {
+        // Operator config is still bounded input: cap the advertised
+        // set like every peer-supplied external-address set.
+        if addresses.len() >= 16 {
+            return Err("too many external addresses (maximum 16)".into());
+        }
         let address: Multiaddr = entry.parse()?;
+        use libp2p::multiaddr::Protocol;
         let has_tcp = address
             .iter()
-            .any(|protocol| matches!(protocol, libp2p::multiaddr::Protocol::Tcp(_)));
+            .any(|protocol| matches!(protocol, Protocol::Tcp(port) if port != 0));
         let has_peer_id = peer_id_from_multiaddr(&address).is_some();
-        if !has_tcp || has_peer_id {
+        let has_circuit = address
+            .iter()
+            .any(|protocol| matches!(protocol, Protocol::P2pCircuit));
+        let host_unusable = match address.iter().next() {
+            Some(Protocol::Ip4(ip)) => ip.is_unspecified() || ip.is_multicast(),
+            Some(Protocol::Ip6(ip)) => ip.is_unspecified() || ip.is_multicast(),
+            _ => false,
+        };
+        if !has_tcp || has_peer_id || has_circuit || host_unusable {
             return Err(format!(
-                "external address must contain a TCP transport and must not contain /p2p/<peer-id>: {address}"
+                "external address must contain a non-zero TCP transport, a usable host, and must not contain /p2p/<peer-id> or /p2p-circuit: {address}"
             ).into());
         }
         if !addresses.contains(&address) {

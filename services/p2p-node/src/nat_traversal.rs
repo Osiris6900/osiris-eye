@@ -34,8 +34,9 @@ use libp2p::{multiaddr::Protocol, Multiaddr, PeerId};
 ///
 /// Only a plain IP/TCP endpoint qualifies. Loopback, link-local
 /// (including the 169.254.169.254 metadata address), CGNAT,
-/// benchmarking, reserved, multicast, unspecified and IPv4-mapped
-/// forms are never a reachable external endpoint: advertising one
+/// benchmarking, reserved, multicast, unspecified, IPv4-mapped and
+/// embedded-IPv4 translation forms (NAT64, 6to4, Teredo) are never
+/// a reachable external endpoint: advertising one
 /// redirects peers at internal services and burns one of the few
 /// capped external-address slots. Documentation ranges (TEST-NET-1/2/3,
 /// 2001:db8::/32, 3fff::/20) are likewise never a real endpoint, matching
@@ -61,6 +62,10 @@ pub fn acceptable_external_address(address: &Multiaddr) -> bool {
                 || (a == 198 && b == 51 && c == 100) // TEST-NET-2 documentation
                 || (a == 203 && b == 0 && c == 113) // TEST-NET-3 documentation
                 || (a == 198 && (b == 18 || b == 19)) // benchmarking
+                || (a == 192 && b == 88 && c == 99) // 6to4 relay anycast (deprecated)
+                || (a == 192 && b == 31 && c == 196) // AS112-v4
+                || (a == 192 && b == 52 && c == 193) // AMT
+                || (a == 192 && b == 175 && c == 48) // direct-delegation AS112
                 || a >= 240)
         }
         Some(Protocol::Ip6(ip)) => {
@@ -71,7 +76,15 @@ pub fn acceptable_external_address(address: &Multiaddr) -> bool {
                 || (seg[0] & 0xffc0) == 0xfe80 // link-local
                 || (seg[0] & 0xffc0) == 0xfec0 // site-local (deprecated)
                 || (seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation
+                || (seg[0] == 0x2001 && seg[1] <= 0x0003) // Teredo/PCP/benchmarking/AMT 2001::/23 specials
+                || (seg[0] == 0x2001 && seg[1] == 0x0004 && seg[2] == 0x0112) // AS112
+                || (seg[0] == 0x2001 && (seg[1] & 0xfff0) == 0x0010) // ORCHID
+                || (seg[0] == 0x2001 && (seg[1] & 0xfff0) == 0x0020) // ORCHIDv2
+                || (seg[0] == 0x0064 && seg[1] == 0xff9b) // NAT64 embeds an IPv4 target
                 || (seg[0] == 0x3fff && (seg[1] & 0xf000) == 0) // documentation 3fff::/20
+                || seg[0] == 0x2002 // 6to4 embeds an IPv4 target
+                || (seg[0] == 0x0100 && (seg[1] & 0xffc0) == 0) // discard-only
+                || seg[0] == 0x5f00 // SRv6 SIDs
                 || ip.to_ipv4().is_some()) // v4-mapped/compatible forms
         }
         _ => false,
@@ -243,6 +256,19 @@ mod tests {
             "/ip6/::1/tcp/4001",
             "/ip6/fe80::1/tcp/4001",
             "/ip6/::ffff:127.0.0.1/tcp/4001",
+            // Embedded-IPv4 / special-purpose IPv6 forms net_guard
+            // rejects: NAT64 and 6to4 can embed loopback or the
+            // cloud-metadata address, Teredo/ORCHID/discard/SRv6 are
+            // never a plain reachable endpoint.
+            "/ip6/64:ff9b::a9fe:a9fe/tcp/80",
+            "/ip6/64:ff9b:1::7f00:1/tcp/2375",
+            "/ip6/2002:7f00:1::/tcp/2375",
+            "/ip6/2001:0:4136:e378:8000:63bf:3fff:fdd2/tcp/4001",
+            "/ip6/2001:20::1/tcp/4001",
+            "/ip6/100::1/tcp/4001",
+            "/ip6/5f00::1/tcp/4001",
+            "/ip6/2001:4:112::1/tcp/4001",
+            "/ip4/192.88.99.1/tcp/4001",
             "/dns4/relay.example/tcp/4001",
             "/ip4/8.8.8.8/tcp/4001/p2p-circuit",
         ] {
