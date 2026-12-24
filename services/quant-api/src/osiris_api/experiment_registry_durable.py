@@ -95,6 +95,26 @@ def _object_or_empty(value: Any, field: str) -> dict:
     return value
 
 
+def _metrics(raw: Any, field: str = "metrics") -> dict[str, float]:
+    """Clean metric names/values; duplicate-after-trimming fails closed.
+
+    ``{"acc": 0.5, " acc ": 0.9}`` previously sealed only the last
+    value, silently discarding a supplied metric from the immutable
+    record (params already rejected this; metrics did not).
+    """
+    metrics_raw = _object_or_empty(raw, field)
+    if len(metrics_raw) > 1000:
+        raise ValueError("at most 1000 metrics per experiment")
+    out: dict[str, float] = {}
+    for key, value in metrics_raw.items():
+        cleaned = name(key, "metric")
+        if cleaned in out:
+            raise ValueError(
+                f"{field} has duplicate key {cleaned!r} after trimming")
+        out[cleaned] = finite(value, f"{field}.{key}")
+    return out
+
+
 def _resolve_fingerprint(payload: dict) -> str | None:
     fingerprint = payload.get("dataset_fingerprint")
     descriptor = payload.get("dataset_descriptor")
@@ -155,9 +175,6 @@ class DurableExperimentRegistry:
                 any(c not in "0123456789abcdef" for c in fingerprint):
             raise ValueError("dataset_fingerprint must be a sha256 hex digest "
                              "(or supply dataset_descriptor)")
-        metrics_raw = _object_or_empty(payload.get("metrics"), "metrics")
-        if len(metrics_raw) > 1000:
-            raise ValueError("at most 1000 metrics per experiment")
         record = {
             "experiment_id": name(payload.get("experiment_id"), "experiment_id"),
             "name": name(payload.get("name"), "name"),
@@ -166,8 +183,7 @@ class DurableExperimentRegistry:
             "dataset_fingerprint": fingerprint,
             "code_version": name(payload.get("code_version"), "code_version"),
             "seed": integer(payload.get("seed"), "seed"),
-            "metrics": {name(k, "metric"): finite(v, f"metrics.{k}")
-                        for k, v in metrics_raw.items()},
+            "metrics": _metrics(payload.get("metrics")),
             "parent_id": None if payload.get("parent_id") is None
             else name(payload["parent_id"], "parent_id"),
             "status": status,
@@ -240,20 +256,23 @@ class DurableExperimentRegistry:
                 if new_status not in ("completed", "failed"):
                     raise ValueError(
                         "metrics may only be attached at a terminal status")
-                metrics_raw = _object_or_empty(metrics, "metrics")
-                if len(metrics_raw) > 1000:
-                    raise ValueError("at most 1000 metrics per experiment")
-                record["metrics"] = {
-                    name(k, "metric"): finite(v, f"metrics.{k}")
-                    for k, v in metrics_raw.items()}
+                record["metrics"] = _metrics(metrics)
             record["status"] = new_status
             record["content_hash"] = experiment_content_hash(record)
             with self._connect() as conn:
-                conn.execute(
+                # Guard on the status we read: a second registry
+                # instance on the same DB must not overwrite a
+                # terminal record this transition raced with.
+                cursor = conn.execute(
                     "UPDATE experiments SET record_json = ?,"
-                    " content_hash = ?, status = ? WHERE experiment_id = ?",
+                    " content_hash = ?, status = ?"
+                    " WHERE experiment_id = ? AND status = ?",
                     (_canonical(record), record["content_hash"],
-                     new_status, eid))
+                     new_status, eid, existing["status"]))
+                if cursor.rowcount != 1:
+                    raise ValueError(
+                        f"experiment {eid!r} changed concurrently; "
+                        "transition refused")
         return {**record, "system": 30, **PAPER_ONLY,
                 "previous_status": existing["status"]}
 
@@ -301,8 +320,7 @@ class DurableExperimentRegistry:
             mismatches.append("code_version")
         if rerun.get("seed") != original["seed"] or isinstance(rerun.get("seed"), bool):
             mismatches.append("seed")
-        rerun_metrics = _object_or_empty(rerun.get("metrics"),
-                                         "rerun.metrics")
+        rerun_metrics = _metrics(rerun.get("metrics"), "rerun.metrics")
         for metric in sorted(set(rerun_metrics) - set(original["metrics"])):
             mismatches.append(f"metrics.{metric} unexpected")
         metric_deltas = {}
@@ -310,7 +328,7 @@ class DurableExperimentRegistry:
             if metric not in rerun_metrics:
                 mismatches.append(f"metrics.{metric} missing")
                 continue
-            delta = abs(finite(rerun_metrics[metric], f"rerun.metrics.{metric}") - value)
+            delta = abs(rerun_metrics[metric] - value)
             metric_deltas[metric] = delta
             if delta > tolerance:
                 mismatches.append(f"metrics.{metric} delta {delta} > {tolerance}")

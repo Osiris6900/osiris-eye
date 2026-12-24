@@ -158,14 +158,17 @@ def evaluate_drift(payload: Any) -> dict[str, Any]:
                 f"mae_ratio={ratio:.4f} >= warn "
                 f"{thresholds['mae_ratio_warn']}")
     evidence = payload.get("calibration_evidence_ref")
+    if evidence is not None:
+        # A falsy non-null ref ([], 0, "") is malformed input, not
+        # "uncalibrated": never launder it into a clean verdict.
+        evidence = name(evidence, "calibration_evidence_ref")
     return {
         "system": 29, **PAPER_ONLY, "status": status, "reasons": reasons,
         "psi": psi, "ks_statistic": ks, "standardized_mean_shift": mean_shift,
         "baseline_size": len(baseline), "current_size": len(current),
         "thresholds": thresholds, "performance_drift": performance,
-        "thresholds_calibrated": bool(evidence),
-        "calibration_evidence_ref": name(evidence, "calibration_evidence_ref")
-        if evidence else None,
+        "thresholds_calibrated": evidence is not None,
+        "calibration_evidence_ref": evidence,
     }
 
 
@@ -232,7 +235,12 @@ class ProductionDriftMonitor:
         with self._lock:
             if mid not in self._models:
                 raise ValueError(f"unknown model {mid!r}; register it first")
-            state = self._models[mid]
+            # Mutate a copy and persist before swapping it in: if the
+            # durable write fails, in-memory state must still match
+            # disk (a failed quarantine release previously left the
+            # model serving-allowed in memory while disk said
+            # quarantined).
+            state = dict(self._models[mid])
             state["batches"] += 1
             if state["status"] == "quarantined":
                 pass  # sticky: a clean batch never auto-releases quarantine
@@ -250,12 +258,15 @@ class ProductionDriftMonitor:
                 state["status"] = "ok"
                 state["consecutive_breaches"] = 0
             self._persist(state)
+            self._models[mid] = state
             return {"system": 29, **PAPER_ONLY, "model": dict(state),
                     "batch_report": report}
 
     def serving_gate(self, model_id: Any) -> dict[str, Any]:
         mid = name(model_id, "model_id")
-        state = self._models.get(mid)
+        with self._lock:
+            state = self._models.get(mid)
+            state = dict(state) if state is not None else None
         if state is None:
             return {"system": 29, **PAPER_ONLY, "model_id": mid,
                     "serving_allowed": False, "reason": "unknown_model_fail_closed"}
@@ -274,11 +285,13 @@ class ProductionDriftMonitor:
         actor_name = name(actor, "actor")
         release_reason = name(reason, "reason")
         with self._lock:
-            state = self._models.get(mid)
-            if state is None or state["status"] != "quarantined":
+            current = self._models.get(mid)
+            if current is None or current["status"] != "quarantined":
                 raise ValueError(f"model {mid!r} is not quarantined")
+            state = dict(current)
             state.update(status="warn", consecutive_breaches=0,
                          quarantine_reason=None)
-            self._persist(state)
+            self._persist(state)  # durable first; swap only on success
+            self._models[mid] = state
             return {"system": 29, **PAPER_ONLY, "model": dict(state),
                     "released_by": actor_name, "release_reason": release_reason}
