@@ -1163,6 +1163,17 @@ mod tests {
         assert!(super::reconnect_backoff_active(&failures, &peer, 11));
         assert!(!super::reconnect_backoff_active(&failures, &peer, 12));
     }
+    #[test] fn only_reconnect_initiated_dials_feed_backoff() {
+        let peer = PeerId::random();
+        let mut in_flight = std::collections::HashSet::new();
+        // A DHT/query dial failure for a configured peer is not a
+        // reconnect attempt and must not escalate the backoff.
+        assert!(!super::take_reconnect_dial(&mut in_flight, &peer));
+        in_flight.insert(peer);
+        assert!(super::take_reconnect_dial(&mut in_flight, &peer));
+        // Consumed once: a second error for the same peer is query noise.
+        assert!(!super::take_reconnect_dial(&mut in_flight, &peer));
+    }
     #[test] fn kad_bootstrap_refresh_waits_while_every_down_peer_is_in_backoff() {
         assert!(!super::bootstrap_refresh_blocked([]));
         assert!(super::bootstrap_refresh_blocked([true]));
@@ -2074,6 +2085,16 @@ fn reconnect_skip_ticks(attempts: u32) -> u32 {
     1u32 << attempts.saturating_sub(1).min(3)
 }
 
+/// Only dials this node initiated from the reconnect tick may feed the
+/// reconnect backoff. DHT bootstrap/walk queries dial configured peers
+/// on their own, often at identify-learned addresses that are
+/// unreachable from here; counting those failures escalated the skip
+/// window to 8 ticks and blocked the configured-address redial long
+/// after the peer came back (2026-12-24 restart drill).
+fn take_reconnect_dial(in_flight: &mut HashSet<PeerId>, peer: &PeerId) -> bool {
+    in_flight.remove(peer)
+}
+
 fn record_reconnect_failure(failures: &mut HashMap<PeerId, ReconnectFailure>, peer: PeerId, observed_tick: u64) -> (u32, u32) {
     let attempts = failures.get(&peer).map(|failure| failure.attempts.saturating_add(1)).unwrap_or(1);
     let skips = reconnect_skip_ticks(attempts);
@@ -2724,6 +2745,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // Per configured bootstrap/relay peer. Unconfigured discovery dials are
     // not stored, so the map cannot grow with DHT churn. A success clears it.
     let mut reconnect_failures: HashMap<PeerId, ReconnectFailure> = HashMap::new();
+    let mut reconnect_dials_in_flight: HashSet<PeerId> = HashSet::new();
     let mut reconnect_dial_cursor: usize = 0;
     let mut reconnect_tick_count: u64 = 0;
     let bootstrap_peers = parse_bootstrap_peers(read_peer_setting("OSIRIS_BOOTSTRAP_PEERS")?.as_deref())?;
@@ -3444,6 +3466,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         RelayMaintainAction::Dial => match swarm.dial(address.clone()) {
                             Ok(()) => {
                                 pending_dials.insert(*relay_peer, reconnect_now);
+                                reconnect_dials_in_flight.insert(*relay_peer);
                                 emit!("relay_reconnect_attempt peer={relay_peer}");
                             }
                             Err(error) => {
@@ -3498,6 +3521,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         match swarm.dial(address.clone()) {
                             Ok(()) => {
                                 pending_dials.insert(*bootstrap_peer, reconnect_now);
+                                reconnect_dials_in_flight.insert(*bootstrap_peer);
                                 emit!("bootstrap_reconnect_attempt peer={bootstrap_peer}");
                             }
                             Err(error) => {
@@ -3605,7 +3629,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 }
                 SwarmEvent::Dialing { peer_id: target, connection_id } => {
                     if let Some(target_peer) = target {
-                        pending_dials.insert(target_peer, Instant::now());
+                        pending_dials.entry(target_peer).or_insert_with(Instant::now);
                     }
                     emit!("outgoing_dial_started peer={target:?} connection={connection_id:?}");
                 }
@@ -3614,7 +3638,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         pending_dials.remove(&target_peer);
                         let configured = bootstrap_peers.iter().any(|(peer, _)| *peer == target_peer)
                             || relay_addresses.iter().any(|(peer, _)| *peer == target_peer);
-                        if configured {
+                        if configured && take_reconnect_dial(&mut reconnect_dials_in_flight, &target_peer) {
                             let (attempts, skips) = record_reconnect_failure(&mut reconnect_failures, target_peer, reconnect_tick_count);
                             emit!("reconnect_backoff peer={target_peer} skip_ticks={skips} attempts={attempts}");
                         }
@@ -3631,6 +3655,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 }
                 SwarmEvent::ConnectionEstablished { peer_id, endpoint, connection_id, num_established, .. } => {
                     pending_dials.remove(&peer_id);
+                    reconnect_dials_in_flight.remove(&peer_id);
                     emit!("connection_established_detail peer={peer_id} endpoint={endpoint:?} connection={connection_id:?} total={num_established}");
                     if !admits(&peer_id, &trusted_peers, &revoked_peers, &peer_trust) {
                         emit!("peer_rejected={peer_id} reason=not_in_trusted_peer_allowlist");
