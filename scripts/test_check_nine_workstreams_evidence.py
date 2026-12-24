@@ -91,5 +91,25 @@ class NineWorkstreamTests(unittest.TestCase):
         self.assertIn("dashboard:review_pending", result["failures"])
 
 
+
+class DuplicateKeyBoundedReadTests(unittest.TestCase):
+    def test_duplicate_key_and_oversize_evidence_rejected(self):
+        import tempfile
+        from pathlib import Path
+        import check_nine_workstreams_evidence as checker
+        with tempfile.TemporaryDirectory() as tmp:
+            dup = Path(tmp) / "dup.json"
+            dup.write_text('{"passed": false, "passed": true}')
+            with self.assertRaises(ValueError):
+                checker._load_evidence(dup)
+            nan = Path(tmp) / "nan.json"
+            nan.write_text('{"value": NaN}')
+            with self.assertRaises(ValueError):
+                checker._load_evidence(nan)
+            big = Path(tmp) / "big.json"
+            big.write_bytes(b" " * (checker.MAX_EVIDENCE_BYTES + 1))
+            with self.assertRaises(ValueError):
+                checker._load_evidence(big)
+
 if __name__ == "__main__":
     unittest.main()

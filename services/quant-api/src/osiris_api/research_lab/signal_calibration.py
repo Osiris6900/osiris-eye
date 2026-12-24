@@ -35,7 +35,12 @@ def _probability(value, index):
 
 
 def _outcome(value, index):
-    if isinstance(value, bool) or value not in (0, 1, 0.0, 1.0):
+    # Exact int/float only: complex(1, 0) == 1 would pass a membership test
+    # and then crash int() with TypeError instead of failing closed with
+    # the documented ValueError. Decimal/Fraction/str are likewise rejected
+    # rather than silently coerced.
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or value not in (0, 1, 0.0, 1.0):
         raise ValueError(f"outcomes[{index}] must be 0 or 1")
     return int(value)
 

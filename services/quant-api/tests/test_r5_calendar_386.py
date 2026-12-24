@@ -190,3 +190,26 @@ def test_calendar_route_envelope_is_strict():
         with pytest.raises(HTTPException) as exc:
             import_calendar_record(payload)
         assert exc.value.status_code == 422
+
+
+def test_business_days_large_holiday_set_not_quadratic():
+    from datetime import timedelta
+
+    class CountingHolidays:
+        def __init__(self, days):
+            self.days = days
+            self.iterations = 0
+
+        def __iter__(self):
+            self.iterations += 1
+            return iter(self.days)
+
+    holidays = CountingHolidays(
+        [date(2026, 1, 1) + timedelta(days=i) for i in range(0, 730, 7)])
+    result = cal.business_days_between(
+        date(2026, 1, 1), date(2027, 12, 31), holidays)
+    assert isinstance(result, int)
+    assert holidays.iterations == 1
+    holidays2 = CountingHolidays([date(2026, 1, 5)])
+    assert cal.next_business_day(date(2026, 1, 2), holidays2) == date(2026, 1, 6)
+    assert holidays2.iterations == 1

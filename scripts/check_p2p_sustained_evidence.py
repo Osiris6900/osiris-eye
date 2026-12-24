@@ -16,6 +16,38 @@ from pathlib import Path
 
 from check_p2p_load_acceptance import POLICY_PATH, check
 
+MAX_EVIDENCE_BYTES = 16_777_216
+
+
+def _unique_object(pairs):
+    # Duplicate JSON keys must not launder a failing field into a passing
+    # one (json.loads silently keeps the last value).
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _loads_evidence(raw: bytes):
+    if len(raw) > MAX_EVIDENCE_BYTES:
+        raise ValueError("evidence file too large")
+    return json.loads(raw, object_pairs_hook=_unique_object,
+                      parse_constant=_reject_constant)
+
+
+def _load_evidence(path):
+    # Bounded read: never materialise an unbounded evidence file.
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_EVIDENCE_BYTES + 1)
+    return _loads_evidence(raw)
+
+
 _SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _RUN = re.compile(r"https://github\.com/Osiris6900/osiris-eye/actions/runs/[1-9][0-9]*\Z")
@@ -289,9 +321,10 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        data_bytes = args.report.read_bytes()
-        data = json.loads(data_bytes)
-        policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
+        with open(args.report, "rb") as handle:
+            data_bytes = handle.read(MAX_EVIDENCE_BYTES + 1)
+        data = _loads_evidence(data_bytes)
+        policy = _load_evidence(POLICY_PATH)
         result = validate(data, commit=args.commit, run_url=args.run_url,
                           attempt=args.attempt, policy=policy)
         result["raw_report_sha256"] = hashlib.sha256(data_bytes).hexdigest()

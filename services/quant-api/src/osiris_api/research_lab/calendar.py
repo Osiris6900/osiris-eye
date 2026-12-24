@@ -37,9 +37,16 @@ def _holidays(holidays) -> set:
     return result
 
 
+def _is_open_validated(d: date, holidays: set) -> bool:
+    return d.weekday() < 5 and d not in holidays
+
+
 def is_open(d: date, holidays: set) -> bool:
-    d = _exact_date(d)
-    return d.weekday() < 5 and d not in _holidays(holidays)
+    # Validate once here; internal loops must use _is_open_validated with an
+    # already-validated set. Re-validating per day made next/previous/
+    # business_days_between O(days * holidays) -- a CPU blow-up an
+    # authenticated caller could trigger with a large holiday set.
+    return _is_open_validated(_exact_date(d), _holidays(holidays))
 
 
 # A holiday set covering every future weekday must fail closed in bounded
@@ -55,7 +62,7 @@ def next_business_day(d: date, holidays: set) -> date:
     try:
         for _ in range(_MAX_SEARCH_DAYS):
             n += timedelta(days=1)
-            if is_open(n, holidays):
+            if _is_open_validated(n, holidays):
                 return n
     except OverflowError as exc:
         raise ValueError("date out of range") from exc
@@ -68,7 +75,7 @@ def previous_business_day(d: date, holidays: set) -> date:
     try:
         for _ in range(_MAX_SEARCH_DAYS):
             n -= timedelta(days=1)
-            if is_open(n, holidays):
+            if _is_open_validated(n, holidays):
                 return n
     except OverflowError as exc:
         raise ValueError("date out of range") from exc
@@ -86,6 +93,6 @@ def business_days_between(start: date, end: date, holidays: set) -> int:
     count, cursor = 0, start
     while cursor < end:
         cursor += timedelta(days=1)
-        if is_open(cursor, holidays):
+        if _is_open_validated(cursor, holidays):
             count += 1
     return count

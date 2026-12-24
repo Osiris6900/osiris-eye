@@ -10,6 +10,57 @@ from decimal import Decimal, InvalidOperation
 import json
 import math
 from pathlib import Path
+import re
+
+MAX_EVIDENCE_BYTES = 1_048_576
+MAX_OBSERVATIONS = 100_000
+# Canonical decimal only: no underscores, whitespace, sign, hex, or
+# leading-zero padding that different parsers read differently.
+_PRICE_RE = re.compile(r"(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?\Z")
+
+
+def _unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _load_evidence(path):
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_EVIDENCE_BYTES + 1)
+    if len(raw) > MAX_EVIDENCE_BYTES:
+        raise ValueError("evidence file too large")
+    return json.loads(raw, object_pairs_hook=_unique_object,
+                      parse_constant=_reject_constant)
+
+
+def _price(value):
+    """Finite positive price of credible magnitude, else None.
+
+    Decimal("1e999999") is finite and positive yet non-canonical: any
+    downstream fixed-point/quantize arithmetic on it blows up. Bound the
+    adjusted exponent and digit count, and reject non-canonical strings.
+    """
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return None
+    if isinstance(value, str) and not _PRICE_RE.match(value):
+        return None
+    try:
+        price = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    if not price.is_finite() or price <= 0:
+        return None
+    if not -12 <= price.adjusted() <= 12 or len(price.as_tuple().digits) > 30:
+        return None
+    return price
 
 def _finite(value) -> bool:
     """math.isfinite that never crashes: a huge int (e.g. 10**400 from
@@ -31,7 +82,7 @@ def timestamp(value):
 
 def validate(rows, max_delay_seconds=300):
     errors = []
-    if not isinstance(rows, list) or not rows:
+    if not isinstance(rows, list) or not rows or len(rows) > MAX_OBSERVATIONS:
         return ["observations must be a non-empty array"]
     # NaN/inf would silently disable the stale-feed comparison below
     # (delay > NaN is False; delay > inf is False), so reject non-finite.
@@ -58,12 +109,8 @@ def validate(rows, max_delay_seconds=300):
                 errors.append(f"{index}: stale feed")
         except (ValueError, TypeError, OverflowError) as exc:
             errors.append(f"{index}: invalid timestamp: {exc}")
-        try:
-            price = Decimal(str(row.get("price")))
-            if not price.is_finite() or price <= 0:
-                errors.append(f"{index}: price must be finite and positive")
-        except (InvalidOperation, TypeError):
-            errors.append(f"{index}: invalid price")
+        if _price(row.get("price")) is None:
+            errors.append(f"{index}: price must be finite and positive")
     return errors
 
 if __name__ == "__main__":
@@ -73,6 +120,9 @@ if __name__ == "__main__":
     a = p.parse_args()
     if a.max_delay_seconds < 0:
         p.error("max-delay-seconds must be nonnegative")
-    failures = validate(json.loads(a.observations.read_text()), a.max_delay_seconds)
+    try:
+        failures = validate(_load_evidence(a.observations), a.max_delay_seconds)
+    except (OSError, ValueError) as exc:
+        failures = [f"unreadable observations: {exc}"]
     print(json.dumps({"passed": not failures, "errors": failures}))
     raise SystemExit(bool(failures))

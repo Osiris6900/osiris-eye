@@ -68,5 +68,25 @@ class EvidenceGateTests(unittest.TestCase):
             verify([record("site-a"), bad])
 
 
+
+class VantageEvasionTests(unittest.TestCase):
+    def test_case_and_unicode_lookalike_vantages_rejected(self):
+        for other in ("SITE-A", "Site-A", "site-\u0430", "\uff53ite-a",
+                      "-site-b", "_site-b", "site b", "site.b"):
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                verify([record("site-a"), record(other)])
+
+    def test_duplicate_key_and_oversize_evidence_rejected(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            dup = Path(tmp) / "dup.json"
+            dup.write_text('{"tcp_reachable": false, "tcp_reachable": true}')
+            with self.assertRaises(ValueError):
+                gate._load_evidence(dup)
+            big = Path(tmp) / "big.json"
+            big.write_bytes(b" " * (gate.MAX_EVIDENCE_BYTES + 1))
+            with self.assertRaises(ValueError):
+                gate._load_evidence(big)
+
 if __name__ == "__main__":
     unittest.main()

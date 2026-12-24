@@ -10,6 +10,38 @@ import hashlib
 import json
 from pathlib import Path
 
+MAX_EVIDENCE_BYTES = 1_048_576
+
+
+def _unique_object(pairs):
+    # Duplicate JSON keys must not launder a failing field into a passing
+    # one (json.loads silently keeps the last value).
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _loads_evidence(raw: bytes):
+    if len(raw) > MAX_EVIDENCE_BYTES:
+        raise ValueError("evidence file too large")
+    return json.loads(raw, object_pairs_hook=_unique_object,
+                      parse_constant=_reject_constant)
+
+
+def _load_evidence(path):
+    # Bounded read: never materialise an unbounded evidence file.
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_EVIDENCE_BYTES + 1)
+    return _loads_evidence(raw)
+
+
 WORKSTREAMS = {
     "dashboard": 363, "paper_account": 364, "p2p_telemetry": 365,
     "network_acceptance": 366, "receipt_to_order": 367,
@@ -89,7 +121,7 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=Path("."))
     args = parser.parse_args()
     try:
-        result = evaluate(json.loads(args.manifest.read_text()), args.root)
+        result = evaluate(_load_evidence(args.manifest), args.root)
     except (OSError, ValueError) as exc:
         result = {"status": "blocked", "failures": [str(exc)], "paper_only": True}
     print(json.dumps(result, sort_keys=True))
