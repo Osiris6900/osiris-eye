@@ -120,6 +120,11 @@ BROKER_CASH_TOLERANCE = Decimal("0")
 BROKER_BUYING_POWER_TOLERANCE = Decimal("0")
 BROKER_SNAPSHOT_MAX_AGE_SECONDS = Decimal("300")
 BROKER_SNAPSHOT_MAX_FUTURE_SKEW_SECONDS = Decimal("60")
+# Freshness-budget ceilings, matching paper_observation_bridge: an
+# unbounded stored budget (``1e1000`` seconds becomes float ``inf``)
+# would declare every stale mark fresh and disable the stale check.
+MAX_MARKET_AGE_SECONDS = Decimal("86400")
+MAX_FUTURE_SKEW_SECONDS = Decimal("3600")
 # In-process budget for one pre-trade decision. There is no separate risk process.
 _PRETRADE_TIMEOUT_SECONDS = 5.0
 PRETRADE_RISK_EVENT = "pretrade_risk_decision"
@@ -1535,6 +1540,10 @@ def execution_context(
             conn.execute("BEGIN")
             _assert_ready(conn)
             account = conn.execute("SELECT * FROM paper_exec_meta WHERE id=1").fetchone()
+            if _stored_freshness_bounds(account) is None:
+                # Consumers float() these budgets; never hand out a stored
+                # policy that would widen freshness past the ceilings.
+                raise ValueError("invalid_freshness_bounds")
             position, gross = _book(conn, normalized, px)
             if side.upper() == "BUY":
                 pending_position, pending_gross = _open_buy_exposure(conn, normalized, now)
@@ -1705,6 +1714,8 @@ def initialize_paper_account(
     cash = _number(initial_cash, positive=True)
     max_age = _number(max_market_age_seconds, positive=True)
     skew = _number(max_future_skew_seconds)
+    if max_age > MAX_MARKET_AGE_SECONDS or skew > MAX_FUTURE_SKEW_SECONDS:
+        raise ValueError("invalid_freshness_bounds")
     with _lock:
         conn = _connect()
         try:
@@ -2156,14 +2167,40 @@ def authorize_paper_submission(
                 conn.close()
 
 
+def _stored_freshness_bounds(account: Any) -> tuple[float, float] | None:
+    """Stored (max_age, max_skew) seconds, or None if the policy is unusable.
+
+    A legacy or corrupt stored budget above the ceilings must fail closed
+    everywhere it is read, not become float ``inf`` and pass every age.
+    """
+    try:
+        raw_age = account["max_market_age_seconds"]
+        raw_skew = account["max_future_skew_seconds"]
+    except (KeyError, TypeError, IndexError):
+        return None
+    if any(isinstance(value, bool) or not isinstance(value, (str, int, Decimal))
+           for value in (raw_age, raw_skew)):
+        return None
+    try:
+        max_age = bounded_decimal(raw_age)
+        skew = bounded_decimal(raw_skew)
+    except ValueError:
+        return None
+    if not 0 < max_age <= MAX_MARKET_AGE_SECONDS:
+        return None
+    if not 0 <= skew <= MAX_FUTURE_SKEW_SECONDS:
+        return None
+    return float(max_age), float(skew)
+
+
 def _fresh(account: sqlite3.Row, observed_at: object, now: object) -> bool:
     observed = _parse_time(observed_at)
     current = _parse_time(now)
-    if observed is None or current is None:
+    bounds = _stored_freshness_bounds(account)
+    if observed is None or current is None or bounds is None:
         return False
     age = (current - observed).total_seconds()
-    max_age = float(Decimal(account["max_market_age_seconds"]))
-    skew = float(Decimal(account["max_future_skew_seconds"]))
+    max_age, skew = bounds
     return -skew <= age <= max_age
 
 
@@ -3071,7 +3108,9 @@ def _screen_observation(
     enforce_time_order: bool,
 ) -> tuple[bool, str]:
     clock = _parse_time(now)
-    if clock is None or item["event"] is None or item["received"] is None:
+    bounds = _stored_freshness_bounds(account)
+    if clock is None or item["event"] is None or item["received"] is None \
+            or bounds is None:
         return False, "invalid_timestamp"
     return admit_market_observation(
         symbol=item["symbol"],
@@ -3081,8 +3120,8 @@ def _screen_observation(
         received_time=item["received"],
         available_time=item["available"],
         now=clock,
-        max_age_seconds=float(Decimal(account["max_market_age_seconds"])),
-        max_future_skew_seconds=float(Decimal(account["max_future_skew_seconds"])),
+        max_age_seconds=bounds[0],
+        max_future_skew_seconds=bounds[1],
         previous=_load_mark_cursor(conn, item["symbol"]),
         sequence=item["sequence"],
         bid=item["bid"],
@@ -4614,7 +4653,8 @@ def account_valuation(
         raise ValueError("valuation_timezone_required")
     policies = (max_age_seconds, max_future_skew_seconds)
     if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
-           for v in policies) or max_age_seconds <= 0 or max_future_skew_seconds < 0:
+           for v in policies) or not 0 < max_age_seconds <= float(MAX_MARKET_AGE_SECONDS) \
+            or not 0 <= max_future_skew_seconds <= float(MAX_FUTURE_SKEW_SECONDS):
         raise ValueError("invalid_valuation_policy")
     if account.get("broker_accounting_pending") is True:
         return {

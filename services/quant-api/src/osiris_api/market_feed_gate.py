@@ -31,6 +31,12 @@ PAPER_MARK_SOURCES = frozenset({
 })
 # A new mark may be at most this many times the last good mark, in either direction.
 DEFAULT_MAX_MARK_JUMP_MULTIPLE = Decimal("10")
+# Freshness-budget ceilings (one day / one hour, as in the paper bridge):
+# an unbounded caller budget would disable the stale/future checks.
+_MAX_AGE_MS = 86_400_000
+_MAX_FUTURE_SKEW_MS = 3_600_000
+# 9999-12-31T23:59:59.999Z: the largest instant a datetime can name.
+_MAX_TIME_MS = 253402300799000
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -65,11 +71,16 @@ def validate_market_observation(
     max_future_skew_ms: int = 0,
 ) -> tuple[bool, str]:
     """Fail closed on invalid provenance, time, value and entitlement."""
-    if not observation.authenticated:
+    if not isinstance(observation, MarketObservation):
+        return False, "invalid_observation"
+    # Trust flags are exact booleans; "false"/1 must not coerce to trusted.
+    if observation.authenticated is not True:
         return False, "source_unauthenticated"
-    if not observation.entitled:
+    if observation.entitled is not True:
         return False, "source_unentitled"
-    if not observation.symbol.strip() or not observation.source.strip():
+    if not isinstance(observation.symbol, str) or not observation.symbol.strip() \
+            or not isinstance(observation.source, str) \
+            or not observation.source.strip():
         return False, "missing_instrument_or_source"
     if isinstance(observation.price, bool) or not isinstance(observation.price, (int, float)):
         return False, "invalid_price"
@@ -87,8 +98,14 @@ def validate_market_observation(
     )
     if any(type(value) is not int or value < 0 for value in timestamps):
         return False, "invalid_timestamp"
+    if max_age_ms > _MAX_AGE_MS or max_future_skew_ms > _MAX_FUTURE_SKEW_MS \
+            or observation.event_time_ms > _MAX_TIME_MS \
+            or observation.received_time_ms > _MAX_TIME_MS \
+            or decision_time_ms > _MAX_TIME_MS:
+        return False, "invalid_timestamp"
     if previous_event_time_ms is not None and (
         type(previous_event_time_ms) is not int or previous_event_time_ms < 0
+        or previous_event_time_ms > _MAX_TIME_MS
     ):
         return False, "invalid_previous_timestamp"
     if observation.event_time_ms > observation.received_time_ms:
