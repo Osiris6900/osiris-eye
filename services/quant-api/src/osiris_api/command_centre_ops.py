@@ -33,6 +33,9 @@ _DEFAULT_SLA = {"critical": 900.0, "high": 3600.0,
 _DEFAULT_ACK_SLA = {"critical": 300.0, "high": 900.0,
                     "medium": 3600.0, "low": 14400.0}
 _STATUSES = ("open", "acknowledged", "resolved")
+# Caller SLA policy may tighten triage, not disable it: an SLA of 1e308
+# seconds reported a year-old critical incident as not breached.
+_MAX_SLA_SECONDS = 30 * 86400.0
 
 
 def _sla_table(value: Any, field: str, defaults: dict) -> dict[str, float]:
@@ -42,8 +45,9 @@ def _sla_table(value: Any, field: str, defaults: dict) -> dict[str, float]:
     out = dict(defaults)
     for severity, raw in value.items():
         seconds = finite(raw, f"{field}.{severity}")
-        if seconds <= 0:
-            raise ValueError(f"{field}.{severity} must be > 0")
+        if seconds <= 0 or seconds > _MAX_SLA_SECONDS:
+            raise ValueError(
+                f"{field}.{severity} must be in (0, {_MAX_SLA_SECONDS:g}]")
         out[severity] = seconds
     return out
 

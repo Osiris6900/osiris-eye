@@ -27,6 +27,21 @@ from typing import Any
 from ._systems_a_common import PAPER_ONLY, finite, integer, mean, series
 
 _MAX_PATH_PERIODS = 2_000_000
+_MAX_HISTORY = 100_000
+
+
+def _require_finite_result(value: Any) -> None:
+    # Huge-but-finite mu/sigma/history overflowed wealth to Infinity and
+    # published NaN standard errors; that is not a simulation result.
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("monte carlo result is not finite")
+    elif isinstance(value, dict):
+        for item in value.values():
+            _require_finite_result(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _require_finite_result(item)
 _MODES = ("block_bootstrap", "gaussian", "student_t")
 
 
@@ -57,6 +72,8 @@ def evaluate_monte_carlo(payload: Any) -> dict[str, Any]:
     if paths * periods > _MAX_PATH_PERIODS:
         raise ValueError(f"paths * periods must be <= {_MAX_PATH_PERIODS}")
     seed = integer(payload.get("seed", 7), "seed")
+    if abs(seed) > 2**63 - 1:
+        raise ValueError("seed must fit in a signed 64-bit integer")
     antithetic = payload.get("antithetic", False)
     if not isinstance(antithetic, bool):
         raise ValueError("antithetic must be a boolean")
@@ -70,12 +87,26 @@ def evaluate_monte_carlo(payload: Any) -> dict[str, Any]:
     if not 0.0 < threshold < 1.0:
         raise ValueError("drawdown_threshold must be in (0, 1)")
 
+    # Mode-irrelevant inputs must not be silently ignored: a caller who
+    # supplied mu/sigma for a bootstrap (or history for a gaussian run)
+    # would otherwise read results computed from other assumptions.
+    irrelevant = {
+        "block_bootstrap": ("mu", "sigma", "degrees_of_freedom"),
+        "gaussian": ("returns_history", "block_length",
+                     "degrees_of_freedom"),
+        "student_t": ("returns_history", "block_length"),
+    }[mode]
+    supplied = [f for f in irrelevant if payload.get(f) is not None]
+    if supplied:
+        raise ValueError(
+            f"fields not used by mode {mode}: {sorted(supplied)}")
     history: list[float] = []
     mu = sigma = df = 0.0
     block_length = 1
     if mode == "block_bootstrap":
         history = series(payload.get("returns_history"),
-                         "returns_history", min_len=20)
+                         "returns_history", min_len=20,
+                         max_len=_MAX_HISTORY)
         if any(r < -1.0 for r in history):
             raise ValueError("returns_history has a return < -100%")
         block_length = integer(payload.get("block_length", 5),
@@ -167,7 +198,7 @@ def evaluate_monte_carlo(payload: Any) -> dict[str, Any]:
         return {"var": var,
                 "expected_shortfall": max(mean(tail) if tail else var, var)}
 
-    return {
+    result = {
         "system": 22, **PAPER_ONLY,
         "mode": mode,
         "paths": paths,
@@ -210,3 +241,5 @@ def evaluate_monte_carlo(payload: Any) -> dict[str, Any]:
         "forecast_or_guarantee": False,
         "calibrated_to_live_market": False,
     }
+    _require_finite_result(result)
+    return result

@@ -202,8 +202,14 @@ class ResearchStore:
 
     @staticmethod
     def _serialize(row: sqlite3.Row) -> dict[str, Any]:
+        stored = row["payload_json"]
+        # A corrupt/foreign row must not make reads parse an unbounded
+        # blob: writes cap payloads, so anything larger is corrupt.
+        if not isinstance(stored, str) \
+                or len(stored.encode("utf-8")) > MAX_PAYLOAD_BYTES:
+            raise ValueError("stored observation payload is corrupt")
         try:
-            payload = json.loads(row["payload_json"])
+            payload = json.loads(stored)
         except (TypeError, ValueError) as exc:
             raise ValueError("stored observation payload is corrupt") from exc
         if not isinstance(payload, dict):
