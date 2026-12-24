@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs::{self, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -503,7 +503,16 @@ impl PeerTrust {
         if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_STORE_BYTES {
             return Err(TrustError::CorruptStore);
         }
-        let bytes = fs::read(path).map_err(|_| TrustError::CorruptStore)?;
+        // Bounded read, not fs::read: the metadata length check above
+        // is not atomic with the read, so a file swapped/grown in
+        // between must not allocate past the store cap.
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .and_then(|file| file.take(MAX_STORE_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|_| TrustError::CorruptStore)?;
+        if bytes.is_empty() || bytes.len() as u64 > MAX_STORE_BYTES {
+            return Err(TrustError::CorruptStore);
+        }
         let parsed: QuarantineFile = serde_json::from_slice(&bytes).map_err(|_| TrustError::CorruptStore)?;
         if parsed.schema != SCHEMA || parsed.records.len() > MAX_TRACKED_PEERS {
             return Err(TrustError::CorruptStore);
