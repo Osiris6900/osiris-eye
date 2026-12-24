@@ -30,6 +30,61 @@ MIN_QUORUM_OBSERVERS = 3
 MIN_QUORUM_SOURCES = 2
 DEFAULT_MAX_DEVIATION_PCT = 1.0
 MAX_SERIES_LENGTH = 10_000
+MAX_CONSENSUS_REPORTS = 10_000
+MAX_IDENTITY_LENGTH = 128
+
+
+def _identity(value: Any) -> str:
+    """Normalized observer/source identity; case variants are one identity."""
+    if not isinstance(value, str):
+        raise ValueError("invalid_consensus_report")
+    normalized = value.strip().casefold()
+    if not normalized or len(normalized) > MAX_IDENTITY_LENGTH:
+        raise ValueError("invalid_consensus_report")
+    return normalized
+
+
+def _report_value(report: Any) -> float:
+    if not isinstance(report, dict) or isinstance(report.get("value"), bool):
+        raise ValueError("invalid_consensus_report")
+    try:
+        value = float(report["value"])
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("invalid_consensus_report") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("invalid_consensus_report")
+    return value
+
+
+def _consensus_bounds(min_observers: Any, min_sources: Any,
+                      max_deviation_pct: Any) -> None:
+    for bound in (min_observers, min_sources):
+        if isinstance(bound, bool) or not isinstance(bound, int) or bound < 1:
+            raise ValueError("invalid_consensus_bounds")
+    if (isinstance(max_deviation_pct, bool)
+            or not isinstance(max_deviation_pct, (int, float))
+            or not math.isfinite(max_deviation_pct)
+            or max_deviation_pct <= 0):
+        raise ValueError("invalid_consensus_bounds")
+
+
+def _observer_reports(reports: Iterable[dict[str, Any]]) -> list[tuple[str, str, float]]:
+    """(observer, source, value) entries with normalized identities.
+
+    The quorum is over *independent observers*: one observer filing many
+    reports (or case variants of one source) counts once toward quorum,
+    so it cannot manufacture consensus on its own.
+    """
+    entries: list[tuple[str, str, float]] = []
+    for report in reports:
+        if len(entries) >= MAX_CONSENSUS_REPORTS:
+            raise ValueError("too_many_consensus_reports")
+        if not isinstance(report, dict):
+            raise ValueError("invalid_consensus_report")
+        entries.append((_identity(report.get("observer")),
+                        _identity(report.get("source")),
+                        _report_value(report)))
+    return entries
 
 
 # ---------------------------------------------------------------- consensus
@@ -53,6 +108,8 @@ def quote_value(stored_payload: dict[str, Any]) -> float:
         raise ValueError("invalid_stored_payload")
     for key in ("last", "close", "rate_per_usd"):
         if key in quote and quote[key] is not None:
+            if isinstance(quote[key], bool):
+                raise ValueError("invalid_quote_value")
             try:
                 value = float(quote[key])
             except (TypeError, ValueError, OverflowError) as exc:
@@ -86,40 +143,29 @@ def consensus_price(
     the median — so no single provider or peer can dictate the price. The
     accepted price is the median of the *agreeing* reports only.
     """
-    if min_observers < 1 or min_sources < 1 or max_deviation_pct <= 0:
-        raise ValueError("invalid_consensus_bounds")
-    values: list[float] = []
-    sources: dict[str, int] = {}
-    for report in reports:
-        try:
-            value = float(report["value"])
-        except (KeyError, TypeError, ValueError, OverflowError) as exc:
-            raise ValueError("invalid_consensus_report") from exc
-        if not math.isfinite(value) or value <= 0:
-            raise ValueError("invalid_consensus_report")
-        source = str(report.get("source", "")).strip()
-        if not source:
-            raise ValueError("invalid_consensus_report")
-        values.append(value)
-        sources[source] = sources.get(source, 0) + 1
+    _consensus_bounds(min_observers, min_sources, max_deviation_pct)
+    entries = _observer_reports(reports)
+    values = [value for _, _, value in entries]
+    sources = {source for _, source, _ in entries}
+    observers = {observer for observer, _, _ in entries}
 
-    if len(values) < min_observers:
+    if len(observers) < min_observers:
         return {"accepted": False, "reason": "observer_quorum_not_met",
-                "observers": len(values), "sources": len(sources)}
+                "observers": len(observers), "sources": len(sources)}
     if len(sources) < min_sources:
         return {"accepted": False, "reason": "source_quorum_not_met",
-                "observers": len(values), "sources": len(sources)}
+                "observers": len(observers), "sources": len(sources)}
 
     med = _median(values)
     inliers = [v for v in values if abs(v - med) / med * 100.0 <= max_deviation_pct]
     if len(inliers) < min_observers:
         return {"accepted": False, "reason": "consensus_disagreement",
-                "observers": len(values), "sources": len(sources),
+                "observers": len(observers), "sources": len(sources),
                 "agreeing": len(inliers)}
     return {
         "accepted": True,
         "price": _median(inliers),
-        "observers": len(values),
+        "observers": len(observers),
         "sources": len(sources),
         "agreeing": len(inliers),
         "agreement_ratio": round(len(inliers) / len(values), 4),
@@ -165,20 +211,21 @@ def source_weights_from_reports(
     a bounded, transparent heuristic — never an authority grant: the quorum
     and inlier gates below still apply unchanged.
     """
+    for bound in (min_weight, max_weight, scale_pct, floor_pct):
+        if (isinstance(bound, bool) or not isinstance(bound, (int, float))
+                or not math.isfinite(bound)):
+            raise ValueError("invalid_weight_bounds")
     if not 0 < min_weight <= 1 <= max_weight or scale_pct <= 0 or floor_pct <= 0:
         raise ValueError("invalid_weight_bounds")
     per_source: dict[str, list[float]] = {}
     values: list[float] = []
     for report in reports:
-        try:
-            value = float(report["value"])
-        except (KeyError, TypeError, ValueError, OverflowError) as exc:
-            raise ValueError("invalid_consensus_report") from exc
-        if not math.isfinite(value) or value <= 0:
+        if len(values) >= MAX_CONSENSUS_REPORTS:
+            raise ValueError("too_many_consensus_reports")
+        if not isinstance(report, dict):
             raise ValueError("invalid_consensus_report")
-        source = str(report.get("source", "")).strip()
-        if not source:
-            raise ValueError("invalid_consensus_report")
+        value = _report_value(report)
+        source = _identity(report.get("source"))
         per_source.setdefault(source, []).append(value)
         values.append(value)
     if not values:
@@ -217,58 +264,49 @@ def weighted_consensus_price(
             reports, min_observers=min_observers, min_sources=min_sources,
             max_deviation_pct=max_deviation_pct,
         )
-    if min_observers < 1 or min_sources < 1 or max_deviation_pct <= 0:
-        raise ValueError("invalid_consensus_bounds")
-    entries: list[tuple[float, float, str]] = []
-    sources: dict[str, int] = {}
-    for report in reports:
-        try:
-            value = float(report["value"])
-        except (KeyError, TypeError, ValueError, OverflowError) as exc:
-            raise ValueError("invalid_consensus_report") from exc
-        if not math.isfinite(value) or value <= 0:
-            raise ValueError("invalid_consensus_report")
-        source = str(report.get("source", "")).strip()
-        if not source:
-            raise ValueError("invalid_consensus_report")
-        try:
-            raw_weight = float(weights.get(source, 1.0))
-        except (TypeError, ValueError, OverflowError):
-            raw_weight = 1.0
-        if not math.isfinite(raw_weight):
-            raw_weight = 1.0
-        weight = min(max(raw_weight, MIN_SOURCE_WEIGHT), MAX_SOURCE_WEIGHT)
-        entries.append((value, weight, source))
-        sources[source] = sources.get(source, 0) + 1
+    _consensus_bounds(min_observers, min_sources, max_deviation_pct)
+    if not isinstance(weights, dict):
+        raise ValueError("invalid_consensus_weights")
+    normalized_weights = {
+        key.strip().casefold(): value for key, value in weights.items()
+        if isinstance(key, str)
+    }
 
-    if len(entries) < min_observers:
+    def clamped_weight(source: str) -> float:
+        raw = normalized_weights.get(source, 1.0)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return 1.0
+        if not math.isfinite(raw):
+            return 1.0
+        return min(max(float(raw), MIN_SOURCE_WEIGHT), MAX_SOURCE_WEIGHT)
+
+    parsed = _observer_reports(reports)
+    entries = [(value, clamped_weight(source), source)
+               for _, source, value in parsed]
+    sources = {source for _, _, source in entries}
+    observers = {observer for observer, _, _ in parsed}
+
+    if len(observers) < min_observers:
         return {"accepted": False, "reason": "observer_quorum_not_met",
-                "observers": len(entries), "sources": len(sources)}
+                "observers": len(observers), "sources": len(sources)}
     if len(sources) < min_sources:
         return {"accepted": False, "reason": "source_quorum_not_met",
-                "observers": len(entries), "sources": len(sources)}
+                "observers": len(observers), "sources": len(sources)}
 
     med = _median([value for value, _, _ in entries])
     inliers = [(value, weight, source) for value, weight, source in entries
                if abs(value - med) / med * 100.0 <= max_deviation_pct]
     if len(inliers) < min_observers:
         return {"accepted": False, "reason": "consensus_disagreement",
-                "observers": len(entries), "sources": len(sources),
+                "observers": len(observers), "sources": len(sources),
                 "agreeing": len(inliers)}
-    weights_used: dict[str, float] = {}
-    for source in sorted(sources):
-        try:
-            raw = float(weights.get(source, 1.0))
-        except (TypeError, ValueError, OverflowError):
-            raw = 1.0
-        if not math.isfinite(raw):
-            raw = 1.0
-        weights_used[source] = round(min(max(raw, MIN_SOURCE_WEIGHT), MAX_SOURCE_WEIGHT), 4)
+    weights_used = {source: round(clamped_weight(source), 4)
+                    for source in sorted(sources)}
     return {
         "accepted": True,
         "price": _weighted_median([(value, weight) for value, weight, _ in inliers]),
         "method": "weighted_median_of_inliers",
-        "observers": len(entries),
+        "observers": len(observers),
         "sources": len(sources),
         "agreeing": len(inliers),
         "agreement_ratio": round(len(inliers) / len(entries), 4),

@@ -11,6 +11,28 @@ from typing import Callable
 from osiris_api.config.ultra_fast_config import UltraFastConfig
 
 _BINARY_TICK = struct.Struct("<QddI")
+MAX_SYMBOL_LENGTH = 64
+MAX_SUBSCRIBERS_PER_SYMBOL = 256
+
+
+def _strict_number(value: object) -> float:
+    """JSON number or numeric string; bool/other types never coerce."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError("tick rejected")
+    if isinstance(value, str) and (not value.strip() or "_" in value):
+        raise ValueError("tick rejected")
+    return float(value)
+
+
+def _strict_int(value: object) -> int:
+    """JSON integer or digit string; floats never truncate into ints."""
+    if isinstance(value, bool):
+        raise ValueError("tick rejected")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+        return int(value.strip())
+    raise ValueError("tick rejected")
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +82,9 @@ class UltraFastMarketFeed:
     """Paper-only feed adapter. No sub-microsecond or lock-free guarantees."""
 
     def __init__(self, buffer_size: int = 65536, max_age_ns: int = 30_000_000_000):
+        if (isinstance(max_age_ns, bool) or not isinstance(max_age_ns, int)
+                or max_age_ns <= 0):
+            raise ValueError("max_age_ns must be a positive integer")
         self.buffer = BoundedTickBuffer(buffer_size)
         self.max_age_ns = max_age_ns
         self.last_sequence: dict[str, int] = {}
@@ -75,7 +100,8 @@ class UltraFastMarketFeed:
                 raise TypeError("symbol required")
             symbol = symbol.strip()
             if (
-                not symbol
+                not symbol or len(symbol) > MAX_SYMBOL_LENGTH
+                or any(ord(c) < 32 or ord(c) == 127 for c in symbol)
                 or isinstance(price, bool) or not isinstance(price, (int, float))
                 or not math.isfinite(price) or price <= 0
                 or isinstance(size, bool) or not isinstance(size, (int, float))
@@ -118,7 +144,13 @@ class UltraFastMarketFeed:
         return self.buffer.pop_batch(max_ticks)
 
     def subscribe(self, symbol: str, callback: Callable[[TickData], None]) -> None:
-        self.subscribers.setdefault(symbol, []).append(callback)
+        if (not isinstance(symbol, str) or not symbol.strip()
+                or len(symbol.strip()) > MAX_SYMBOL_LENGTH):
+            raise ValueError("invalid symbol")
+        callbacks = self.subscribers.setdefault(symbol, [])
+        if len(callbacks) >= MAX_SUBSCRIBERS_PER_SYMBOL:
+            raise ValueError("subscriber limit reached")
+        callbacks.append(callback)
 
     def unsubscribe(self, symbol: str, callback: Callable[[TickData], None]) -> None:
         callbacks = self.subscribers.get(symbol, [])
@@ -148,11 +180,15 @@ class OSIRISUltraFastAdapter:
     def process_websocket_message(self, message: dict, *,
                                   received_ns: int | None = None) -> bool:
         try:
-            symbol = str(message.get("s") or message["symbol"])
-            price = float(message.get("p", message.get("price")))
-            size = float(message.get("q", message.get("quantity")))
-            timestamp_ms = int(message.get("T", message.get("time")))
-            sequence = int(message.get("t", message.get("id")))
+            if not isinstance(message, dict):
+                raise ValueError("tick rejected")
+            symbol = message.get("s") or message["symbol"]
+            if not isinstance(symbol, str):
+                raise ValueError("tick rejected")
+            price = _strict_number(message.get("p", message.get("price")))
+            size = _strict_number(message.get("q", message.get("quantity")))
+            timestamp_ms = _strict_int(message.get("T", message.get("time")))
+            sequence = _strict_int(message.get("t", message.get("id")))
         except (KeyError, ValueError, TypeError, OverflowError):
             self.feed.rejected += 1
             return False
