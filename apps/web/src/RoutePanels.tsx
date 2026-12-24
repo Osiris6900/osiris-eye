@@ -191,6 +191,7 @@ export function parseExecutionTca(value: unknown): ExecutionTca | null {
       !Array.isArray(data.orders) || data.orders.length > 1000) return null;
   const orders = rows(data.orders);
   if (orders.length !== data.orders.length ||
+      new Set(orders.map(order => order.client_order_id)).size !== orders.length ||
       !orders.every(order => label(order.client_order_id) && label(order.symbol) &&
         label(order.side) && label(order.strategy) && label(order.status) &&
         decimal(order.executed_shortfall) &&
@@ -201,7 +202,13 @@ export function parseExecutionTca(value: unknown): ExecutionTca | null {
   if (totals && (!decimal(totals.executed_shortfall) ||
       !decimal(totals.executed_shortfall_bps) || !decimal(totals.fees) ||
       !nonNegativeInt(totals.order_count) ||
-      !nonNegativeInt(totals.fill_count))) return null;
+      !nonNegativeInt(totals.fill_count) ||
+      // Totals must reconcile with the order rows they summarise; a
+      // mismatch is a partial/mixed payload, not a cost board.
+      totals.order_count !== orders.length ||
+      totals.fill_count !== data.analyzed_fill_count ||
+      orders.reduce((sum, order) => sum + (order.fill_count as number), 0)
+        !== data.analyzed_fill_count)) return null;
   return {
     fill_count: data.fill_count, analyzed: data.analyzed_fill_count,
     missing_reference: data.missing_reference_fill_count,
@@ -226,7 +233,7 @@ export function parseCommandCentre(value: unknown): CommandCentre | null {
       data.independent_host_verified !== false ||
       !['critical', 'degraded', 'no_known_incidents'].includes(String(data.overall_status)) ||
       !incidents || !nonNegativeInt(incidents.open_count) ||
-      !Array.isArray(incidents.open) ||
+      !Array.isArray(incidents.open) || incidents.open.length > 10_000 ||
       incidents.open.length !== incidents.open_count ||
       typeof incidents.kill_switch_latched !== 'boolean' ||
       !alerts || !nonNegativeInt(alerts.pending_count) ||
@@ -267,18 +274,33 @@ export function parseMetrics(text: unknown): Metrics | null {
   if (typeof text !== 'string' || text.length > 65_536) return null;
   const requests: Metrics['requests'] = [];
   const peer_gauges: Metrics['peer_gauges'] = [];
+  // A Prometheus scrape has one series per label set: a duplicate
+  // series/gauge is a mixed or replayed scrape, and rendering both
+  // rows double-counts traffic/peers (and collides as React keys).
+  const seenSeries = new Set<string>();
   for (const line of text.split('\n')) {
     if (!line || line.startsWith('#')) continue;
     const request = line.match(
-      /^osiris_requests_total\{component="([a-z_]+)",status_class="([1-5]xx)"\} (\d+(?:\.\d+)?)$/);
+      /^osiris_requests_total\{component="([a-z_]{1,64})",status_class="([1-5]xx)"\} (\d{1,20}(?:\.\d{1,6})?)$/);
     if (request) {
+      const key = `requests:${request[1]}:${request[2]}`;
+      if (seenSeries.has(key)) return null;
+      seenSeries.add(key);
       requests.push({ component: request[1], status_class: request[2], total: request[3] });
       continue;
     }
-    if (/^osiris_request_duration_ms_sum\{component="[a-z_]+",status_class="[1-5]xx"\} \d+(?:\.\d+)?$/
-      .test(line)) continue;
-    const gauge = line.match(/^(osiris_p2p_[a-z_]+) (\d+(?:\.\d+)?)$/);
+    const duration = line.match(
+      /^osiris_request_duration_ms_sum\{component="([a-z_]{1,64})",status_class="([1-5]xx)"\} \d{1,20}(?:\.\d{1,6})?$/);
+    if (duration) {
+      const key = `duration:${duration[1]}:${duration[2]}`;
+      if (seenSeries.has(key)) return null;
+      seenSeries.add(key);
+      continue;
+    }
+    const gauge = line.match(/^(osiris_p2p_[a-z_]+) (\d{1,20}(?:\.\d{1,6})?)$/);
     if (gauge && PEER_GAUGES.includes(gauge[1])) {
+      if (seenSeries.has(gauge[1])) return null;
+      seenSeries.add(gauge[1]);
       peer_gauges.push([gauge[1].replace('osiris_p2p_', '').replaceAll('_', ' '), gauge[2]]);
       continue;
     }
@@ -614,6 +636,8 @@ export function parseLookup(
       if (data.model_id !== id || data.active !== true ||
           data.independent_review_required !== true ||
           !Array.isArray(data.reasons) || data.reasons.length === 0 ||
+          data.reasons.length > 32 ||
+          new Set(data.reasons).size !== data.reasons.length ||
           !data.reasons.every(reason => label(reason))) return null;
       return [['Model', id], ['Quarantine', 'Active'],
         ['Reasons', (data.reasons as string[]).join(', ')],

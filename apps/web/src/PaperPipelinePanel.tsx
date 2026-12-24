@@ -35,6 +35,16 @@ const record = (value: unknown): Record<string, unknown> | null =>
     ? value as Record<string, unknown> : null;
 const shortText = (value: unknown, max = 200): value is string =>
   typeof value === 'string' && value.length <= max;
+const labelText = (value: unknown, max = 200): value is string =>
+  shortText(value, max) && value.trim().length > 0;
+// A timezone-less or future stamp is not point-in-time evidence for
+// the recorded paper decision this status describes.
+const pastInstant = (value: unknown): boolean => {
+  if (typeof value !== 'string' || value.length > 64 ||
+      !/(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return false;
+  const stamp = Date.parse(value);
+  return Number.isFinite(stamp) && stamp <= Date.now() + 5000;
+};
 
 /**
  * Fail-closed shape check. Gate words must be exact enum values (a
@@ -51,7 +61,7 @@ export function parsePaperPipelineStatus(value: unknown): PaperPipelineStatus {
       || !['approved', 'rejected', 'none'].includes(String(data.proposal))
       || !['pass', 'blocked', 'halted'].includes(String(data.risk))
       || !['filled', 'pending', 'none'].includes(String(data.order))
-      || !shortText(data.instrument, 64) || !shortText(data.timestamp, 64)
+      || !labelText(data.instrument, 64) || !pastInstant(data.timestamp)
       || (data.source !== undefined && !shortText(data.source))
       || (data.detail !== undefined && !shortText(data.detail, 500))) {
     throw new Error('invalid status');
@@ -59,12 +69,16 @@ export function parsePaperPipelineStatus(value: unknown): PaperPipelineStatus {
   if (data.intent != null) {
     const intent = record(data.intent);
     if (!intent
-        || (intent.side !== undefined && !shortText(intent.side, 16))
-        || (intent.status !== undefined && !shortText(intent.status, 64))
+        || (intent.side !== undefined && !labelText(intent.side, 16))
+        || (intent.status !== undefined && !labelText(intent.status, 64))
+        // A paper intent with a non-positive or absurd quantity/price
+        // is a malformed payload, not an order to display.
         || (intent.quantity !== undefined
-          && !(typeof intent.quantity === 'number' && Number.isFinite(intent.quantity)))
+          && !(typeof intent.quantity === 'number' && Number.isFinite(intent.quantity)
+            && intent.quantity > 0 && intent.quantity <= 1e100))
         || (intent.reference_price !== undefined
-          && !(typeof intent.reference_price === 'number' && Number.isFinite(intent.reference_price)))) {
+          && !(typeof intent.reference_price === 'number' && Number.isFinite(intent.reference_price)
+            && intent.reference_price > 0 && intent.reference_price <= 1e100))) {
       throw new Error('invalid status');
     }
   }
@@ -72,8 +86,8 @@ export function parsePaperPipelineStatus(value: unknown): PaperPipelineStatus {
     const reconciliation = record(data.reconciliation);
     if (!reconciliation || typeof reconciliation.passed !== 'boolean'
         || (reconciliation.breaks !== undefined
-          && !(Array.isArray(reconciliation.breaks)
-            && reconciliation.breaks.every(item => shortText(item, 128))))) {
+          && !(Array.isArray(reconciliation.breaks) && reconciliation.breaks.length <= 100
+            && reconciliation.breaks.every(item => labelText(item, 128))))) {
       throw new Error('invalid status');
     }
   }
@@ -88,9 +102,14 @@ export function parsePaperPipelineStatus(value: unknown): PaperPipelineStatus {
       && !(typeof data.fill_count === 'number' && Number.isSafeInteger(data.fill_count)
         && data.fill_count >= 0)) throw new Error('invalid status');
   if (data.positions != null) {
-    if (!Array.isArray(data.positions) || !data.positions.every(item => {
+    // Bounded, duplicate-free positions: duplicate symbols collide as
+    // React keys and can hide a second position behind the first, and
+    // an unbounded list renders as unbounded DOM on every 5s poll.
+    if (!Array.isArray(data.positions) || data.positions.length > 1000
+        || new Set(data.positions.map(item => record(item)?.symbol)).size !== data.positions.length
+        || !data.positions.every(item => {
       const position = record(item);
-      return position && shortText(position.symbol, 64) && position.symbol.length > 0
+      return position && labelText(position.symbol, 64)
         && money(position.quantity) && money(position.average_cost);
     })) throw new Error('invalid status');
   }
@@ -98,8 +117,8 @@ export function parsePaperPipelineStatus(value: unknown): PaperPipelineStatus {
     throw new Error('invalid status');
   }
   if (data.valuation_warnings !== undefined
-      && !(Array.isArray(data.valuation_warnings)
-        && data.valuation_warnings.every(item => shortText(item, 200)))) {
+      && !(Array.isArray(data.valuation_warnings) && data.valuation_warnings.length <= 100
+        && data.valuation_warnings.every(item => labelText(item, 200)))) {
     throw new Error('invalid status');
   }
   return data as PaperPipelineStatus;
@@ -179,7 +198,8 @@ export function PaperPipelinePanel({ authorization = '' }: { authorization?: str
       {status.valuation_as_of && <p>Valuation as of: {status.valuation_as_of}</p>}
       {!!status.valuation_warnings?.length && <p>Valuation: {status.valuation_warnings.join(', ')}</p>}
       {status.positions.length === 0 && <p>No open paper positions recorded.</p>}
-      {status.positions.map(position => <p key={position.symbol}>{position.symbol}: {position.quantity} units · average cost {position.average_cost}</p>)}
+      {status.positions.slice(0, 100).map(position => <p key={position.symbol}>{position.symbol}: {position.quantity} units · average cost {position.average_cost}</p>)}
+      {status.positions.length > 100 && <p role="status">Showing the first 100 of {status.positions.length} paper positions.</p>}
     </div> : <p style={{ color: '#91a4bf' }}>Verified paper accounting unavailable · cash, positions and P&amp;L unavailable</p>}
     <p style={{ color: '#91a4bf' }}>Instrument: {status?.instrument || '—'} · Source: {status?.source || 'unavailable'}</p>
   </section>;
