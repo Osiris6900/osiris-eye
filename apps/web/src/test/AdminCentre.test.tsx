@@ -473,8 +473,11 @@ test('enrolled registry lists nodes and hides key material', async () => {
   expect(screen.getByText('2')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'network' }));
   expect(await screen.findByText(/not a live session or health probe/)).toBeInTheDocument();
-  expect(screen.getByText(new RegExp(`trusted · ${trusted}`))).toBeInTheDocument();
-  expect(screen.getByText(new RegExp(`public untrusted · ${untrusted}`))).toBeInTheDocument();
+  // One malformed node makes the whole list unavailable: silently
+  // dropping it would present a partial registry as complete.
+  expect(screen.getByText('Node list unavailable.')).toBeInTheDocument();
+  expect(screen.queryByText(new RegExp(trusted))).not.toBeInTheDocument();
+  expect(screen.queryByText(new RegExp(untrusted))).not.toBeInTheDocument();
   expect(screen.queryByText(/should-not-render/)).not.toBeInTheDocument();
   expect(screen.queryByText(/supersecretvalue/)).not.toBeInTheDocument();
   expect(screen.queryByText(/not-a-node/)).not.toBeInTheDocument();

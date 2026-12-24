@@ -167,7 +167,7 @@ export function parseDashboard(value: unknown): Dashboard {
           p.supported_asset_classes.length <= 32 &&
           new Set(p.supported_asset_classes).size === p.supported_asset_classes.length &&
           p.supported_asset_classes.every(c => typeof c === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(c));
-      }) || !Number.isFinite(instant(data.generated_at)) || Math.abs(Date.now() - instant(data.generated_at)) > 60_000 ||
+      }) || !Number.isFinite(instant(data.generated_at)) || instant(data.generated_at) > Date.now() + 5000 || Date.now() - instant(data.generated_at) > 60_000 ||
       (data.research_access === 'allowed' && ![data.paper, data.risk, data.pipeline].every(object)) ||
       (data.research_access === 'denied' && [data.paper, data.risk, data.pipeline, data.portfolio ?? null, data.keyless_archive ?? null].some(item => item !== null))) {
     throw new Error('Invalid or expired dashboard response.');
@@ -187,8 +187,10 @@ export function parseBars(value: unknown, provider: string, symbol: string, star
         const stamp = instant(bar.event_time), available = instant(bar.available_at);
         const valid = bar.symbol === symbol && Number.isFinite(stamp) && Number.isFinite(available) &&
           available >= stamp && available <= Date.now() + 5000 && stamp > previous && stamp >= Date.parse(start) && stamp <= Date.parse(end) &&
-          [bar.open, bar.high, bar.low, bar.close].every(n => typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= 1e100) &&
-          typeof bar.volume === 'number' && Number.isFinite(bar.volume) && bar.volume >= 0 &&
+          // 1e15 aligns with the market gate / paper signal ceiling:
+          // 1e100 is a hostile payload, not a price or a volume.
+          [bar.open, bar.high, bar.low, bar.close].every(n => typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= 1e15) &&
+          typeof bar.volume === 'number' && Number.isFinite(bar.volume) && bar.volume >= 0 && bar.volume <= 1e15 &&
           Number(bar.low) <= Math.min(Number(bar.open), Number(bar.close)) &&
           Number(bar.high) >= Math.max(Number(bar.open), Number(bar.close));
         previous = stamp;

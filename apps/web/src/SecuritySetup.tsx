@@ -59,6 +59,12 @@ export function SecuritySetup({ authorization, onAuthorization }: { authorizatio
         && Number.isSafeInteger(fields.expires_seconds)
         && fields.expires_seconds > 0 && fields.expires_seconds <= 3600
         ? fields.expires_seconds : null;
+      // Expiry is part of the contract: without a valid
+      // expires_seconds the lifetime is unknown, and inventing
+      // 600s/900s would present a fabricated validity window.
+      if (action !== 'logout' && expiresSeconds === null) {
+        throw new Error('Invalid authentication response.');
+      }
       if (action === 'enroll') {
         if (typeof fields.secret !== 'string' || !/^[A-Z2-7]{32}$/.test(fields.secret)) throw new Error('Invalid enrollment response.');
         const secret = fields.secret;
@@ -68,21 +74,21 @@ export function SecuritySetup({ authorization, onAuthorization }: { authorizatio
         seedTimer.current = setTimeout(() => {
           setSeed(previous => (previous === secret ? '' : previous));
           setMessage('Authenticator setup key expired. Enroll again for a new key.');
-        }, (expiresSeconds ?? 600) * 1000);
+        }, (expiresSeconds as number) * 1000);
       } else if (action === 'login') {
         if (typeof fields.session_token !== 'string' || fields.session_token.length < 32 || fields.session_token.length > 512 || /\s/.test(fields.session_token)) throw new Error('Invalid session response.');
         clearExpiry();
         currentAuthorization.current = `Session ${fields.session_token}`;
         const session = currentAuthorization.current;
         onAuthorization(session); setSeed(''); setCode('');
-        setMessage(`MFA session active for ${Math.max(1, Math.round((expiresSeconds ?? 900) / 60))} minutes. It stays in memory and expires on reload.`);
+        setMessage(`MFA session active for ${Math.max(1, Math.round((expiresSeconds as number) / 60))} minutes. It stays in memory and expires on reload.`);
         // Stop presenting (and sending) the session once it expires.
         expiryTimer.current = setTimeout(() => {
           if (currentAuthorization.current !== session) return;
           currentAuthorization.current = '';
           onAuthorization('');
           setMessage('MFA session expired. Sign in again.');
-        }, (expiresSeconds ?? 900) * 1000);
+        }, (expiresSeconds as number) * 1000);
       } else { clearExpiry(); currentAuthorization.current = ''; onAuthorization(''); setSeed(''); setCode(''); setMessage('Session revoked.'); }
     } catch (failure) {
       // A spent/failed one-time code must not linger for replay/retry.
