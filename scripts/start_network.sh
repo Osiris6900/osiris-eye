@@ -14,9 +14,10 @@ set -eu
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if [ -n "${OSIRIS_RUST_VERIFIERS_ENV_FILE:-}" ] || [ "${OSIRIS_DEPLOYMENT_REQUIRE_RUST_VERIFIERS:-0}" = "1" ]; then
   if [ -n "${OSIRIS_RUST_VERIFIERS_ENV_FILE:-}" ]; then
-    set -a; . "$OSIRIS_RUST_VERIFIERS_ENV_FILE"; set +a
+    # Verify (parse-only) BEFORE sourcing: sourcing executes the file.
     python3 "$DIR/pin_rust_verifiers.py" check --env-file "$OSIRIS_RUST_VERIFIERS_ENV_FILE" >/dev/null || {
       echo "start_network: Rust verifier pinning preflight FAILED (fail-closed)" >&2; exit 1; }
+    set -a; . "$OSIRIS_RUST_VERIFIERS_ENV_FILE"; set +a
   else
     python3 "$DIR/pin_rust_verifiers.py" check >/dev/null || {
       echo "start_network: Rust verifier pinning preflight FAILED (fail-closed)" >&2; exit 1; }

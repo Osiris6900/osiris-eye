@@ -41,7 +41,10 @@ SECONDS_RUN=30
 DR=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --seconds) SECONDS_RUN="$2"; shift 2 ;;
+    --seconds)
+      [ $# -ge 2 ] || { echo "--seconds needs a value" >&2; exit 2; }
+      case "$2" in ''|*[!0-9]*) echo "--seconds must be an integer 1-3600" >&2; exit 2 ;; esac
+      SECONDS_RUN="$2"; shift 2 ;;
     --dr) DR=1; shift ;;
     --help|-h) sed -n '2,16p' "$0"; exit 0 ;;
     /ip4/*|/ip6/*|/dns4/*|/dns6/*|/dnsaddr/*) PEER="$1"; shift ;;
@@ -49,11 +52,26 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ "${#SECONDS_RUN}" -gt 4 ] || [ "$SECONDS_RUN" -lt 1 ] || [ "$SECONDS_RUN" -gt 3600 ]; then
+  echo "--seconds must be an integer 1-3600" >&2; exit 2
+fi
+for _port in "${OSIRIS_LISTEN_PORT:-4001}" "${OSIRIS_HEALTH_PORT:-19090}"; do
+  case "$_port" in ''|*[!0-9]*) echo "listen/health port must be numeric" >&2; exit 2 ;; esac
+  if [ "${#_port}" -gt 5 ] || [ "$_port" -lt 1 ] || [ "$_port" -gt 65535 ]; then
+    echo "listen/health port out of range" >&2; exit 2
+  fi
+done
+
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 OUT="evidence-second-host-$TS"
-mkdir -p "$OUT" || exit 2
+if [ -e "$OUT" ] || [ -L "$OUT" ]; then OUT="$OUT-$$"; fi
+if [ -e "$OUT" ] || [ -L "$OUT" ]; then
+  echo "evidence dir already exists: $OUT" >&2; exit 2
+fi
+mkdir "$OUT" || exit 2
 LOG="$OUT/node.log"
 STATE=$(mktemp -d 2>/dev/null || mktemp -d -t osiris-state) || exit 2
+chmod 700 "$STATE" 2>/dev/null || true
 
 # --- locate or build the binary (fail closed with exact remedy) ---
 BIN="${OSIRIS_P2P_BINARY:-}"
@@ -110,7 +128,9 @@ OSIRIS_PEER_CACHE="$STATE/peer-cache.json" \
 NODE_PID=$!
 
 cleanup() { kill "$NODE_PID" 2>/dev/null; }
-trap cleanup INT TERM
+# On interrupt the ephemeral state (private keys) must not be left behind;
+# on the normal path it is removed after the optional DR backup below.
+trap 'cleanup; rm -rf "$STATE"; exit 3' INT TERM
 
 # --- observe for the run window ---
 HEALTH_OK=0
@@ -140,15 +160,29 @@ cleanup; sleep 1; kill -9 "$NODE_PID" 2>/dev/null; trap - INT TERM
 
 # --- optional local DR timing (labelled local-only, NOT two-machine) ---
 DR_JSON="null"
+DR_FAIL=0
 if [ "$DR" = 1 ]; then
   T0=$(date +%s)
-  tar -cf "$OUT/state-backup.tar" -C "$STATE" . 2>/dev/null
-  BACKUP_SHA=$(sha256sum "$OUT/state-backup.tar" 2>/dev/null | cut -d' ' -f1)
-  mkdir -p "$OUT/restore-check"
-  tar -xf "$OUT/state-backup.tar" -C "$OUT/restore-check" 2>/dev/null
+  # Private identity keys must never enter the shareable evidence bundle.
+  if tar --exclude='./node.key' --exclude='./transport.key' --exclude='*.key' \
+       -cf "$OUT/state-backup.tar" -C "$STATE" . 2>/dev/null; then
+    BACKUP_SHA=$(sha256sum "$OUT/state-backup.tar" 2>/dev/null | cut -d' ' -f1)
+    mkdir -p "$OUT/restore-check"
+    if [ -z "$BACKUP_SHA" ] || \
+       ! tar -xf "$OUT/state-backup.tar" -C "$OUT/restore-check" 2>/dev/null; then
+      DR_FAIL=1
+    fi
+  else
+    DR_FAIL=1; BACKUP_SHA=""
+  fi
   T1=$(date +%s)
-  DR_JSON="{\"scope\":\"local-only-not-two-machine\",\"backup_sha256\":\"$BACKUP_SHA\",\"backup_restore_seconds\":$((T1 - T0))}"
+  if [ "$DR_FAIL" = 1 ]; then
+    DR_JSON="{\"scope\":\"local-only-not-two-machine\",\"error\":\"backup-or-restore-failed\",\"private_keys_excluded\":true}"
+  else
+    DR_JSON="{\"scope\":\"local-only-not-two-machine\",\"backup_sha256\":\"$BACKUP_SHA\",\"backup_restore_seconds\":$((T1 - T0)),\"private_keys_excluded\":true}"
+  fi
 fi
+rm -rf "$STATE"
 
 RESULT="fail"
 EXIT=3
@@ -188,6 +222,7 @@ cat >"$OUT/evidence.json" <<EOF
 }
 EOF
 
+if [ "$DR_FAIL" = 1 ] && [ "$EXIT" = 0 ]; then EXIT=3; fi
 echo "evidence: $OUT/evidence.json result=$RESULT class=$CLASS peer_id=$PEER_ID"
 echo "share this listener address with the other host: $LISTENER"
 exit $EXIT
