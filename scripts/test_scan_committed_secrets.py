@@ -46,6 +46,7 @@ class ScanCommittedSecretsTests(unittest.TestCase):
             "tskey-api-" + "A" * 40,    # Tailscale API key
             "npm_" + "A" * 36,
             "AGE-SECRET-KEY-" + "A" * 58,
+            "hf_" + "A" * 34,          # Hugging Face token
         ):
             with self.subTest(token=token[:12]):
                 findings = self._scan("value = " + token + "\n")

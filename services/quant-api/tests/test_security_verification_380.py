@@ -36,9 +36,9 @@ TODAY = date(2026, 12, 22)
 def valid_record() -> dict:
     return {
         "schema": "osiris.security_audit_intake.v1",
-        "candidate_commit": "a" * 40,
+        "candidate_commit": "0123456789abcdef0123456789abcdef01234567",
         "reviewer": {
-            "organization": "Example Audit LLP",
+            "organization": "Northwind Audit LLP",
             "lead": "Named Lead",
             "independence_attested": True,
             "conflicts_disclosed": True,
@@ -54,7 +54,7 @@ def valid_record() -> dict:
             "tool": "cargo-fuzz/libFuzzer",
             "targets": sorted(intake.REQUIRED_FUZZ_TARGETS),
             "total_cpu_hours": 48.0,
-            "corpus_sha256": "b" * 64,
+            "corpus_sha256": "0123456789abcdef" * 4,
             "crashes_found": 2,
             "crashes_fixed": 2,
         },
@@ -70,7 +70,8 @@ def valid_record() -> dict:
             "unresolved_critical_high": 0,
         },
         "artifacts": [
-            {"url": "https://example.invalid/report.pdf", "sha256": "c" * 64,
+            {"url": "https://reports.northwind-audit.com/report.pdf",
+             "sha256": "fedcba9876543210" * 4,
              "kind": "signed_report"},
         ],
         "findings": [{"id": "F-1", "severity": "medium", "status": "mitigated"}],
@@ -136,12 +137,36 @@ def test_approval_gates_fail_closed():
     mutated(lambda r: r["dependency_audit"].update(unresolved_critical_high=1),
             "approved_with_unresolved_dependency_critical_high")
     mutated(lambda r: r.update(artifacts=[
-        {"url": "https://example.invalid/f.json", "sha256": "d" * 64,
+        {"url": "https://reports.northwind-audit.com/f.json",
+         "sha256": "0123456789abcdef" * 4,
          "kind": "finding_register"}]),
         "approval_requires_signed_report")
     mutated(lambda r: r.update(findings=[
         {"id": "F-9", "severity": "critical", "status": "open"}]),
         "approved_with_open_critical_high_findings")
+    mutated(lambda r: r["fuzz_campaign"].update(
+        total_cpu_hours=float("inf")), "invalid_fuzz_cpu_hours")
+    mutated(lambda r: r.update(findings=[
+        {"id": "F-10", "severity": "high", "status": "accepted"}]),
+        "approved_with_open_critical_high_findings")
+    mutated(lambda r: r["reviewer"].update(
+        organization="Example Audit LLP"),
+        "approval_rejects_placeholder_reviewer")
+    mutated(lambda r: r.update(candidate_commit="a" * 40),
+            "approval_rejects_placeholder_candidate_commit")
+    mutated(lambda r: r.update(artifacts=[
+        {"url": "https://example.invalid/report.pdf",
+         "sha256": "fedcba9876543210" * 4, "kind": "signed_report"}]),
+        "approval_rejects_placeholder_artifact")
+    mutated(lambda r: r.update(artifacts=r["artifacts"] + [
+        {"url": r["artifacts"][0]["url"],
+         "sha256": "0123456789abcdef" * 4, "kind": "finding_register"}]),
+        "duplicate_artifact_url")
+    mutated(lambda r: r.update(artifacts=r["artifacts"] + [
+        {"url": "https://reports.northwind-audit.com/register.json",
+         "sha256": r["artifacts"][0]["sha256"],
+         "kind": "finding_register"}]),
+        "duplicate_artifact_digest")
     mutated(lambda r: r.update(live_trading_authorized=True),
             "live_trading_must_stay_unauthorized")
     mutated(lambda r: r.update(paper_only=False), "paper_only_required")

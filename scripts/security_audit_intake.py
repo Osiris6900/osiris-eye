@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from datetime import date
 from pathlib import Path
@@ -71,6 +72,21 @@ def _result(failures: list[str]) -> dict:
 
 def _is_nonempty_str(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+PLACEHOLDER_MARKERS = (
+    "example", "placeholder", "tbd", "todo", "not commissioned",
+    "not a real", "changeme", "your-", "xxx",
+)
+
+
+def _is_placeholder(value: object) -> bool:
+    return isinstance(value, str) and any(
+        marker in value.strip().lower() for marker in PLACEHOLDER_MARKERS)
+
+
+def _is_repeated_hex(value: object) -> bool:
+    return isinstance(value, str) and len(set(value)) == 1
 
 
 def _parse_date(value: object) -> date | None:
@@ -140,7 +156,7 @@ def check(data: object, *, today: date | None = None) -> dict:
         elif approving and not REQUIRED_FUZZ_TARGETS.issubset(set(targets)):
             failures.append("approval_requires_all_fuzz_targets")
         hours = fuzz["total_cpu_hours"]
-        if type(hours) not in (int, float) or isinstance(hours, bool) or hours != hours:
+        if type(hours) not in (int, float) or not math.isfinite(hours):
             failures.append("invalid_fuzz_cpu_hours")
         elif hours < 0 or (approving and hours < 1):
             failures.append("approval_requires_fuzz_campaign_duration" if approving else "invalid_fuzz_cpu_hours")
@@ -209,6 +225,8 @@ def check(data: object, *, today: date | None = None) -> dict:
         failures.append("missing_artifacts")
         artifacts = []
     else:
+        seen_urls: set[str] = set()
+        seen_digests: set[str] = set()
         for item in artifacts:
             if not isinstance(item, dict) or set(item) != {"url", "sha256", "kind"}:
                 failures.append("invalid_artifact_shape")
@@ -225,14 +243,43 @@ def check(data: object, *, today: date | None = None) -> dict:
                 valid_url = False
             if not valid_url:
                 failures.append("invalid_artifact_url")
+            elif url in seen_urls:
+                failures.append("duplicate_artifact_url")
+            else:
+                seen_urls.add(url)
             if not isinstance(item["sha256"], str) or not DIGEST.fullmatch(item["sha256"]):
                 failures.append("invalid_artifact_digest")
+            elif item["sha256"] in seen_digests:
+                # One byte string cannot be both the signed report and
+                # another artifact kind (mirrors the #323 intake).
+                failures.append("duplicate_artifact_digest")
+            else:
+                seen_digests.add(item["sha256"])
             if item["kind"] not in ARTIFACT_KINDS:
                 failures.append("invalid_artifact_kind")
     if approving and not any(
         isinstance(item, dict) and item.get("kind") == "signed_report" for item in artifacts
     ):
         failures.append("approval_requires_signed_report")
+    if approving:
+        # Template/example values must never ride an approval (mirrors
+        # check_external_crypto_review_intake for #323).
+        if _is_placeholder(reviewer.get("organization")) \
+                or _is_placeholder(reviewer.get("lead")):
+            failures.append("approval_rejects_placeholder_reviewer")
+        if _is_repeated_hex(data["candidate_commit"]):
+            failures.append("approval_rejects_placeholder_candidate_commit")
+        if any(
+            isinstance(item, dict)
+            and set(item) == {"url", "sha256", "kind"}
+            and (_is_placeholder(item["url"])
+                 or (isinstance(item["url"], str)
+                     and (urlparse(item["url"]).hostname or "").endswith(
+                         (".invalid", ".example", ".test", ".localhost")))
+                 or _is_repeated_hex(item["sha256"]))
+            for item in artifacts
+        ):
+            failures.append("approval_rejects_placeholder_artifact")
 
     findings = data["findings"]
     findings_valid = isinstance(findings, list) and not any(
@@ -247,7 +294,8 @@ def check(data: object, *, today: date | None = None) -> dict:
     elif len({f["id"] for f in findings}) != len(findings):
         failures.append("duplicate_finding_ids")
     if decision == "approved" and findings_valid and any(
-        f["severity"] in ("critical", "high") and f["status"] == "open" for f in findings
+        f["severity"] in ("critical", "high")
+        and f["status"] in ("open", "accepted") for f in findings
     ):
         failures.append("approved_with_open_critical_high_findings")
 
