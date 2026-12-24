@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { amount, balanceAmount, Bars, count, Dashboard, object, Provider, readApi, parseBars, parseSignalProvenance, rows, textValue, useDashboard } from './dashboardData';
+import { amount, balanceAmount, Bars, count, Dashboard, object, Provider, readApi, parseBars, parseSignalProvenance, rows, textValue, useDashboard, type Row } from './dashboardData';
 import LiveCryptoTape from './LiveCryptoTape';
 import { SourceViews } from './SourceViews';
 import { IntelligencePanel } from './IntelligencePanel';
@@ -15,6 +15,17 @@ function Panel({ title, children }: { title: string; children: React.ReactNode }
     <div className="panel-head"><h2>{title}</h2></div>{children}
   </section>;
 }
+// Dashboard lists come from a multi-MiB snapshot body: rendering every
+// row can stall the tab, and rows() silently dropping a malformed row
+// can fabricate a partial/empty book. Strict lists render at most 100
+// rows with an explicit showing-note; any malformed row makes that
+// list unavailable instead of partial.
+const MAX_RENDERED_ROWS = 100;
+function strictRows(value: unknown): Row[] | null {
+  if (!Array.isArray(value)) return null;
+  const parsed = rows(value);
+  return parsed.length === value.length ? parsed : null;
+}
 function Metrics({ values }: { values: [string, string][] }) {
   return <dl className="dashboard-metrics">{values.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
 }
@@ -22,6 +33,8 @@ function PaperAccount({ data }: { data: Dashboard }) {
   const paper = data.paper;
   const verified = paper?.source_ledger === 'canonical_execution' && paper.initialized === true && object(paper.reconciliation)?.passed === true;
   const pnl = verified ? object(paper.pnl) : null;
+  const positions = strictRows(paper?.positions);
+  const fills = strictRows(paper?.recent_fills);
   return <Panel title="Canonical paper account">
     {data.research_access === 'denied' ? <p>Access denied for this role.</p> : !verified ?
       <p role="status">Verified paper accounting unavailable. Configure a canonical account and resolve reconciliation before balances can be shown.</p> : <>
@@ -33,17 +46,19 @@ function PaperAccount({ data }: { data: Dashboard }) {
       ]}/>
       <p>Ledger reconciliation: PASS · {paper.kill_switch_active === true ? 'Paper execution halted' : paper.kill_switch_active === false ? 'Paper account only' : 'Paper halt state unavailable'}</p>
       {paper.marks_available !== true && <p>Fresh marks unavailable. Unrealized P&amp;L and equity are withheld.</p>}
-      {typeof paper.valuation_as_of === 'string' && <p>Valuation as of: {paper.valuation_as_of}</p>}
+      {typeof paper.valuation_as_of === 'string' && <p>Valuation as of: {textValue(paper.valuation_as_of)}</p>}
       {/* A missing/malformed positions list is unavailable, never an
           empty book: only a real empty array may say "no positions". */}
-      {Array.isArray(paper.positions) ? <>
-        <p>Open paper positions: {count(paper.positions.length)}</p>
+      {positions ? <>
+        <p>Open paper positions: {count(positions.length)}</p>
         <div className="dashboard-table"><table><caption>Canonical positions</caption><thead><tr><th scope="col">Symbol</th><th scope="col">Quantity</th><th scope="col">Average cost</th></tr></thead>
-          <tbody>{rows(paper.positions).map((position, i) => <tr key={i}><td>{textValue(position.symbol)}</td><td>{amount(position.quantity)}</td><td>{amount(position.average_cost)}</td></tr>)}</tbody></table></div>
-        {paper.positions.length === 0 && <p>No paper positions recorded.</p>}
+          <tbody>{positions.slice(0, MAX_RENDERED_ROWS).map((position, i) => <tr key={i}><td>{textValue(position.symbol)}</td><td>{amount(position.quantity)}</td><td>{amount(position.average_cost)}</td></tr>)}</tbody></table></div>
+        {positions.length > MAX_RENDERED_ROWS && <p role="status">Showing the first {MAX_RENDERED_ROWS} of {positions.length} paper positions.</p>}
+        {positions.length === 0 && <p>No paper positions recorded.</p>}
       </> : <p role="status">Paper positions unavailable in this snapshot. An empty book is not assumed.</p>}
-      {Array.isArray(paper.recent_fills) ? <div className="dashboard-table"><table><caption>Recent paper fills</caption><thead><tr><th scope="col">Symbol</th><th scope="col">Side</th><th scope="col">Quantity</th><th scope="col">Price</th></tr></thead>
-        <tbody>{rows(paper.recent_fills).map((fill, i) => <tr key={i}><td>{textValue(fill.symbol)}</td><td>{textValue(fill.side)}</td><td>{amount(fill.quantity)}</td><td>{amount(fill.price)}</td></tr>)}</tbody></table></div>
+      {fills ? <><div className="dashboard-table"><table><caption>Recent paper fills</caption><thead><tr><th scope="col">Symbol</th><th scope="col">Side</th><th scope="col">Quantity</th><th scope="col">Price</th></tr></thead>
+        <tbody>{fills.slice(0, MAX_RENDERED_ROWS).map((fill, i) => <tr key={i}><td>{textValue(fill.symbol)}</td><td>{textValue(fill.side)}</td><td>{amount(fill.quantity)}</td><td>{amount(fill.price)}</td></tr>)}</tbody></table></div>
+        {fills.length > MAX_RENDERED_ROWS && <p role="status">Showing the first {MAX_RENDERED_ROWS} of {fills.length} recent paper fills.</p>}</>
         : <p>Recent paper fills unavailable in this snapshot.</p>}
     </>}
     <p className="muted">Simulated ledger values. No broker account or real money is represented.</p>
@@ -51,12 +66,15 @@ function PaperAccount({ data }: { data: Dashboard }) {
 }
 function Portfolio({ data }: { data: Dashboard }) {
   const portfolio = object(data.portfolio);
-  const symbols = rows(portfolio?.symbols);
+  const symbolRows = strictRows(portfolio?.symbols);
+  const symbols = symbolRows ?? [];
   const totals = [portfolio?.realized_pnl, portfolio?.fees, portfolio?.unrealized_pnl, portfolio?.price_movement];
   const ready = portfolio?.state === 'ready' && portfolio.reconciled_to_account === true && portfolio.live_execution === false
     && portfolio.strategy_attributed === false && portfolio.slippage_attributed === false && portfolio.source === 'paper_book'
     && totals.every(value => amount(value) !== 'Unavailable')
-    && symbols.every(row => typeof row.symbol === 'string' && row.symbol.trim()
+    && symbolRows !== null && symbols.length <= 1000
+    && new Set(symbols.map(row => row.symbol)).size === symbols.length
+    && symbols.every(row => typeof row.symbol === 'string' && row.symbol.trim() && row.symbol.length <= 200
       && [row.realized_pnl, row.fees, row.unrealized_pnl, row.price_movement].every(value => amount(value) !== 'Unavailable'));
   return <Panel title="Paper portfolio attribution">
     {data.research_access === 'denied' ? <p>Access denied for this role.</p> : !ready ?
@@ -67,13 +85,18 @@ function Portfolio({ data }: { data: Dashboard }) {
         ['Unrealized P&L', amount(portfolio?.unrealized_pnl)], ['Price movement', amount(portfolio?.price_movement)],
       ]}/>
       <div className="dashboard-table"><table><caption>Symbol price movement</caption><thead><tr><th scope="col">Symbol</th><th scope="col">Realized</th><th scope="col">Fees</th><th scope="col">Unrealized</th><th scope="col">Price movement</th></tr></thead>
-        <tbody>{symbols.map(row => <tr key={textValue(row.symbol)}><td>{textValue(row.symbol)}</td><td>{amount(row.realized_pnl)}</td><td>{amount(row.fees)}</td><td>{amount(row.unrealized_pnl)}</td><td>{amount(row.price_movement)}</td></tr>)}</tbody></table></div>
+        <tbody>{symbols.slice(0, MAX_RENDERED_ROWS).map(row => <tr key={textValue(row.symbol)}><td>{textValue(row.symbol)}</td><td>{amount(row.realized_pnl)}</td><td>{amount(row.fees)}</td><td>{amount(row.unrealized_pnl)}</td><td>{amount(row.price_movement)}</td></tr>)}</tbody></table></div>
+      {symbols.length > MAX_RENDERED_ROWS && <p role="status">Showing the first {MAX_RENDERED_ROWS} of {symbols.length} symbols.</p>}
       {symbols.length === 0 && <p>No symbol P&amp;L recorded on the reconciled paper book.</p>}
     </>}
     <p className="muted">Paper book only. This is not a broker portfolio, and it cannot place an order.</p>
   </Panel>;
 }
 function Risk({ data }: { data: Dashboard }) {
+  const flagRows = strictRows(data.risk?.flags);
+  const flags = flagRows !== null && !(typeof data.risk?.flag_count === 'number'
+    && Number.isSafeInteger(data.risk.flag_count) && data.risk.flag_count < flagRows.length)
+    ? flagRows : null;
   const verified = data.paper?.source_ledger === 'canonical_execution' && data.paper.initialized === true && object(data.paper.reconciliation)?.passed === true;
   return <Panel title="Risk & alerts">
     {!data.risk ? <p>Access denied for this role.</p> : <>
@@ -81,19 +104,33 @@ function Risk({ data }: { data: Dashboard }) {
         ['Risk flags', count(data.risk.flag_count)], ['Marked exposure', verified && data.paper?.marks_available === true ? amount(data.risk.market_value) : 'Unavailable'],
         ['Cost basis gross', verified ? amount(data.risk.cost_basis_gross) : 'Unavailable'], ['Risk gate', textValue(data.risk.risk_gate)],
       ]}/>
-      {rows(data.risk.flags).map((flag, i) => <p key={i}><strong>{textValue(flag.severity)}:</strong> {textValue(flag.message)}</p>)}
-      {data.risk.flag_count === 0 && <p>No flags reported by this snapshot.</p>}
+      {flags === null
+        ? <p role="status">Risk flags unavailable in this snapshot. An all-clear is not assumed.</p>
+        : <>
+          {flags.slice(0, MAX_RENDERED_ROWS).map((flag, i) => <p key={i}><strong>{textValue(flag.severity)}:</strong> {textValue(flag.message)}</p>)}
+          {flags.length > MAX_RENDERED_ROWS && <p role="status">Showing the first {MAX_RENDERED_ROWS} of {flags.length} risk flags.</p>}
+          {typeof data.risk.flag_count === 'number' && Number.isSafeInteger(data.risk.flag_count)
+            && data.risk.flag_count > flags.length
+            && <p role="status">Showing {flags.length} of {data.risk.flag_count} reported risk flags.</p>}
+          {flags.length === 0 && <p>No flags reported by this snapshot.</p>}
+        </>}
       <p className="muted">Derived backend flags; independent risk approval and a live risk score are not available.</p>
     </>}
   </Panel>;
 }
 function Feeds({ data }: { data: Dashboard }) {
+  const adapters = strictRows(data.feeds.adapters);
   return <Panel title="Feed quality & sources">
     <Metrics values={[
       ['Registered feed entitlements', count(data.feeds.adapter_count)],
       ['Suspended feeds', count(data.feeds.suspended_count)], ['Stale quality reviews', count(data.feeds.stale_review_count)],
     ]}/>
-    {rows(data.feeds.adapters).map((feed, i) => <p key={i}>{textValue(feed.adapter)} · {feed.suspended === true ? 'Suspended' : feed.suspended === false ? 'Registered' : 'Suspension state unavailable'} · quality review {object(feed.quality_review)?.fresh === true ? 'fresh' : 'stale or unavailable'}</p>)}
+    {adapters === null
+      ? <p role="status">Feed adapters unavailable in this snapshot. A registered-feed list is not assumed.</p>
+      : <>
+        {adapters.slice(0, MAX_RENDERED_ROWS).map((feed, i) => <p key={i}>{textValue(feed.adapter)} · {feed.suspended === true ? 'Suspended' : feed.suspended === false ? 'Registered' : 'Suspension state unavailable'} · quality review {object(feed.quality_review)?.fresh === true ? 'fresh' : 'stale or unavailable'}</p>)}
+        {adapters.length > MAX_RENDERED_ROWS && <p role="status">Showing the first {MAX_RENDERED_ROWS} of {adapters.length} feed adapters.</p>}
+      </>}
     <div className="dashboard-table"><table><caption>Configured market adapters</caption><thead><tr><th scope="col">Provider</th><th scope="col">Source mode</th><th scope="col">Asset classes</th><th scope="col">Request capability</th></tr></thead>
       <tbody>{data.providers.map(p => <tr key={p.provider}><td>{p.provider}</td><td>{p.mode}</td><td>{p.supported_asset_classes.join(', ')}</td><td>{p.available ? 'Configured' : 'Unavailable'}</td></tr>)}</tbody></table></div>
     <p className="muted">Adapter configuration does not verify upstream connectivity, real-time coverage or redistribution rights.</p>
@@ -126,9 +163,13 @@ function KeylessArchive({ data }: { data: Dashboard }) {
 function Network({ data }: { data: Dashboard }) {
   const node = object(data.network.local_live_node), peers = object(data.network.peer_health), outbox = object(data.network.outbox);
   const captured = data.peer_metrics?.captured_ms, report = object(data.peer_metrics?.report);
+  const peerRows = strictRows(report?.peers);
   const recent = typeof captured === 'number' && Number.isSafeInteger(captured) &&
     captured <= Date.now() && Date.now() - captured <= 60_000 && report?.schema === 'osiris.peer-metrics.v1' &&
-    report.scope === 'local-node-process' && report.latency_kind === 'verified_receipt_admission_ack';
+    report.scope === 'local-node-process' && report.latency_kind === 'verified_receipt_admission_ack' &&
+    peerRows !== null && peerRows.length <= 1000 &&
+    peerRows.every(peer => textValue(peer.peer_id) !== 'Unavailable') &&
+    new Set(peerRows.map(peer => peer.peer_id)).size === peerRows.length;
   return <Panel title="Network telemetry">
     <Metrics values={[
       ['Local node', textValue(node?.status)], ['Telemetry source', textValue(data.network.peer_telemetry)],
@@ -142,7 +183,8 @@ function Network({ data }: { data: Dashboard }) {
     {recent ? <>
       <p>Local peer report captured: {new Date(captured).toISOString()}</p>
       <div className="dashboard-table"><table><caption>Recorded local peer metrics</caption><thead><tr><th scope="col">Peer</th><th scope="col">Connected at capture</th><th scope="col">Verified receipts</th><th scope="col">Timeouts</th><th scope="col">Disconnects</th></tr></thead>
-        <tbody>{rows(report.peers).map((peer, i) => <tr key={i}><td>{textValue(peer.peer_id)}</td><td>{typeof peer.connected === 'boolean' ? peer.connected ? 'Yes' : 'No' : 'Unavailable'}</td><td>{count(peer.cryptographically_verified_receipts)}</td><td>{count(peer.unconfirmed_timeouts)}</td><td>{count(peer.disconnects)}</td></tr>)}</tbody></table></div>
+        <tbody>{(peerRows ?? []).slice(0, MAX_RENDERED_ROWS).map((peer, i) => <tr key={i}><td>{textValue(peer.peer_id)}</td><td>{typeof peer.connected === 'boolean' ? peer.connected ? 'Yes' : 'No' : 'Unavailable'}</td><td>{count(peer.cryptographically_verified_receipts)}</td><td>{count(peer.unconfirmed_timeouts)}</td><td>{count(peer.disconnects)}</td></tr>)}</tbody></table></div>
+      {(peerRows?.length ?? 0) > MAX_RENDERED_ROWS && <p role="status">Showing the first {MAX_RENDERED_ROWS} of {peerRows!.length} peers.</p>}
     </> : <p>Recent per-peer telemetry unavailable. Stored or uncollected metrics are not shown as current.</p>}
     <p className="muted">Enrollment is not a live peer count. Independent-host connectivity and acceptance remain unverified.</p>
   </Panel>;
@@ -287,7 +329,7 @@ function MarketBars({ authorization, providers, diagnostic = false, oos = false,
     {data && <>
       <p>Source: {data.provider} · {data.mode.toUpperCase()} · {data.symbol} · {data.bars.length} bars</p>
       <p>Requested window: {data.window_start} to {data.window_end}</p>
-      <p>Entitlement: {data.entitlement.replaceAll('_', ' ')}</p>
+      <p>Entitlement: {textValue(data.entitlement).replaceAll('_', ' ')}</p>
       {!last ? <p>No bars returned for this window. No price is available.</p> : <>
         <Metrics values={[
           ['Last recorded close', String(last.close)], ['Bar time (UTC)', last.event_time],
