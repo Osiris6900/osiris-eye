@@ -29,6 +29,11 @@ export async function withRequestTimeout<T>(
   timeoutMs = 12_000,
   parentSignal?: AbortSignal,
 ): Promise<T> {
+  // Fail closed on a bogus deadline: NaN/negative would fire (or, for
+  // Infinity, overflow setTimeout and fire) immediately, aborting a
+  // healthy request; an absurd deadline would hang the panel forever.
+  const boundedMs = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? Math.min(timeoutMs, 300_000) : 12_000;
   const controller = new AbortController();
   let rejectDeadline: (error: Error) => void = () => {};
   const deadline = new Promise<never>((_resolve, reject) => { rejectDeadline = reject; });
@@ -36,14 +41,24 @@ export async function withRequestTimeout<T>(
     controller.abort();
     rejectDeadline(new Error('Request aborted.'));
   };
-  if (parentSignal?.aborted) onParentAbort();
-  else parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+  if (parentSignal?.aborted) {
+    // Never start work (e.g. a credentialed fetch) for a caller that
+    // has already gone away / superseded this request.
+    controller.abort();
+    throw new Error('Request aborted.');
+  }
+  parentSignal?.addEventListener('abort', onParentAbort, { once: true });
   const timer = setTimeout(() => {
     controller.abort();
-    if (!parentSignal?.aborted) rejectDeadline(new RequestTimeoutError(timeoutMs));
-  }, timeoutMs);
+    if (!parentSignal?.aborted) rejectDeadline(new RequestTimeoutError(boundedMs));
+  }, boundedMs);
   try {
-    return await Promise.race([run(controller.signal), deadline]);
+    // A synchronous throw from run() must reject through the race, not
+    // escape past it leaving the deadline promise unhandled.
+    let task: Promise<T>;
+    try { task = Promise.resolve(run(controller.signal)); }
+    catch (error) { task = Promise.reject(error); }
+    return await Promise.race([task, deadline]);
   } finally {
     clearTimeout(timer);
     parentSignal?.removeEventListener('abort', onParentAbort);

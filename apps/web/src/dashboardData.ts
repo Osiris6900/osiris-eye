@@ -28,7 +28,12 @@ export function textValue(value: unknown, fallback = 'Unavailable'): string {
 }
 export function amount(value: unknown): string {
   // Preserve the canonical ledger's decimal precision; reject coercions/NaN/Infinity.
-  return typeof value === 'string' && /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d{1,4})?$/.test(value) && value.length <= 300 ? value : 'Unavailable';
+  // The exponent is bounded too: '1e9999' is not a balance, it is a
+  // malformed/hostile payload that must not render as money.
+  if (typeof value !== 'string' || value.length > 300 ||
+      !/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d{1,4})?$/.test(value)) return 'Unavailable';
+  const exponent = /[eE]([+-]?\d+)$/.exec(value);
+  return exponent && Math.abs(Number(exponent[1])) > 100 ? 'Unavailable' : value;
 }
 /** Cash/balance values: an unknown balance is '??', never a fabricated 0. */
 export function balanceAmount(value: unknown): string {
@@ -39,7 +44,18 @@ export function count(value: unknown): string {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? String(value) : 'Unavailable';
 }
 export function authorizationHeader(value: string): string {
-  return /^(Bearer|Session) /.test(value.trim()) ? value.trim() : `Bearer ${value.trim()}`;
+  // One scheme, one space, one whitespace/control-free credential.
+  // Anything else (embedded newline/space, empty) is rejected before
+  // fetch instead of being sent as a malformed/smuggled header; the
+  // caller surfaces it as an unavailable/invalid authorization.
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  const match = /^(Bearer|Session) (\S+)$/.exec(trimmed);
+  if (match) return `${match[1]} ${match[2]}`;
+  if (!trimmed || trimmed === 'Bearer' || trimmed === 'Session' ||
+      /\s/.test(trimmed) || trimmed.length > 4096) {
+    throw new Error('Invalid authorization.');
+  }
+  return `Bearer ${trimmed}`;
 }
 function instant(value: unknown): number {
   return typeof value === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;

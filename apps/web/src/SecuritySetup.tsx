@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { authorizationHeader } from './dashboardData';
 import { RequestTimeoutError, withRequestTimeout } from './requestTimeout';
 
 export function SecuritySetup({ authorization, onAuthorization }: { authorization: string; onAuthorization: (value: string) => void }) {
@@ -10,10 +11,18 @@ export function SecuritySetup({ authorization, onAuthorization }: { authorizatio
   const generation = useRef(0);
   const active = useRef<AbortController | null>(null);
   const currentAuthorization = useRef(authorization);
+  // Separate timers: enrolling (seed expiry) must not cancel a live
+  // session's expiry, and vice versa.
   const expiryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearSeedExpiry = () => {
+    if (seedTimer.current) clearTimeout(seedTimer.current);
+    seedTimer.current = null;
+  };
   const clearExpiry = () => {
     if (expiryTimer.current) clearTimeout(expiryTimer.current);
     expiryTimer.current = null;
+    clearSeedExpiry();
   };
   useEffect(() => {
     if (currentAuthorization.current !== authorization) {
@@ -30,7 +39,7 @@ export function SecuritySetup({ authorization, onAuthorization }: { authorizatio
     const controller = new AbortController(); active.current = controller;
     setPending(true); setError(''); setMessage('');
     try {
-      const header = /^(Bearer|Session) /.test(authorization.trim()) ? authorization.trim() : `Bearer ${authorization.trim()}`;
+      const header = authorizationHeader(authorization);
       // Bounded: a hung auth request must not leave every control
       // disabled (pending) with no way to retry.
       const result = await withRequestTimeout(async signal => {
@@ -41,22 +50,26 @@ export function SecuritySetup({ authorization, onAuthorization }: { authorizatio
         return response.json();
       }, 15_000, controller.signal);
       if (generation.current !== current || controller.signal.aborted) return;
+      if (!result || typeof result !== 'object' || Array.isArray(result)) {
+        throw new Error('Invalid authentication response.');
+      }
       const expiresSeconds = typeof result.expires_seconds === 'number'
         && Number.isSafeInteger(result.expires_seconds)
         && result.expires_seconds > 0 && result.expires_seconds <= 3600
         ? result.expires_seconds : null;
-      clearExpiry();
       if (action === 'enroll') {
         if (typeof result.secret !== 'string' || !/^[A-Z2-7]{32}$/.test(result.secret)) throw new Error('Invalid enrollment response.');
         const secret = result.secret;
+        clearSeedExpiry();
         setSeed(secret); setMessage('Add this key to your authenticator app, then enter its current six-digit code.');
         // The setup key must not linger on screen past its validity.
-        expiryTimer.current = setTimeout(() => {
+        seedTimer.current = setTimeout(() => {
           setSeed(previous => (previous === secret ? '' : previous));
           setMessage('Authenticator setup key expired. Enroll again for a new key.');
         }, (expiresSeconds ?? 600) * 1000);
       } else if (action === 'login') {
         if (typeof result.session_token !== 'string' || result.session_token.length < 32 || result.session_token.length > 512 || /\s/.test(result.session_token)) throw new Error('Invalid session response.');
+        clearExpiry();
         currentAuthorization.current = `Session ${result.session_token}`;
         const session = currentAuthorization.current;
         onAuthorization(session); setSeed(''); setCode('');
@@ -68,8 +81,10 @@ export function SecuritySetup({ authorization, onAuthorization }: { authorizatio
           onAuthorization('');
           setMessage('MFA session expired. Sign in again.');
         }, (expiresSeconds ?? 900) * 1000);
-      } else { currentAuthorization.current = ''; onAuthorization(''); setSeed(''); setCode(''); setMessage('Session revoked.'); }
+      } else { clearExpiry(); currentAuthorization.current = ''; onAuthorization(''); setSeed(''); setCode(''); setMessage('Session revoked.'); }
     } catch (failure) {
+      // A spent/failed one-time code must not linger for replay/retry.
+      if (action === 'login') setCode('');
       if (generation.current === current && !controller.signal.aborted) {
         setError(failure instanceof RequestTimeoutError
           ? 'Authentication request timed out. Try again.'

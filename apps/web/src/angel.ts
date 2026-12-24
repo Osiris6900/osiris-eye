@@ -17,7 +17,7 @@ export interface AngelTrade {
 
 /** Strictly validate one public trade frame; anything else is dropped. */
 export function parseAngelTrade(data: unknown): AngelTrade | null {
-  if (typeof data !== 'string') return null;
+  if (typeof data !== 'string' || data.length > 8192) return null;
   let frame: unknown;
   try {
     frame = JSON.parse(data);

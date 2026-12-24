@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import './researchWorkspace.css';
+import { authorizationHeader } from './dashboardData';
 import { RequestTimeoutError, withRequestTimeout } from './requestTimeout';
 
 type Page = 'Strategy Lab' | 'Backtesting' | 'Reports';
@@ -37,7 +38,7 @@ export function ResearchWorkspace({ page, authorization, onAuthorization }: {
         const response = await fetch(`/api${path}`, {
           method: body === undefined ? 'GET' : 'POST', signal, cache: 'no-store',
           headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-            ...(authorization.trim() ? { Authorization: /^(Bearer|Session) /.test(authorization.trim()) ? authorization.trim() : `Bearer ${authorization.trim()}` } : {}) },
+            ...(authorization.trim() ? { Authorization: authorizationHeader(authorization) } : {}) },
           body: body === undefined ? undefined : JSON.stringify(body),
         });
         if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? 'Authorization or an MFA session is required.' : `Backend request failed (${response.status}).`);
@@ -57,11 +58,17 @@ export function ResearchWorkspace({ page, authorization, onAuthorization }: {
   }
 
   function inputs() {
+    // Bound the paste before parsing, and bound magnitudes after: an
+    // unbounded cost/return (1e308 bps) is a typo or hostile payload,
+    // not a backtest, and must not reach the backend as-is.
+    if (signals.length > 200_000 || returns.length > 200_000) {
+      throw new Error('Use aligned finite arrays, exposures between -1 and 1, returns above -100%, and nonnegative costs.');
+    }
     const values: unknown = JSON.parse(signals), observations: unknown = JSON.parse(returns);
     if (!Array.isArray(values) || !Array.isArray(observations) || values.length !== observations.length || values.length < 2 || values.length > 10000 ||
       values.some(value => typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > 1) ||
-      observations.some(value => typeof value !== 'number' || !Number.isFinite(value) || value <= -1) ||
-      !cost.trim() || !Number.isFinite(Number(cost)) || Number(cost) < 0) throw new Error('Use aligned finite arrays, exposures between -1 and 1, returns above -100%, and nonnegative costs.');
+      observations.some(value => typeof value !== 'number' || !Number.isFinite(value) || value <= -1 || value > 100) ||
+      !/^\d+(\.\d+)?$/.test(cost.trim()) || Number(cost) > 10_000) throw new Error('Use aligned finite arrays, exposures between -1 and 1, returns above -100%, and nonnegative costs.');
     return { signals: values, asset_returns: observations, cost_bps_per_unit_turnover: Number(cost) };
   }
 
@@ -69,6 +76,9 @@ export function ResearchWorkspace({ page, authorization, onAuthorization }: {
     setResult(null); setError('');
     try {
       const payload = inputs();
+      if (page === 'Strategy Lab' && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(experiment.trim())) {
+        throw new Error('Experiment ID must be 1-128 letters, digits, dot, underscore or hyphen.');
+      }
       const data = page === 'Strategy Lab'
         ? await request('/control-plane/agents/requests', { id: experiment.trim(), tool: 'backtest', payload })
         : await request('/control-plane/backtest/simulate', payload);
