@@ -6,12 +6,12 @@ OSIRIS EYE is a research-first, multi-asset quantitative trading platform scaffo
 
 > **Safety status:** research and paper-trading scaffold only. No live broker connection, exchange credentials, or order-routing is enabled. Research examples are synthetic; the connected paper pipeline can fetch public Coinbase market data and simulate fills. Do not use for live trading without independent validation, security review, broker/exchange integration, and applicable regulatory review.
 
-## Current status (2026-12-24, main through #895)
+## Current status (2026-12-26, main through #921)
 
-PAPER-ONLY throughout: `live_trading_authorized=false`. `main` is at
-`c5a4e67` (merge of PR #895; includes the #855–#894 speed rounds and the
-issue-close registry sync to 27 open issues). None of these promotes a
-system status or a delivery gate.
+PAPER-ONLY throughout: `live_trading_authorized=false`. `main` was at
+`57cbec2` (merge of PR #921) when this status was last verified on
+2026-12-26. None of the merges since #895 promotes a system status or a
+delivery gate by itself.
 
 - **70-system registry: 19 implemented / 51 partial / 0 gap**
   (partials: 22 code-deepenable / 29 external-blocked). See
@@ -20,10 +20,12 @@ system status or a delivery gate.
   (T06 independent crypto review, T09 feed entitlements, T20 independent
   paper-only signoff — all external/human evidence). See
   [docs/INTEGRATED_DELIVERY_GATES_2026_11_08.md](docs/INTEGRATED_DELIVERY_GATES_2026_11_08.md).
-- **Issues: 0/27 close-ready** (27 open; #377, #380, #386, #396, #414 and
-  #415 closed) — code has largely merged; every open issue
-  still needs external acceptance (independent host, reviewer, vendor
-  licence, owner signoff beyond paper use, or real deployment). See
+- **Issues: 0 open** (verified live on 2026-12-26; the previously open
+  issues were closed on 2026-12-25). Issue closure is an administrative
+  state only: it is not external acceptance, an independent reviewer
+  signoff, a vendor licence, or a delivery-gate promotion, and none is
+  claimed here. The registry and gate counts above are unchanged by it.
+  The historical readiness snapshot is in
   [docs/ISSUE_CLOSE_READINESS.md](docs/ISSUE_CLOSE_READINESS.md).
 - **Keyless (ghost) data: 19 public sources** registered
   (`coinbase-public`, `binance-public`, `kraken-public`, `stooq-daily`,

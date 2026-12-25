@@ -180,5 +180,26 @@ class CollectorTests(unittest.TestCase):
         self.assertFalse(bundle["acceptance"])
 
 
+    def test_hook_rejects_missing_or_malformed_peer_immediately(self):
+        # Regression: the shell hook used to forward an empty peer to
+        # ``watch``, which then waited out the full timeout (and could
+        # attribute any unrelated join to the second host) instead of
+        # failing closed with a usage error.
+        hook = str(ROOT / "scripts/host_auto_evidence_hook.sh")
+        bad_argv = [
+            [], [""], ["   "],
+            ["/ip4/100.64.0.3/tcp/4001"],                # no /p2p/<PeerId>
+            ["/ip4/100.64.0.3/tcp/4001/p2p/"],           # empty peer id
+            ["/ip4/100.64.0.3/tcp/4001/p2p/abc/extra"],  # trailing segment
+            [BOOT, "node.log", "extra-arg"],
+        ]
+        for argv in bad_argv:
+            with self.subTest(argv=argv):
+                out = subprocess.run(["sh", hook, *argv], capture_output=True,
+                                     text=True, timeout=10)
+                self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+                self.assertIn("usage:", out.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
