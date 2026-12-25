@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { amount, balanceAmount, Bars, count, Dashboard, object, Provider, readApi, parseBars, parseSignalProvenance, rows, textValue, useDashboard, type Row } from './dashboardData';
+import { amount, balanceAmount, Bars, count, Dashboard, object, Provider, readApi, parseBars, parseDashboard, parseSignalProvenance, QUICKSTART_AUTO_CONNECT, rows, textValue, useDashboard, type Row } from './dashboardData';
 import { MAX_BARS_JSON_BYTES, MAX_JSON_BYTES } from './boundedJson';
 import LiveCryptoTape from './LiveCryptoTape';
 import { SourceViews } from './SourceViews';
@@ -421,7 +421,32 @@ function OverviewHero({ data }: { data: Dashboard }) {
 export function DashboardWorkspace({ page, authorization, onAuthorization }: {
   page: string; authorization: string; onAuthorization: (value: string) => void;
 }) {
-  const { data, error, loading, refresh } = useDashboard(authorization);
+  // Quickstart auto-connect: on a loopback dev page with no manual
+  // authorization, try one header-less snapshot load. It only succeeds
+  // when quickstart minted the analyst token and the Vite dev proxy
+  // injects it server-side; the browser never holds the token. Any
+  // failure leaves the manual Connect box exactly as before.
+  const [autoConnected, setAutoConnected] = useState(false);
+  const autoDisabled = useRef(false);
+  useEffect(() => {
+    if (authorization.trim() || autoDisabled.current) return;
+    if (!import.meta.env.DEV) return;
+    if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(window.location.hostname)) return;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12_000);
+    readApi('/dashboard', QUICKSTART_AUTO_CONNECT, controller.signal)
+      .then(value => { parseDashboard(value); if (!controller.signal.aborted) setAutoConnected(true); })
+      .catch(() => { /* manual Connect remains available */ })
+      .finally(() => clearTimeout(timeout));
+    return () => { clearTimeout(timeout); controller.abort(); };
+    // One attempt on mount; a manual authorization change is handled by
+    // the effective value below, not by re-probing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const effectiveAuthorization = authorization.trim()
+    ? authorization
+    : autoConnected ? QUICKSTART_AUTO_CONNECT : '';
+  const { data, error, loading, refresh } = useDashboard(effectiveAuthorization);
   const [input, setInput] = useState('');
   const market = ['Dashboard', 'Live Markets', 'Global Markets'].includes(page);
   return <div className="dashboard-workspace">
@@ -430,10 +455,11 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
         <label htmlFor="dashboard-auth">Dashboard authorization<input id="dashboard-auth" type="password" autoComplete="off" value={input} onChange={event => setInput(event.target.value)} placeholder="Role token or MFA Session" /></label>
         <button disabled={!input.trim()} type="submit">Connect dashboard</button>
       </form>
-      <button type="button" disabled={!authorization.trim() || loading} onClick={refresh}>Refresh dashboard</button>
-      <button type="button" disabled={!authorization.trim()} onClick={() => onAuthorization('')}>Disconnect dashboard</button>
+      <button type="button" disabled={!effectiveAuthorization.trim() || loading} onClick={refresh}>Refresh dashboard</button>
+      <button type="button" disabled={!effectiveAuthorization.trim()} onClick={() => { autoDisabled.current = true; setAutoConnected(false); onAuthorization(''); }}>Disconnect dashboard</button>
       <p>Authorization stays in memory for this tab. Snapshots refresh every 30 seconds; unavailable data is withheld.</p>
-      {!authorization.trim() && <p>Connect with configured authorization to load backend data.</p>}
+      {!effectiveAuthorization.trim() && <p>Connect with configured authorization to load backend data.</p>}
+      {autoConnected && !authorization.trim() && <p>Auto-connected via quickstart (analyst, paper-only). The token stays on this computer; paste a role token above to connect manually instead.</p>}
       {loading && <p role="status">Loading dashboard…</p>}{error && <p role="alert">{error}</p>}
       {data && <p>Backend snapshot: {data.generated_at} · Role: {data.role} · Live execution disabled</p>}
     </section>
@@ -447,52 +473,52 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
         {['Dashboard', 'Global Markets', 'Live Markets'].includes(page) && <Feeds data={data}/>}
         {['Dashboard', 'Global Markets'].includes(page) && <KeylessArchive data={data}/>}
         {page === 'Dashboard' && <Network data={data}/>}
-        {page === 'Dashboard' && data.research_access === 'allowed' && <SystemsStatusPanel authorization={authorization}/>}
-        {page === 'Dashboard' && <ControlPlaneStatusPanel authorization={authorization}/>}
-        {['Dashboard', 'Risk Management'].includes(page) && <IncidentsPanel authorization={authorization}/>}
-        {page === 'Dashboard' && data.research_access === 'allowed' && <JobsPanel authorization={authorization}/>}
-        {page === 'Dashboard' && data.research_access === 'allowed' && <ExperimentsPanel authorization={authorization}/>}
-        {['Dashboard', 'Global Markets'].includes(page) && data.research_access === 'allowed' && <KeylessFreshnessPanel authorization={authorization}/>}
-        {page === 'Dashboard' && <ApiHealthPanel authorization={authorization}/>}
-        {page === 'Dashboard' && data.research_access === 'allowed' && <DedicatedSystemsPanel authorization={authorization}/>}
-        {page === 'Dashboard' && data.research_access === 'allowed' && <DurableStoragePanel authorization={authorization}/>}
-        {page === 'Dashboard' && <MetricsPanel authorization={authorization}/>}
-        {['Dashboard', 'Risk Management'].includes(page) && ['operator', 'security_admin'].includes(data.role) && <CommandCentrePanel authorization={authorization}/>}
-        {['Dashboard', 'Paper Trading'].includes(page) && data.research_access === 'allowed' && <AttributionPanel authorization={authorization}/>}
-        {['Dashboard', 'Paper Trading'].includes(page) && data.research_access === 'allowed' && <ExecutionTcaPanel authorization={authorization}/>}
-        {page === 'Dashboard' && data.research_access === 'allowed' && <RecordLookupPanel authorization={authorization}/>}
+        {page === 'Dashboard' && data.research_access === 'allowed' && <SystemsStatusPanel authorization={effectiveAuthorization}/>}
+        {page === 'Dashboard' && <ControlPlaneStatusPanel authorization={effectiveAuthorization}/>}
+        {['Dashboard', 'Risk Management'].includes(page) && <IncidentsPanel authorization={effectiveAuthorization}/>}
+        {page === 'Dashboard' && data.research_access === 'allowed' && <JobsPanel authorization={effectiveAuthorization}/>}
+        {page === 'Dashboard' && data.research_access === 'allowed' && <ExperimentsPanel authorization={effectiveAuthorization}/>}
+        {['Dashboard', 'Global Markets'].includes(page) && data.research_access === 'allowed' && <KeylessFreshnessPanel authorization={effectiveAuthorization}/>}
+        {page === 'Dashboard' && <ApiHealthPanel authorization={effectiveAuthorization}/>}
+        {page === 'Dashboard' && data.research_access === 'allowed' && <DedicatedSystemsPanel authorization={effectiveAuthorization}/>}
+        {page === 'Dashboard' && data.research_access === 'allowed' && <DurableStoragePanel authorization={effectiveAuthorization}/>}
+        {page === 'Dashboard' && <MetricsPanel authorization={effectiveAuthorization}/>}
+        {['Dashboard', 'Risk Management'].includes(page) && ['operator', 'security_admin'].includes(data.role) && <CommandCentrePanel authorization={effectiveAuthorization}/>}
+        {['Dashboard', 'Paper Trading'].includes(page) && data.research_access === 'allowed' && <AttributionPanel authorization={effectiveAuthorization}/>}
+        {['Dashboard', 'Paper Trading'].includes(page) && data.research_access === 'allowed' && <ExecutionTcaPanel authorization={effectiveAuthorization}/>}
+        {page === 'Dashboard' && data.research_access === 'allowed' && <RecordLookupPanel authorization={effectiveAuthorization}/>}
         {/* 41 formerly shared-token routes, now role-RBAC: research
             groups mount only when research_access is allowed (explicit
             denied panel otherwise); p2p/audit only for an
             operator/security_admin session. */}
         {['Dashboard', 'Global Markets'].includes(page) && (data.research_access === 'allowed'
-          ? <RbacGroupPanel group="market" authorization={authorization}/>
+          ? <RbacGroupPanel group="market" authorization={effectiveAuthorization}/>
           : <RbacDeniedPanel group="market" requirement="Market data routes require research-read access."/>)}
         {['Dashboard', 'Paper Trading'].includes(page) && (data.research_access === 'allowed'
-          ? <RbacGroupPanel group="paper" authorization={authorization}/>
+          ? <RbacGroupPanel group="paper" authorization={effectiveAuthorization}/>
           : <RbacDeniedPanel group="paper" requirement="Paper execution routes require research-read access."/>)}
         {page === 'Dashboard' && (data.research_access === 'allowed'
-          ? <RbacGroupPanel group="platform" authorization={authorization}/>
+          ? <RbacGroupPanel group="platform" authorization={effectiveAuthorization}/>
           : <RbacDeniedPanel group="platform" requirement="Platform and data routes require research-read access."/>)}
         {page === 'Dashboard' && (data.research_access === 'allowed'
-          ? <RbacGroupPanel group="research-prod" authorization={authorization}/>
+          ? <RbacGroupPanel group="research-prod" authorization={effectiveAuthorization}/>
           : <RbacDeniedPanel group="research-prod" requirement="Research and prod routes require research-read access."/>)}
         {['Dashboard', 'Global Markets'].includes(page) && (data.research_access === 'allowed'
-          ? <RbacGroupPanel group="feed" authorization={authorization}/>
+          ? <RbacGroupPanel group="feed" authorization={effectiveAuthorization}/>
           : <RbacDeniedPanel group="feed" requirement="Feed diagnostics require research-read access."/>)}
         {['Dashboard', 'Risk Management'].includes(page) && (['operator', 'security_admin'].includes(data.role)
-          ? <RbacGroupPanel group="p2p-audit" authorization={authorization}/>
+          ? <RbacGroupPanel group="p2p-audit" authorization={effectiveAuthorization}/>
           : <RbacDeniedPanel group="p2p-audit" requirement="P2P status/nodes require operations scope and durable audit verification requires security scope (operator or security_admin session)."/>)}
         {['Dashboard', 'AI Signals', 'Paper Trading'].includes(page) && <Signals data={data}/>}
       </div>
       {page === 'Paper Trading' && data.research_access === 'allowed' &&
-        <PaperPipelinePanel authorization={authorization}/>}
-      {market && data.research_access === 'allowed' && <MarketBars authorization={authorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider}/>}
+        <PaperPipelinePanel authorization={effectiveAuthorization}/>}
+      {market && data.research_access === 'allowed' && <MarketBars authorization={effectiveAuthorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider}/>}
       {['Options Chain', 'Market Regime', 'News & Sentiment'].includes(page) && data.research_access !== 'allowed' ? <p>Access denied for this role.</p> : <>
-        {page === 'Options Chain' && <SourceViews kind="options" authorization={authorization}/>}
-        {page === 'Market Regime' && <MarketBars authorization={authorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider} diagnostic/>}
-        {page === 'Market Regime' && data.research_access === 'allowed' && <MarketBars authorization={authorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider} oos/>}
-        {page === 'News & Sentiment' && <><SourceViews kind="news" authorization={authorization}/><IntelligencePanel authorization={authorization}/></>}
+        {page === 'Options Chain' && <SourceViews kind="options" authorization={effectiveAuthorization}/>}
+        {page === 'Market Regime' && <MarketBars authorization={effectiveAuthorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider} diagnostic/>}
+        {page === 'Market Regime' && data.research_access === 'allowed' && <MarketBars authorization={effectiveAuthorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider} oos/>}
+        {page === 'News & Sentiment' && <><SourceViews kind="news" authorization={effectiveAuthorization}/><IntelligencePanel authorization={effectiveAuthorization}/></>}
       </>}
       {page === 'Dashboard' && <p className="muted">Options, volatility surfaces, regime labels, news and strategy performance appear only when an evidenced source is connected. Research results are available in Reports.</p>}
     </>}

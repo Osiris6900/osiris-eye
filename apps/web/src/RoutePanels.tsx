@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  amount, authorizationHeader, count, object, rows, textValue, type Row,
+  amount, authorizationHeaders, count, object, rows, textValue, type Row,
 } from './dashboardData';
 import { pollWhenVisible } from './visibility';
 import { withRequestTimeout } from './requestTimeout';
@@ -336,7 +336,7 @@ function useRoutePanel<T>(
         const parsed = await withRequestTimeout(async signal => {
           const response = await fetch(url, {
             signal, cache: 'no-store',
-            headers: sendAuth ? { Authorization: authorizationHeader(authorization) } : {},
+            headers: sendAuth ? authorizationHeaders(authorization) : {},
           });
           if (response.status === 403) throw new Error('denied');
           // /health answers 503 with an honest degraded body when the
@@ -703,7 +703,7 @@ export function RecordLookupPanel({ authorization }: { authorization: string }) 
       const outcome = await withRequestTimeout(async signal => {
         const response = await fetch(LOOKUP_PATHS[kind](encodeURIComponent(id)), {
           signal, cache: 'no-store',
-          headers: { Authorization: authorizationHeader(authorization) },
+          headers: authorizationHeaders(authorization),
         });
         if (response.status === 403) return { message: 'Access denied for this role.' };
         if (response.status === 404) {

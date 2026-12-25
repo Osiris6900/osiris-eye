@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { authorizationHeader, object, rows, type Row } from './dashboardData';
+import { authorizationHeaders, object, rows, type Row } from './dashboardData';
 import { withRequestTimeout } from './requestTimeout';
 import { readBoundedJson } from './boundedJson';
 
@@ -348,7 +348,7 @@ async function fetchRoute(
     return await withRequestTimeout(async requestSignal => {
       const response = await fetch(spec.url(), {
         signal: requestSignal, cache: 'no-store',
-        headers: { Authorization: authorizationHeader(authorization) },
+        headers: authorizationHeaders(authorization),
       });
       if (response.status === 403) return { kind: 'denied' } as RouteState;
       if (response.status === 404 && spec.notFoundText) return { kind: 'notfound' } as RouteState;

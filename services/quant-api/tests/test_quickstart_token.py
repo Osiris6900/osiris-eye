@@ -4,9 +4,12 @@ A fresh clone has no OSIRIS_ADMIN_TOKENS configured, so the admin /
 control-plane routes fail closed and the dashboard Connect box can
 never succeed. scripts/quickstart.sh therefore mints a strong one-run
 analyst token when the variable is unset/empty (and the API is being
-started), exports it for the API child, and prints it once with a
-do-not-share warning. A preset value is left untouched and never
-printed; --web-only mints nothing.
+started) and exports it for the API child. In default mode the token
+goes to the Vite dev-server process only, so the dashboard
+auto-connects with no copy-paste and the token is never printed or
+sent to the browser; --api-only prints it once with a do-not-share
+warning for manual Connect. A preset value is left untouched, never
+printed, and never auto-connects; --web-only mints nothing.
 
 The real script is executed against a stub tree (stub uvicorn / npm
 that record the environment they inherit), so no server, install, or
@@ -52,22 +55,28 @@ def _stub_tree(tmp_path: Path) -> Path:
     venv_bin.mkdir(parents=True)
     # Existing venv python: quickstart must not try to create/install.
     (venv_bin / "python").symlink_to(sys.executable)
-    # Stub API child: record the inherited token env, then exit 0.
+    # Stub API child: record the inherited token env, then linger
+    # briefly so quickstart's wait/cleanup cannot kill the web stub
+    # before it records its own env in default (both-children) mode.
     _write_executable(
         venv_bin / "uvicorn",
         "#!/bin/sh\n"
-        'printf %s "${OSIRIS_ADMIN_TOKENS-__UNSET__}" > "$STUB_ENV_FILE"\n',
+        'printf %s "${OSIRIS_ADMIN_TOKENS-__UNSET__}" > "$STUB_ENV_FILE"\n'
+        "sleep 1\n",
     )
-    # Stub npm for --web-only: same recording, no dev server.
+    # Stub npm: record the web-child env (auto-connect flag/token and
+    # whether OSIRIS_ADMIN_TOKENS leaked in), no dev server.
     _write_executable(
         tmp_path / "bin" / "npm",
         "#!/bin/sh\n"
-        'printf %s "${OSIRIS_ADMIN_TOKENS-__UNSET__}" > "$STUB_ENV_FILE"\n',
+        'printf "%s|%s|%s" "${OSIRIS_QUICKSTART_AUTO_CONNECT-__UNSET__}" '
+        '"${OSIRIS_QUICKSTART_ANALYST_TOKEN-__UNSET__}" '
+        '"${OSIRIS_ADMIN_TOKENS-__UNSET__}" > "$STUB_ENV_FILE.web"\n',
     )
     return root
 
 
-def _run(tmp_path: Path, *args: str, admin_tokens: str | None) -> tuple[str, str]:
+def _run(tmp_path: Path, *args: str, admin_tokens: str | None) -> tuple[str, str, str]:
     root = _stub_tree(tmp_path)
     env_file = tmp_path / "child-env.txt"
     env = {
@@ -77,6 +86,8 @@ def _run(tmp_path: Path, *args: str, admin_tokens: str | None) -> tuple[str, str
         "STUB_ENV_FILE": str(env_file),
     }
     env.pop("OSIRIS_ADMIN_TOKENS", None)
+    env.pop("OSIRIS_QUICKSTART_AUTO_CONNECT", None)
+    env.pop("OSIRIS_QUICKSTART_ANALYST_TOKEN", None)
     env.pop("OSIRIS_RUST_VERIFIERS_ENV_FILE", None)
     env.pop("OSIRIS_DEPLOYMENT_REQUIRE_RUST_VERIFIERS", None)
     if admin_tokens is not None:
@@ -86,14 +97,17 @@ def _run(tmp_path: Path, *args: str, admin_tokens: str | None) -> tuple[str, str
         capture_output=True, text=True, env=env, timeout=60,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    return proc.stdout, env_file.read_text(encoding="utf-8")
+    api_env = env_file.read_text(encoding="utf-8") if env_file.exists() else "__NONE__"
+    web_file = Path(str(env_file) + ".web")
+    web_env = web_file.read_text(encoding="utf-8") if web_file.exists() else "__NONE__"
+    return proc.stdout, api_env, web_env
 
 
 @pytest.mark.parametrize("admin_tokens", [None, ""])
 def test_unset_or_empty_admin_tokens_mints_one_run_analyst_token(
     tmp_path: Path, admin_tokens: str | None,
 ) -> None:
-    stdout, child_env = _run(tmp_path, "--api-only", admin_tokens=admin_tokens)
+    stdout, child_env, _web_env = _run(tmp_path, "--api-only", admin_tokens=admin_tokens)
     matches = TOKEN_LINE.findall(stdout)
     assert len(matches) == 1, stdout  # printed exactly once
     token = matches[0]
@@ -104,27 +118,52 @@ def test_unset_or_empty_admin_tokens_mints_one_run_analyst_token(
 
 
 def test_each_run_mints_a_fresh_token(tmp_path: Path) -> None:
-    first, _ = _run(tmp_path / "a", "--api-only", admin_tokens=None)
-    second, _ = _run(tmp_path / "b", "--api-only", admin_tokens=None)
+    first, _, _ = _run(tmp_path / "a", "--api-only", admin_tokens=None)
+    second, _, _ = _run(tmp_path / "b", "--api-only", admin_tokens=None)
     assert TOKEN_LINE.search(first).group(1) != TOKEN_LINE.search(second).group(1)
 
 
 def test_preset_admin_tokens_untouched_and_never_printed(tmp_path: Path) -> None:
-    stdout, child_env = _run(tmp_path, "--api-only", admin_tokens=PRESET)
+    stdout, child_env, _web_env = _run(tmp_path, "--api-only", admin_tokens=PRESET)
     assert child_env == PRESET
     assert "fixture-preset-analyst-token-0001" not in stdout
     assert "Dashboard Connect token" not in stdout
 
 
 def test_web_only_mints_no_token(tmp_path: Path) -> None:
-    stdout, child_env = _run(tmp_path, "--web-only", admin_tokens=None)
-    assert child_env == "__UNSET__"
+    stdout, _api_env, web_env = _run(tmp_path, "--web-only", admin_tokens=None)
+    assert web_env == "__UNSET__|__UNSET__|__UNSET__"
     assert "Dashboard Connect token" not in stdout
+    assert "auto-connect" not in stdout
+
+
+def test_default_mode_auto_connects_without_printing_token(tmp_path: Path) -> None:
+    stdout, api_env, web_env = _run(tmp_path, admin_tokens=None)
+    # Nothing token-shaped reaches the terminal.
+    assert TOKEN_LINE.search(stdout) is None, stdout
+    assert "Dashboard auto-connect: on" in stdout
+    assert "live_trading_authorized=false" in stdout
+    # API child gets the minted analyst token; web child gets the same
+    # token for proxy injection only, and OSIRIS_ADMIN_TOKENS is scrubbed.
+    token = json.loads(api_env)["analyst"]
+    assert re.fullmatch(r"[0-9a-f]{64}", token)
+    assert token not in stdout
+    assert web_env == f"1|{token}|__UNSET__"
+
+
+def test_preset_tokens_never_auto_connect(tmp_path: Path) -> None:
+    stdout, api_env, web_env = _run(tmp_path, admin_tokens=PRESET)
+    assert api_env == PRESET
+    assert "fixture-preset-analyst-token-0001" not in stdout
+    assert "auto-connect" not in stdout
+    # No flag, no token, and the preset does not leak to the web child.
+    assert web_env == "__UNSET__|__UNSET__|__UNSET__"
 
 
 def test_quickstart_docs_describe_token_and_current_keyless_count() -> None:
     text = QUICKSTART_MD.read_text(encoding="utf-8")
     assert "Dashboard Connect token (analyst, this run only)" in text
     assert "share/screenshot mat karo" in text
+    assert "auto-connect" in text
     assert "19 keyless sources are registered in total" in text
     assert "14 keyless sources" not in text

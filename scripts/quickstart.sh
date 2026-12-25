@@ -5,9 +5,13 @@
 # Env: OSIRIS_API_PORT (8000), OSIRIS_WEB_PORT (5173),
 #      OSIRIS_QUICKSTART_SKIP_INSTALL=1 to skip pip/npm installs.
 #      OSIRIS_ADMIN_TOKENS: if unset/empty (and the API is started), a
-#      strong one-run analyst token is generated, exported for the API
-#      child, and printed once for the dashboard Connect box. A preset
-#      value is left untouched and never printed.
+#      strong one-run analyst token is generated for the API child.
+#      With the dashboard (default mode) it is handed to the Vite dev
+#      proxy only, so the dashboard auto-connects with no copy-paste
+#      and the token never reaches the browser or the terminal. With
+#      --api-only there is no dashboard, so it is printed once for a
+#      manual Connect instead. A preset value is left untouched, never
+#      printed, and never auto-connects (manual Connect as before).
 # Deployment: OSIRIS_RUST_VERIFIERS_ENV_FILE=<pinned env> (or
 #      OSIRIS_DEPLOYMENT_REQUIRE_RUST_VERIFIERS=1) makes startup fail
 #      closed unless every Rust verifier is digest-pinned + REQUIRED=1
@@ -59,19 +63,36 @@ fi
 # the user is stuck at the Connect box. When OSIRIS_ADMIN_TOKENS is
 # unset/empty and this run starts the API, mint a strong analyst token
 # (read_health/read_audit/read_research only; paper-only) for this run
-# only, export it for the API child, and print it once. A preset value
-# is never modified or printed. --web-only starts no API, so it mints
-# nothing: a token printed there would not be configured anywhere.
+# only and export it for the API child. In default mode the token is
+# handed to the Vite dev-server process only (see the web launch
+# below), whose proxy injects it server-side: the dashboard
+# auto-connects, and the token is never printed, never sent to the
+# browser, and never in a URL. --api-only has no dashboard to
+# auto-connect, so there the token is printed once for manual Connect.
+# A preset value is never modified or printed and never auto-connects.
+# --web-only starts no API, so it mints nothing. Any auto-connect
+# variables inherited from the caller's environment are dropped first:
+# only a token minted by this run may enable auto-connect.
+unset OSIRIS_QUICKSTART_AUTO_CONNECT OSIRIS_QUICKSTART_ANALYST_TOKEN
+QUICKSTART_AUTO_CONNECT=0
+QUICKSTART_ANALYST_TOKEN=""
 if [ "$MODE" != "--web-only" ] && [ -z "${OSIRIS_ADMIN_TOKENS:-}" ]; then
   QUICKSTART_ANALYST_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
   # Hex-only by construction, so this JSON needs no escaping.
   OSIRIS_ADMIN_TOKENS="{\"analyst\":\"$QUICKSTART_ANALYST_TOKEN\"}"
   export OSIRIS_ADMIN_TOKENS
-  echo "Dashboard Connect token (analyst, this run only): $QUICKSTART_ANALYST_TOKEN"
-  echo "WARNING: ye token share/screenshot mat karo (do not share or screenshot it)."
-  echo "Paste it into the dashboard Connect box. Restarting quickstart mints a new one;"
-  echo "set OSIRIS_ADMIN_TOKENS yourself to keep a stable token across runs."
-  unset QUICKSTART_ANALYST_TOKEN
+  if [ "$MODE" = "--api-only" ]; then
+    echo "Dashboard Connect token (analyst, this run only): $QUICKSTART_ANALYST_TOKEN"
+    echo "WARNING: ye token share/screenshot mat karo (do not share or screenshot it)."
+    echo "Paste it into the dashboard Connect box. Restarting quickstart mints a new one;"
+    echo "set OSIRIS_ADMIN_TOKENS yourself to keep a stable token across runs."
+    QUICKSTART_ANALYST_TOKEN=""
+  else
+    QUICKSTART_AUTO_CONNECT=1
+    echo "Dashboard auto-connect: on (analyst, this run only, paper-only)."
+    echo "Token browser/terminal mein nahi jayega; dashboard khud connect ho jayega."
+    echo "Manual Connect bhi rahega: set OSIRIS_ADMIN_TOKENS yourself for a stable token."
+  fi
 fi
 
 PIDS=()
@@ -91,11 +112,20 @@ if [ "$MODE" != "--web-only" ]; then
   echo "API:       http://127.0.0.1:$API_PORT/health  (docs: http://127.0.0.1:$API_PORT/docs)"
 fi
 if [ "$MODE" != "--api-only" ]; then
-  (cd "$ROOT/apps/web" && OSIRIS_API_TARGET="http://127.0.0.1:$API_PORT" \
-      exec npm run dev -- --host 127.0.0.1 --port "$WEB_PORT" --strictPort) &
+  # The web child never needs OSIRIS_ADMIN_TOKENS; scrub it so a preset
+  # token cannot leak into the dev-server environment. Only a token
+  # minted by this run is passed, explicitly, for proxy auto-connect.
+  WEB_ENV=("OSIRIS_API_TARGET=http://127.0.0.1:$API_PORT")
+  if [ "$QUICKSTART_AUTO_CONNECT" = "1" ]; then
+    WEB_ENV+=("OSIRIS_QUICKSTART_AUTO_CONNECT=1"
+              "OSIRIS_QUICKSTART_ANALYST_TOKEN=$QUICKSTART_ANALYST_TOKEN")
+  fi
+  (cd "$ROOT/apps/web" && exec env -u OSIRIS_ADMIN_TOKENS "${WEB_ENV[@]}" \
+      npm run dev -- --host 127.0.0.1 --port "$WEB_PORT" --strictPort) &
   PIDS+=($!)
   echo "Dashboard: http://127.0.0.1:$WEB_PORT/"
 fi
+unset QUICKSTART_ANALYST_TOKEN
 echo "Paper-only: live_trading_authorized=false. Press Ctrl+C to stop."
 
 # Exit (non-zero) as soon as any child dies, so failures are not hidden.
