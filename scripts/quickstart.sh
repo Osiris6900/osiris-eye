@@ -4,6 +4,10 @@
 # Stop: Ctrl+C (both child processes are terminated).
 # Env: OSIRIS_API_PORT (8000), OSIRIS_WEB_PORT (5173),
 #      OSIRIS_QUICKSTART_SKIP_INSTALL=1 to skip pip/npm installs.
+#      OSIRIS_ADMIN_TOKENS: if unset/empty (and the API is started), a
+#      strong one-run analyst token is generated, exported for the API
+#      child, and printed once for the dashboard Connect box. A preset
+#      value is left untouched and never printed.
 # Deployment: OSIRIS_RUST_VERIFIERS_ENV_FILE=<pinned env> (or
 #      OSIRIS_DEPLOYMENT_REQUIRE_RUST_VERIFIERS=1) makes startup fail
 #      closed unless every Rust verifier is digest-pinned + REQUIRED=1
@@ -48,6 +52,26 @@ fi
 if [ "$MODE" != "--api-only" ] && [ "${OSIRIS_QUICKSTART_SKIP_INSTALL:-0}" != "1" ] \
    && [ ! -d "$ROOT/apps/web/node_modules" ]; then
   (cd "$ROOT/apps/web" && npm ci)
+fi
+
+# Dashboard Connect needs a role token, but a fresh clone has none
+# configured, so the admin/control-plane routes fail closed (503) and
+# the user is stuck at the Connect box. When OSIRIS_ADMIN_TOKENS is
+# unset/empty and this run starts the API, mint a strong analyst token
+# (read_health/read_audit/read_research only; paper-only) for this run
+# only, export it for the API child, and print it once. A preset value
+# is never modified or printed. --web-only starts no API, so it mints
+# nothing: a token printed there would not be configured anywhere.
+if [ "$MODE" != "--web-only" ] && [ -z "${OSIRIS_ADMIN_TOKENS:-}" ]; then
+  QUICKSTART_ANALYST_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+  # Hex-only by construction, so this JSON needs no escaping.
+  OSIRIS_ADMIN_TOKENS="{\"analyst\":\"$QUICKSTART_ANALYST_TOKEN\"}"
+  export OSIRIS_ADMIN_TOKENS
+  echo "Dashboard Connect token (analyst, this run only): $QUICKSTART_ANALYST_TOKEN"
+  echo "WARNING: ye token share/screenshot mat karo (do not share or screenshot it)."
+  echo "Paste it into the dashboard Connect box. Restarting quickstart mints a new one;"
+  echo "set OSIRIS_ADMIN_TOKENS yourself to keep a stable token across runs."
+  unset QUICKSTART_ANALYST_TOKEN
 fi
 
 PIDS=()

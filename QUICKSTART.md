@@ -36,6 +36,27 @@ Variants: `bash scripts/quickstart.sh --api-only` or `--web-only`.
 Ports: `OSIRIS_API_PORT=8001 OSIRIS_WEB_PORT=5174 bash scripts/quickstart.sh`.
 Skip reinstalls on later runs: `OSIRIS_QUICKSTART_SKIP_INSTALL=1`.
 
+**Dashboard Connect token:** the dashboard asks for a role token to
+connect. If `OSIRIS_ADMIN_TOKENS` is not set, quickstart generates a
+strong **analyst** token for this run only (read-only research access;
+paper-only, `live_trading_authorized=false`), prints it once in the
+terminal as `Dashboard Connect token (analyst, this run only): …`, and
+configures the API with it — paste that value into the dashboard
+Connect box. **Ye token share/screenshot mat karo** (do not share or
+screenshot it): anyone holding it can read this local API as analyst
+while it runs. Restarting quickstart mints a new token, so paste the
+new one after each restart. To keep a stable token instead, set it
+yourself before starting — quickstart then leaves it untouched and
+never prints it:
+
+```bash
+export OSIRIS_ADMIN_TOKENS='{"analyst":"<your-own-strong-token-at-least-16-chars>"}'
+bash scripts/quickstart.sh
+```
+
+`--web-only` starts no API, so it generates no token; use the token
+configured on the API you are connecting to.
+
 ## 3. Stop
 
 Press **Ctrl+C** in the quickstart terminal — it terminates both the API
@@ -63,11 +84,12 @@ before starting the API (default is a local SQLite file under the API dir).
 ## Keyless public data (no API keys, not licensed)
 
 Coinbase/Kraken public candles (the defaults) into a local hash-chained
-archive. 14 keyless sources are registered in total — the defaults plus
+archive. 19 keyless sources are registered in total — the defaults plus
 `binance-public`, `stooq-daily`, `bitstamp-public`, `gemini-public`,
 `bybit-public`, `okx-public`, `frankfurter-ecb`, `kucoin-public`,
-`gate-public`, `htx-public`, `bitfinex-public`, and `mexc-public` for
-explicit selection. Every record carries `licensed=false`,
+`gate-public`, `htx-public`, `bitfinex-public`, `mexc-public`,
+`bitget-public`, `poloniex-public`, `cryptocom-public`, `bingx-public`,
+and `upbit-public` for explicit selection. Every record carries `licensed=false`,
 `relay_to_peers_authorized=false`, `live_trading_authorized=false` —
 own-node local research only, never relayed to peers (owner decision
 2026-12-23: [docs/OWNER_DECISIONS_2026_12_23.md](docs/OWNER_DECISIONS_2026_12_23.md)).
@@ -138,6 +160,7 @@ cd crates/risk-kernel && cargo test                   # Rust risk kernel (needs 
 |---|---|
 | `ModuleNotFoundError: No module named 'fastapi'` running a `scripts/*.py` | You used system Python before installing. Run step 2 once, then use `services/quant-api/.venv/bin/python`. (`run_keyless_pipeline.py` is the exception — stdlib only.) |
 | `/health` shows `"status":"degraded"`, `clock_health.reason: "sync_unknown"` | Expected on a fresh host: clock offset is unverified, so `orders_fail_closed: true`. Dashboard/research still work; paper orders stay blocked until clock health is established. This is fail-closed by design, not a crash. |
+| Dashboard Connect rejects the token / admin panels say not configured | Paste the exact `Dashboard Connect token` printed by the currently running quickstart (a restart mints a new one). If you set `OSIRIS_ADMIN_TOKENS` yourself, paste your configured analyst token instead; a malformed/short preset fails closed. |
 | Dashboard loads but data panels are empty/stale | API not running or wrong port. Check http://127.0.0.1:8000/health; if the API is elsewhere, start the web app with `OSIRIS_API_TARGET=http://127.0.0.1:<port> npm run dev`. |
 | `Port 5173 is already in use` / address in use on 8000 | Another copy is running. Stop it (Ctrl+C in its terminal) or use `OSIRIS_API_PORT` / `OSIRIS_WEB_PORT` (step 2). |
 | `npm ci` fails / engine warnings | Node is not 24 LTS. Install Node 24, delete `apps/web/node_modules`, rerun. |
