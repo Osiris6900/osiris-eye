@@ -129,3 +129,54 @@
 @media(max-width:600px){.chart-actions{grid-template-columns:1fr 1fr}.portfolio-rows{grid-template-columns:1fr 1fr}}
 
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* Compact dark polish (compare round): photo density — near-black
+   panels, thin borders, small type, slim top strips, muted dashes
+   instead of large Unavailable blocks. Presentation only. */
+.main{padding:8px 10px 10px}
+.app-shell{grid-template-columns:192px minmax(0,1fr)}
+.sidebar{padding:12px 10px 10px;background:linear-gradient(180deg,#060b16,#04070f)}
+.brand{padding:2px 6px 14px}
+.sidebar nav{gap:2px}
+.sidebar nav button{padding:7px 8px;font-size:11px}
+.dashboard-topbar{gap:10px;min-height:34px}
+.photo-search{height:32px}
+.demo-banner{margin:6px 0 0;padding:3px 9px;font-size:8px;border-color:#3a2f1c;background:#171208;color:#d9a95c;border-radius:4px}
+.section-heading-slim{margin:0}
+.dashboard-workspace{gap:8px}
+.dashboard-connection-slim{padding:5px 10px;gap:8px;border-radius:7px;background:#060d1a}
+.dashboard-connection-slim p{font-size:11px;line-height:1.35}
+.connection-line{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.connection-meta{color:#7187a4;font-size:10px}
+.dashboard-workspace .dashboard-connection-slim button{min-height:24px;padding:3px 9px;font-size:11px;border-radius:5px;background:#0c1a30}
+.manual-token{flex-basis:auto}
+.manual-token summary{font-size:11px}
+.overview-hero{padding:0;background:transparent;border:0;border-radius:0}
+.overview-grid{gap:8px}
+.overview-card{background:linear-gradient(160deg,#071120,#040a16);border:1px solid #16283f;border-radius:8px;padding:10px 12px;box-shadow:0 4px 16px #0006}
+.overview-card h3{font-size:13px;margin:0 0 6px;color:#e6f0ff}
+.overview-card p{line-height:1.45;font-size:11px;color:#93a9c4}
+.overview-sub{font-size:10px;color:#7d93b2;margin:2px 0 6px}
+.overview-map{background:linear-gradient(160deg,#071120,#040a16)}
+.world-map-art{border-color:#16283f;border-radius:6px}
+.overview-map-stats{gap:8px;margin-top:8px}
+.overview-map-stats dt{font-size:9px;color:#7187a4}
+.overview-map-stats dd{font-size:16px;margin-top:2px;color:#f2f8ff}
+.overview-map-stats small{font-size:8px;color:#5d718c}
+.map-legend{font-size:9px;gap:12px;margin-top:6px;color:#7d93b2}
+.overview-big{font-size:28px;margin:0 0 6px}
+.stat-missing{color:#5d718c!important}
+.portfolio-rows{gap:8px;margin:8px 0}
+.portfolio-rows b{font-size:13px}
+.reset-demo{padding:7px;font-size:11px}
+.risk-gauge{width:88px;height:88px;margin:2px auto 6px}
+.risk-gauge span{font-size:22px}
+.risk-rows{gap:5px;margin-top:8px}
+.risk-rows>div{padding-bottom:4px;font-size:11px;border-color:#16283f}
+.trust-big{font-size:28px}
+.fill-rows li,.overview-provider-list li{border-color:#16283f;padding-bottom:4px;font-size:11px}
+.chart-price{font-size:20px}
+.chart-actions button{padding:7px}
+.ops-detail{padding:8px 10px;background:#050c18;border-color:#16283f}
+@media(max-width:1200px){.app-shell{grid-template-columns:176px minmax(0,1fr)}}
+@media(max-width:760px){.app-shell{grid-template-columns:1fr}.connection-meta{display:none}}

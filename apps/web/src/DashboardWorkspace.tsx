@@ -317,7 +317,7 @@ function MarketBars({ authorization, providers, diagnostic = false, oos = false,
     return <section className="overview-card chart-card" aria-label="Market chart">
       <div className="chart-head">
         <div><h3><span className="coin-dot" aria-hidden="true">₿</span> {symbol.trim().toUpperCase() || 'Symbol'}</h3>
-          <p className="chart-price">{last ? last.close.toLocaleString('en-US', { maximumFractionDigits: 6 }) : 'Unavailable'}
+          <p className="chart-price">{last ? last.close.toLocaleString('en-US', { maximumFractionDigits: 6 }) : '—'}
             {change !== null && <em className={change >= 0 ? 'up' : 'down'}> {change >= 0 ? '+' : ''}{change.toFixed(2)}% <small>window</small></em>}</p>
           <p className="overview-sub">{data ? `${data.provider} · ${data.mode} · ${data.bars.length} bars · last bar ${last?.event_time ?? 'unavailable'}` : 'Provider candles load from the backend; no price is invented.'}</p></div>
         <div className="chart-windows" role="group" aria-label="Chart window">
@@ -436,36 +436,39 @@ function OverviewHero({ data, chart }: { data: Dashboard; chart?: React.ReactNod
   const equity = verified && paper?.marks_available === true ? amount(pnl?.equity) : 'Unavailable';
   const keylessUsable = archive?.signals_allowed === true && archive.fresh === true && archive.chain_verified === true;
   const fills = strictRows(paper?.recent_fills);
+  // Compact stat strip: only stats with a real source get a slot, so
+  // the strip never becomes a row of large "Unavailable" blocks.
+  // Missing values render as a small muted dash with the reason.
+  const dash = (value: string) => value === 'Unavailable' ? '—' : value;
   const mapStats: [string, string, string][] = [
-    ['Local connected peers', node?.status === 'observed' ? count(node.connected_peers) : 'Unavailable', 'this node only'],
-    ['Countries', 'Unavailable', 'no geo source'],
-    ['Paper fills', verified ? count(paper?.fill_count) : 'Unavailable', 'canonical ledger'],
-    ['Uptime', 'Unavailable', 'not measured here'],
+    ['Local connected peers', dash(node?.status === 'observed' ? count(node.connected_peers) : 'Unavailable'), 'this node only'],
+    ['Enrolled peers', dash(peers?.status === 'enrolled_registry' ? count(peers.peer_count) : 'Unavailable'), 'registry, not live'],
+    ['Paper fills', dash(verified ? count(paper?.fill_count) : 'Unavailable'), 'canonical ledger'],
+    ['Risk flags', dash(data.risk ? count(data.risk.flag_count) : 'Unavailable'), 'backend snapshot'],
   ];
   return <section className="overview-hero" aria-label="Network overview">
     <div className="overview-grid">
       <section className="overview-card overview-map" aria-label="Peer map">
         <div className="overview-card-head"><div><h3>Global P2P Network</h3>
-          <p className="overview-sub">Peer location telemetry unavailable — map is decorative, no peer dots or counts without an evidenced geo source; enrollment is not a live peer count.</p></div>
+          <p className="overview-sub">Peer location telemetry unavailable — decorative map, no geo source.</p></div>
           <span className="overview-badge">● PAPER LIVE</span></div>
         <WorldMapArt/>
         <dl className="overview-map-stats">{mapStats.map(([label, value, note]) =>
-          <div key={label}><dt>{label}</dt><dd>{value}</dd><small>{note}</small></div>)}</dl>
+          <div key={label}><dt>{label}</dt><dd className={value === '—' ? 'stat-missing' : undefined}>{value}</dd><small>{note}</small></div>)}</dl>
         <p className="map-legend"><span><i className="dot-cyan"/>Decorative map</span><span><i className="dot-amber"/>No geo source connected</span><span><i className="dot-violet"/>Peer relay not authorized</span></p>
-        <p className="overview-sub">Enrolled peers: {peers?.status === 'enrolled_registry' ? count(peers.peer_count) : 'Unavailable'} · Risk flags: {data.risk ? count(data.risk.flag_count) : 'Unavailable'} · Keyless freshness: {archive ? textValue(archive.freshness_status) : 'Unavailable'} · Keyless signals: {archive ? (keylessUsable ? 'Allowed (fresh keyless data)' : 'Withheld') : 'Unavailable'}</p>
+        <p className="overview-sub">Keyless: {archive ? textValue(archive.freshness_status) : '—'} · signals {archive ? (keylessUsable ? 'allowed' : 'withheld') : '—'} · licensed=false · relay not authorized</p>
       </section>
       <section className="overview-card overview-portfolio" aria-label="Paper portfolio summary">
         <div className="overview-card-head"><h3>Paper Portfolio</h3><span className="virtual-badge">◉ Virtual Account</span></div>
-        {equity === 'Unavailable'
-          ? <><p className="overview-sub">Total Balance</p><p className="overview-big">Unavailable</p>
-            <p role="status">Verified paper equity unavailable. Balances are withheld until the canonical ledger reconciles with fresh marks; no demo balance is shown.</p></>
-          : <><p className="overview-sub">Total Balance</p>
-            <p className="overview-big">{equity}</p>
-            <div className="portfolio-rows">
-              <div><small>Realized P&amp;L</small><b>{amount(pnl?.realized)}</b></div>
-              <div><small>Win Rate</small><b>Unavailable</b></div>
-              <div><small>Trades</small><b>{count(paper?.fill_count)}</b></div>
-            </div></>}
+        <p className="overview-sub">Total Balance</p>
+        <p className={equity === 'Unavailable' ? 'overview-big stat-missing' : 'overview-big'}>{equity === 'Unavailable' ? '—' : equity}</p>
+        {equity === 'Unavailable' &&
+          <p className="overview-sub" role="status">Verified paper equity unavailable — withheld until the canonical ledger reconciles with fresh marks; no demo balance is shown.</p>}
+        <div className="portfolio-rows">
+          <div><small>Realized P&amp;L</small><b className={verified ? undefined : 'stat-missing'}>{verified ? amount(pnl?.realized) : '—'}</b></div>
+          <div><small>Win Rate</small><b className="stat-missing">—</b></div>
+          <div><small>Trades</small><b className={verified ? undefined : 'stat-missing'}>{verified ? count(paper?.fill_count) : '—'}</b></div>
+        </div>
         <button type="button" className="reset-demo" disabled title="No demo reset endpoint is connected">Reset Demo Funds</button>
         <p className="muted">Simulated ledger only. No real money, no broker account.</p>
       </section>
@@ -486,10 +489,10 @@ function OverviewHero({ data, chart }: { data: Dashboard; chart?: React.ReactNod
           <div className="risk-gauge-wrap"><div className="risk-gauge" aria-hidden="true"><span>{count(data.risk.flag_count)}</span></div>
             <p><b>Risk flags</b><small>Not a portfolio health score</small></p></div>
           <div className="risk-rows">
-            <div><span>Marked exposure</span><b>{verified && paper?.marks_available === true ? amount(data.risk.market_value) : 'Unavailable'}</b></div>
-            <div><span>Cost basis gross</span><b>{verified ? amount(data.risk.cost_basis_gross) : 'Unavailable'}</b></div>
+            <div><span>Marked exposure</span><b>{verified && paper?.marks_available === true ? amount(data.risk.market_value) : '—'}</b></div>
+            <div><span>Cost basis gross</span><b>{verified ? amount(data.risk.cost_basis_gross) : '—'}</b></div>
             <div><span>Risk gate</span><b>{textValue(data.risk.risk_gate)}</b></div>
-            <div><span>Kill switch</span><b>{paper?.kill_switch_active === true ? 'Halted' : paper?.kill_switch_active === false ? 'Paper only' : 'Unavailable'}</b></div>
+            <div><span>Kill switch</span><b>{paper?.kill_switch_active === true ? 'Halted' : paper?.kill_switch_active === false ? 'Paper only' : '—'}</b></div>
           </div>
         </> : <p role="status">Risk data unavailable for this role.</p>}
         <p className="muted">No portfolio health score is calculated or shown. Smart risk alerts are not asserted.</p>
@@ -504,10 +507,10 @@ function OverviewHero({ data, chart }: { data: Dashboard; chart?: React.ReactNod
         <div className="overview-card-head"><h3>Top Peer Markets</h3><span className="view-all">View All</span></div>
         <p className="overview-sub">Configured providers only — no peer volume source is connected, so no volumes or peer counts are shown.</p>
         <ul className="overview-provider-list">{data.providers.slice(0, 5).map(p =>
-          <li key={p.provider}><span>{p.provider}</span><span>{p.mode} · {p.available ? 'Configured' : 'Unavailable'}</span></li>)}</ul>
+          <li key={p.provider}><span>{p.provider}</span><span>{p.mode} · {p.available ? 'Configured' : '—'}</span></li>)}</ul>
       </section>
       <section className="overview-card overview-trust" aria-label="Network trust">
-        <div className="overview-card-head"><h3>Network Trust Score</h3><span className="view-all">Unavailable</span></div>
+        <div className="overview-card-head"><h3>Network Trust Score</h3><span className="view-all stat-missing">—</span></div>
         <p className="trust-big">—<small>/100</small></p>
         <div className="trust-bar" aria-hidden="true"><i/></div>
         <p role="status">Source not connected. No trust score is calculated; verified-peer and escrow claims are not asserted.</p>
@@ -592,10 +595,10 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
   return <div className="dashboard-workspace">
     {data && effectiveAuthorization.trim() ? <section className="panel dashboard-connection dashboard-connection-slim" aria-label="Dashboard connection">
       <span className="connection-dot" aria-hidden="true"/>
-      <p>{autoConnected && !authorization.trim()
-        ? 'Auto-connected via quickstart (analyst, paper-only). The token stays on this computer.'
-        : `Connected · Role: ${data.role} · paper-only`}</p>
-      <p>Backend snapshot: {data.generated_at} · Live execution disabled · refreshes every 30 seconds</p>
+      <p className="connection-line">{autoConnected && !authorization.trim()
+        ? 'Auto-connected via quickstart (analyst, paper-only)'
+        : `Connected · Role: ${data.role} · paper-only`}
+        <span className="connection-meta"> · Backend snapshot: {data.generated_at} · live execution disabled · 30s refresh</span></p>
       <button type="button" disabled={loading} onClick={refresh}>Refresh dashboard</button>
       <button type="button" onClick={() => { autoDisabled.current = true; setAutoConnected(false); setAutoTrying(false); onAuthorization(''); }}>Disconnect dashboard</button>
       <details className="manual-token"><summary>Manual token</summary>

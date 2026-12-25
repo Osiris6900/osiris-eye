@@ -20,7 +20,8 @@ it.each([
   expect(within(chart).getByLabelText('Symbol')).toHaveValue(symbol);
   expect(within(chart).getByLabelText('History window')).toHaveValue(provider === 'stooq-daily' ? '720' : '1');
   // Overview chart auto-loads its real bars: dashboard + bars = 2.
-  expect(fetcher).toHaveBeenCalledTimes(2);
+  // Wait for the bars fetch instead of racing the auto-load effect.
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
 });
 
 vi.mock('../LiveCryptoTape', () => ({ default: () => <section aria-label="Live crypto prices"/> }));

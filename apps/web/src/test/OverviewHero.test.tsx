@@ -61,9 +61,11 @@ it('overview hero shows only real snapshot values, never photo demo numbers', as
   for (const name of ['Peer map','Paper portfolio summary','Risk overview','P2P activity','P2P order book','Network trust','Top markets summary']) {
     expect(within(hero).getByRole('region', { name })).toBeInTheDocument();
   }
-  // Photo-layout slots with honest states: countries/uptime/win-rate
-  // have no source, trust score is a dash, reset has no endpoint.
-  expect(within(hero).getByText('Countries')).toBeInTheDocument();
+  // Photo-layout slots with honest states: win-rate has no source,
+  // trust score is a dash, reset has no endpoint. Map stats are only
+  // real-source slots (no Countries/Uptime Unavailable blocks).
+  expect(within(hero).getByText('Enrolled peers')).toBeInTheDocument();
+  expect(within(hero).queryByText('Countries')).not.toBeInTheDocument();
   expect(within(hero).getByText('Win Rate')).toBeInTheDocument();
   expect(within(hero).getByRole('button', { name: 'Reset Demo Funds' })).toBeDisabled();
   expect(within(hero).getAllByText(/—/)[0]).toBeInTheDocument();
@@ -101,5 +103,7 @@ it('overview hero withholds equity and peers when data is unverified', async () 
   const hero = await screen.findByRole('region', { name: 'Network overview' });
   expect(within(hero).queryByText('1018')).not.toBeInTheDocument();
   expect(within(hero).getByText(/Verified paper equity unavailable/)).toBeInTheDocument();
-  expect(within(hero).getAllByText('Unavailable').length).toBeGreaterThanOrEqual(2);
+  // Missing values are small muted dashes, not large Unavailable blocks.
+  expect(within(hero).getAllByText('—').length).toBeGreaterThanOrEqual(2);
+  expect(within(hero).queryByText('Unavailable')).not.toBeInTheDocument();
 });
