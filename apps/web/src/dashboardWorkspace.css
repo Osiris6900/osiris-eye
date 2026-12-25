@@ -24,8 +24,8 @@
 .overview-card-head{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start;justify-content:space-between}
 .overview-sub{font-size:11px;color:#9fc0e4;margin:4px 0 8px}
 .overview-big{font-family:'DM Mono',monospace;font-size:30px;margin:2px 0 10px;color:#fff}
-.world-map-art{display:block;width:100%;height:auto;max-height:300px}
-.world-map-art text{fill:#dceeff;font-size:13px;font-weight:600;text-shadow:0 1px 4px #000}
+.world-map-art{display:block;width:100%;height:auto;max-height:420px;background:radial-gradient(circle at 22% 30%,rgba(34,211,238,.22),transparent 45%),radial-gradient(circle at 55% 22%,rgba(251,191,36,.18),transparent 42%),radial-gradient(circle at 78% 32%,rgba(232,121,249,.24),transparent 45%),radial-gradient(circle,#1e3a5f 1px,transparent 1.4px) 0 0/14px 14px,#050f22;border:1px solid #1d3a63;border-radius:10px}
+.world-map-art text{fill:#f0f9ff;font-size:15px;font-weight:700;paint-order:stroke;stroke:#050f22;stroke-width:3.5px;stroke-linejoin:round}
 .overview-map-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin:10px 0 0}
 .overview-map-stats dt{color:#a8c6e8;font-size:10px}.overview-map-stats dd{margin:4px 0 0;font-family:'DM Mono',monospace;font-size:15px;overflow-wrap:anywhere}
 .overview-provider-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
