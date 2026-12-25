@@ -53,7 +53,7 @@ async function wait(expression, label) {
 }
 async function click(text) {
   for (let attempt = 0; attempt < WAIT_ATTEMPTS; attempt++) {
-    const found = await evaluate(`(() => {const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith(${JSON.stringify(text)})); if (!b || b.disabled) return false; b.click(); return true;})()`);
+    const found = await evaluate(`(() => {const b = [...document.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === ${JSON.stringify(text)} || b.textContent.trim().endsWith(${JSON.stringify(text)})); if (!b || b.disabled) return false; b.click(); return true;})()`);
     if (found) return;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
@@ -61,7 +61,7 @@ async function click(text) {
 }
 async function clickNav(page) {
   for (let attempt = 0; attempt < WAIT_ATTEMPTS; attempt++) {
-    const found = await evaluate(`(() => { const b = [...document.querySelectorAll('nav[aria-label="Workspace"] button')].find(b => b.textContent.includes(${JSON.stringify(page)})); if (!b) return false; b.click(); return true; })()`);
+    const found = await evaluate(`(() => { const b = [...document.querySelectorAll('nav[aria-label="Workspace"] button, .more-nav button')].find(b => b.getAttribute('aria-label') === ${JSON.stringify(page)} || b.textContent.includes(${JSON.stringify(page)})); if (!b) return false; b.click(); return true; })()`);
     if (found) break;
     if (attempt === WAIT_ATTEMPTS - 1) throw new Error('Navigation unavailable: ' + page);
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -69,7 +69,7 @@ async function clickNav(page) {
   // Wait until the nav marks this page current and the lazy workspace chunk
   // has replaced the Suspense fallback, so following assertions inspect the
   // rendered page rather than the loading placeholder.
-  await wait(`document.querySelector('nav[aria-label="Workspace"] button[aria-current="page"]')?.textContent.includes(${JSON.stringify(page)}) && !document.body.textContent.includes('Loading workspace')`, 'workspace render: ' + page);
+  await wait(`(() => { const b = document.querySelector('button[aria-current="page"]'); return !!b && (b.getAttribute('aria-label') === ${JSON.stringify(page)} || b.textContent.includes(${JSON.stringify(page)})) && !document.body.textContent.includes('Loading workspace'); })()`, 'workspace render: ' + page);
 }
 async function input(id, value) {
   await wait(`!!document.getElementById(${JSON.stringify(id)})`, 'input present: ' + id);
@@ -128,8 +128,8 @@ try {
   checks.push('reconciled paper-book symbol attribution with strategy tags not applied');
   await selectValue('.market-query select', 'browser-fixture');
   await click('Load price history');
-  await wait(`!!document.querySelector('[aria-label="BTC-USD recorded closing prices"]')`, 'real gateway chart');
-  if (!await evaluate(`document.querySelector('[aria-label="Market price history"]').textContent.includes('SYNTHETIC')`)) throw new Error('Offline candle provenance missing');
+  await wait(`!!document.querySelector('[aria-label="BTC-USD recorded candles"]')`, 'real gateway chart');
+  if (!await evaluate(`document.querySelector('[aria-label="Market chart"]').textContent.toLowerCase().includes('synthetic')`)) throw new Error('Offline candle provenance missing');
   const dashboardScreenshot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   await writeFile(join(artifactDir, 'dashboard-browser.png'), Buffer.from(dashboardScreenshot.data, 'base64'));
   checks.push('dashboard canonical cash/P&L and gateway chart with explicit synthetic provenance');
