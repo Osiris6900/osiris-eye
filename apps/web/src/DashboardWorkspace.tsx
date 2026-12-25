@@ -10,6 +10,7 @@ import { ControlPlaneStatusPanel, ExperimentsPanel, IncidentsPanel, JobsPanel, K
 import { ApiHealthPanel, AttributionPanel, CommandCentrePanel, DedicatedSystemsPanel, DurableStoragePanel, ExecutionTcaPanel, MetricsPanel, RecordLookupPanel } from './RoutePanels';
 import { RbacDeniedPanel, RbacGroupPanel } from './RbacRoutePanels';
 import './dashboardWorkspace.css';
+import worldMapArt from './assets/worldMap.svg';
 
 function Panel({ title, children }: { title: string; children: React.ReactNode }) {
   return <section className="panel dashboard-panel" aria-label={title}>
@@ -356,112 +357,23 @@ function MarketBars({ authorization, providers, diagnostic = false, oos = false,
 // the pipeline, so those panels say the source is not connected
 // instead of inventing peers, trades or scores.
 function WorldMapArt() {
-  // Detailed decorative world map (photo layout): real continent
-  // coastline outlines projected from lon/lat, dotted glowing land
-  // texture and regional colours. There is no geo telemetry in the
-  // pipeline, so no peer dots, routes or counts are drawn; region
-  // labels carry no numbers and the arcs are artwork only.
-  type LonLat = [number, number][];
-  const continents: { name: string; grad: string; label: [number, number]; coast: LonLat }[] = [
-    { name: 'North America', grad: 'osiris-americas', label: [-102, 42], coast: [
-      [-168,66],[-160,71],[-145,70],[-135,69],[-125,70],[-115,68],[-105,68],[-95,69],[-88,66],[-82,66],
-      [-78,62],[-80,58],[-85,55],[-92,57],[-94,52],[-90,48],[-84,47],[-79,44],[-76,44],[-70,42],[-74,40],
-      [-76,35],[-80,32],[-81,26],[-80,25],[-84,30],[-89,30],[-94,29],[-97,26],[-97,22],[-94,18],[-90,21],
-      [-87,21],[-88,16],[-83,9],[-79,9],[-83,15],[-90,14],[-97,16],[-102,18],[-105,20],[-110,24],[-114,29],
-      [-117,33],[-122,37],[-124,42],[-124,47],[-130,54],[-140,60],[-152,60],[-162,58],[-168,66]] },
-    { name: 'South America', grad: 'osiris-americas', label: [-60,-18], coast: [
-      [-79,9],[-75,11],[-72,12],[-64,11],[-60,8],[-52,5],[-50,0],[-44,-3],[-35,-8],[-39,-13],[-39,-17],
-      [-41,-23],[-48,-26],[-52,-33],[-57,-38],[-62,-39],[-65,-41],[-65,-45],[-67,-50],[-69,-52],[-71,-54],
-      [-74,-50],[-74,-44],[-73,-37],[-72,-30],[-70,-20],[-70,-18],[-75,-15],[-77,-12],[-80,-5],[-80,1],[-77,4],[-79,9]] },
-    { name: 'Europe', grad: 'osiris-europe', label: [16,50], coast: [
-      [-9,37],[-9,43],[-2,44],[-5,48],[0,49],[2,51],[5,53],[8,55],[8,57],[11,58],[5,59],[5,61],
-      [10,64],[14,67],[18,69],[25,71],[31,70],[40,66],[35,60],[32,56],[28,50],[28,45],[24,42],
-      [23,36],[22,37],[19,40],[16,38],[18,40],[15,44],[12,46],[10,44],[7,44],[3,43],[0,39],
-      [-2,37],[-6,36],[-9,37]] },
-    { name: 'Africa', grad: 'osiris-africa', label: [20,4], coast: [
-      [-6,35],[0,36],[10,37],[11,34],[20,32],[30,31],[32,31],[34,28],[35,24],[37,22],[39,20],[40,15],
-      [43,12],[48,11],[51,12],[48,5],[42,-2],[40,-8],[39,-14],[36,-20],[33,-26],[28,-33],[20,-35],
-      [17,-32],[14,-22],[12,-18],[13,-12],[9,-1],[9,4],[4,6],[-2,5],[-8,5],[-13,8],[-17,15],[-17,21],
-      [-16,24],[-13,28],[-10,31],[-6,35]] },
-    { name: 'Middle East', grad: 'osiris-europe', label: [46,26], coast: [
-      [34,28],[36,36],[42,37],[44,38],[48,38],[50,37],[54,36],[57,35],[61,25],[59,22],[55,24],[52,25],
-      [50,29],[48,30],[50,26],[54,24],[58,23],[55,17],[52,15],[45,12],[43,12],[40,15],[39,20],[37,22],
-      [35,24],[34,28]] },
-    { name: 'Asia', grad: 'osiris-asia', label: [88,46], coast: [
-      [30,70],[45,68],[66,69],[80,73],[100,77],[120,73],[140,72],[160,70],[178,70],[178,66],
-      [170,66],[162,60],[158,52],[150,60],[142,54],[141,50],[138,46],[135,45],[132,43],[127,40],
-      [129,38],[126,35],[122,37],[120,34],[122,31],[118,25],[114,22],[110,20],[108,16],[109,13],
-      [107,11],[104,9],[101,6],[103,1],[100,6],[98,10],[97,16],[94,17],[92,16],[91,22],[88,22],
-      [84,18],[80,15],[77,8],[76,10],[72,19],[66,25],[61,25],[57,35],[54,38],[48,42],[41,41],
-      [36,41],[28,41],[30,50],[30,60],[30,70]] },
-    { name: 'Oceania', grad: 'osiris-oceania', label: [134,-25], coast: [
-      [113,-22],[114,-28],[115,-34],[118,-35],[124,-33],[130,-32],[135,-35],[138,-36],[140,-38],[145,-38],
-      [150,-37],[153,-32],[153,-27],[151,-24],[149,-20],[146,-19],[143,-15],[142,-11],[142,-14],[141,-17],
-      [136,-15],[136,-12],[132,-11],[130,-13],[126,-14],[122,-17],[118,-20],[114,-22],[113,-22]] },
+  // Generated map image asset (photo-exact dotted glowing world map).
+  // Hand-drawn SVG continent polygons could not match the generated
+  // reference image, so the artwork itself is a generated asset wired
+  // in as decoration only: there is no geo telemetry in the pipeline,
+  // so it carries no peer dots, routes, counts or country claims, and
+  // every number beside it comes from the real backend snapshot.
+  const labels: [string, string, string][] = [
+    ['North America', '18%', '34%'], ['South America', '27%', '68%'],
+    ['Europe', '49%', '30%'], ['Africa', '52%', '58%'],
+    ['Middle East', '59%', '42%'], ['Asia', '72%', '34%'],
+    ['Oceania', '84%', '72%'],
   ];
-  const islands: { grad: string; coast: LonLat }[] = [
-    { grad: 'osiris-americas', coast: [[-58,64],[-45,60],[-32,68],[-22,70],[-25,76],[-40,80],[-55,76],[-58,70],[-58,64]] }, // Greenland
-    { grad: 'osiris-europe', coast: [[-5,50],[-3,53],[-5,55],[-3,58],[-1,57],[1,52],[1,51],[-5,50]] }, // Britain
-    { grad: 'osiris-europe', coast: [[-10,52],[-6,52],[-6,55],[-8,55],[-10,54],[-10,52]] }, // Ireland
-    { grad: 'osiris-europe', coast: [[-22,64],[-14,64],[-14,66],[-22,66],[-22,64]] }, // Iceland
-    { grad: 'osiris-africa', coast: [[44,-16],[49,-13],[50,-18],[47,-24],[45,-25],[44,-20],[44,-16]] }, // Madagascar
-    { grad: 'osiris-asia', coast: [[130,31],[133,34],[137,35],[140,36],[141,40],[142,44],[140,43],[139,38],[135,34],[131,33],[130,31]] }, // Japan
-    { grad: 'osiris-asia', coast: [[95,5],[100,0],[104,-3],[106,-6],[102,-4],[97,2],[95,5]] }, // Sumatra
-    { grad: 'osiris-asia', coast: [[109,1],[113,4],[117,6],[119,1],[116,-3],[111,-2],[109,1]] }, // Borneo
-    { grad: 'osiris-asia', coast: [[131,-1],[136,-2],[141,-3],[146,-6],[150,-9],[147,-9],[142,-8],[136,-7],[132,-4],[131,-1]] }, // New Guinea
-    { grad: 'osiris-asia', coast: [[120,18],[122,16],[121,13],[123,10],[122,7],[120,10],[120,14],[120,18]] }, // Philippines
-    { grad: 'osiris-oceania', coast: [[167,-45],[170,-43],[173,-41],[176,-38],[178,-37],[175,-37],[172,-41],[169,-46],[167,-45]] }, // New Zealand
-    { grad: 'osiris-asia', coast: [[80,6],[82,9],[80,10],[80,6]] }, // Sri Lanka
-  ];
-  const px = (lon: number) => ((lon + 180) / 360) * 1000;
-  const py = (lat: number) => ((78 - lat) / 138) * 470;
-  const path = (coast: LonLat) => coast.map(([lon, lat], i) =>
-    `${i === 0 ? 'M' : 'L'}${px(lon).toFixed(1)} ${py(lat).toFixed(1)}`).join(' ') + ' Z';
-  const arcs: [number, number, number, number][] = [
-    [-100, 40, 15, 50], [15, 50, 80, 32], [80, 32, 135, -26], [-100, 40, -60, -18],
-    [15, 50, 22, 2], [-74, 40, 46, 26], [46, 26, 118, 30],
-  ];
-  return <svg className="world-map-art" viewBox="0 0 1000 470" aria-hidden="true" focusable="false">
-    <defs>
-      <linearGradient id="osiris-americas" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stopColor="#22d3ee"/><stop offset="1" stopColor="#2563eb"/>
-      </linearGradient>
-      <linearGradient id="osiris-europe" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stopColor="#fbbf24"/><stop offset="1" stopColor="#f97316"/>
-      </linearGradient>
-      <linearGradient id="osiris-africa" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stopColor="#f59e0b"/><stop offset="1" stopColor="#db2777"/>
-      </linearGradient>
-      <linearGradient id="osiris-asia" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stopColor="#a78bfa"/><stop offset=".55" stopColor="#e879f9"/><stop offset="1" stopColor="#7c3aed"/>
-      </linearGradient>
-      <linearGradient id="osiris-oceania" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stopColor="#34d399"/><stop offset="1" stopColor="#0891b2"/>
-      </linearGradient>
-      <pattern id="osiris-land-dots" width="7" height="7" patternUnits="userSpaceOnUse">
-        <circle cx="2" cy="2" r="1.35" fill="#e0f2fe" fillOpacity=".85"/>
-      </pattern>
-      <filter id="osiris-land-glow" x="-8%" y="-8%" width="116%" height="116%">
-        <feGaussianBlur stdDeviation="3.2" result="blur"/>
-        <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
-      </filter>
-      <clipPath id="osiris-land-clip">
-        {continents.map(c => <path key={c.name} d={path(c.coast)}/>)}
-        {islands.map((isle, i) => <path key={i} d={path(isle.coast)}/>)}
-      </clipPath>
-    </defs>
-    <g filter="url(#osiris-land-glow)">
-      {continents.map(c => <path key={c.name} d={path(c.coast)} fill={`url(#${c.grad})`}
-        fillOpacity=".5" stroke="#bae6fd" strokeOpacity=".8" strokeWidth="1.1"/>)}
-      {islands.map((isle, i) => <path key={i} d={path(isle.coast)} fill={`url(#${isle.grad})`}
-        fillOpacity=".55" stroke="#bae6fd" strokeOpacity=".8" strokeWidth="1"/>)}
-    </g>
-    <rect x="0" y="0" width="1000" height="470" fill="url(#osiris-land-dots)" clipPath="url(#osiris-land-clip)" opacity=".55"/>
-    {arcs.map(([x1, y1, x2, y2], i) => <path key={i} className="world-map-arc"
-      d={`M${px(x1)} ${py(y1)} Q${(px(x1) + px(x2)) / 2} ${Math.min(py(y1), py(y2)) - 70} ${px(x2)} ${py(y2)}`}
-      fill="none" stroke="#7dd3fc" strokeOpacity=".45" strokeWidth="1.3" strokeDasharray="3 5"/>)}
-    {continents.map(c => <text key={c.name} x={px(c.label[0])} y={py(c.label[1])} textAnchor="middle">{c.name}</text>)}
-  </svg>;
+  return <div className="world-map-art">
+    <img src={worldMapArt} alt="" aria-hidden="true" draggable={false}/>
+    {labels.map(([name, left, top]) =>
+      <span key={name} className="world-map-label" style={{ left, top }}>{name}</span>)}
+  </div>;
 }
 
 function OverviewHero({ data, chart }: { data: Dashboard; chart?: React.ReactNode }) {

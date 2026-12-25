@@ -68,15 +68,13 @@ it('overview hero shows only real snapshot values, never photo demo numbers', as
     expect(within(hero).getByText(region)).toBeInTheDocument();
   }
   expect(within(hero).queryByText(/18,742|21,847|12,483/)).not.toBeInTheDocument();
-  // Photo-exact world map art: dotted glowing land, regional gradients,
-  // detailed continent outlines — decorative only, no peer claim.
+  // Generated map image asset wired as decoration only: the artwork
+  // carries no peer claim and every number is the real snapshot's.
   const map = within(hero).getByRole('region', { name: 'Peer map' });
-  expect(map.querySelector('#osiris-land-dots')).not.toBeNull();
-  expect(map.querySelector('#osiris-land-glow')).not.toBeNull();
-  for (const grad of ['osiris-americas', 'osiris-europe', 'osiris-africa', 'osiris-asia', 'osiris-oceania']) {
-    expect(map.querySelector(`#${grad}`)).not.toBeNull();
-  }
-  expect(map.querySelectorAll('svg path').length).toBeGreaterThan(25);
+  const mapImg = map.querySelector('.world-map-art img');
+  expect(mapImg).not.toBeNull();
+  expect(mapImg?.getAttribute('src')).toContain('worldMap');
+  expect(map.querySelectorAll('.world-map-label').length).toBe(7);
   expect(screen.getByText(/Connected · Role: analyst/)).toBeInTheDocument();
   expect(screen.getByText('Manual token')).toBeInTheDocument();
   expect(screen.getByLabelText('Dashboard authorization')).toBeInTheDocument();
