@@ -355,7 +355,36 @@ function MarketBars({ authorization, providers, diagnostic = false, oos = false,
 // is no geo telemetry, P2P trade feed, order book or trust score in
 // the pipeline, so those panels say the source is not connected
 // instead of inventing peers, trades or scores.
-function OverviewHero({ data }: { data: Dashboard }) {
+function WorldMapArt() {
+  // Decorative continent outlines only (photo layout). There is no geo
+  // telemetry in the pipeline, so no peer dots, routes or counts are
+  // drawn; region labels carry no numbers.
+  const land = [
+    'M60 70 L150 45 L230 60 L215 105 L175 120 L150 165 L120 150 L95 115 L60 105 Z', // North America
+    'M165 185 L205 175 L225 215 L200 290 L180 320 L165 250 Z', // South America
+    'M330 60 L390 45 L420 75 L395 105 L350 100 L330 85 Z', // Europe
+    'M345 125 L410 115 L445 160 L425 240 L390 265 L360 200 Z', // Africa
+    'M430 110 L480 100 L500 140 L465 165 L435 145 Z', // Middle East
+    'M425 55 L560 40 L640 75 L610 130 L540 150 L500 110 L450 95 Z', // Asia
+    'M575 215 L640 205 L665 240 L625 270 L580 255 Z', // Oceania
+  ];
+  const labels: [string, number, number][] = [
+    ['North America', 95, 95], ['South America', 150, 235], ['Europe', 345, 70],
+    ['Africa', 375, 185], ['Middle East', 440, 128], ['Asia', 545, 95], ['Oceania', 590, 240],
+  ];
+  return <svg className="world-map-art" viewBox="0 0 720 340" aria-hidden="true" focusable="false">
+    <defs>
+      <linearGradient id="osiris-land" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stopColor="#2f7fd0"/><stop offset=".45" stopColor="#7c4dff"/>
+        <stop offset=".75" stopColor="#e0409a"/><stop offset="1" stopColor="#ffb74d"/>
+      </linearGradient>
+    </defs>
+    {land.map((d, i) => <path key={i} d={d} fill="url(#osiris-land)" fillOpacity=".38" stroke="#8fd8ff" strokeOpacity=".65" strokeWidth="1.4"/>)}
+    {labels.map(([name, x, y]) => <text key={name} x={x} y={y}>{name}</text>)}
+  </svg>;
+}
+
+function OverviewHero({ data, chart }: { data: Dashboard; chart?: React.ReactNode }) {
   const node = object(data.network.local_live_node), peers = object(data.network.peer_health);
   const archive = object(data.keyless_archive);
   const paper = data.paper;
@@ -364,54 +393,59 @@ function OverviewHero({ data }: { data: Dashboard }) {
   const pnl = verified ? object(paper.pnl) : null;
   const equity = verified && paper?.marks_available === true ? amount(pnl?.equity) : 'Unavailable';
   const keylessUsable = archive?.signals_allowed === true && archive.fresh === true && archive.chain_verified === true;
-  const kpis: [string, string][] = [
+  const mapStats: [string, string][] = [
     ['Local connected peers', node?.status === 'observed' ? count(node.connected_peers) : 'Unavailable'],
     ['Enrolled peers', peers?.status === 'enrolled_registry' ? count(peers.peer_count) : 'Unavailable'],
-    ['Verified paper equity', equity],
     ['Risk flags', data.risk ? count(data.risk.flag_count) : 'Unavailable'],
     ['Keyless freshness', archive ? textValue(archive.freshness_status) : 'Unavailable'],
     ['Keyless signals', archive ? (keylessUsable ? 'Allowed (fresh keyless data)' : 'Withheld') : 'Unavailable'],
   ];
   return <section className="overview-hero" aria-label="Network overview">
-    <div className="overview-hero-head">
-      <h2>Global P2P Network</h2>
-      <span className="overview-badge">Paper Trading · live execution disabled</span>
-    </div>
-    <dl className="overview-kpis">{kpis.map(([label, value]) =>
-      <div key={label} className="overview-kpi"><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     <div className="overview-grid">
       <section className="overview-card overview-map" aria-label="Peer map">
-        <h3>Peer map</h3>
-        <p role="status">Peer location telemetry unavailable. No map dots are drawn without an evidenced geo source; enrollment is not a live peer count.</p>
+        <div className="overview-card-head"><div><h3>Global P2P Network</h3>
+          <p className="overview-sub">Peer location telemetry unavailable — map is decorative, no peer dots or counts without an evidenced geo source; enrollment is not a live peer count.</p></div>
+          <span className="overview-badge">Paper Trading · live execution disabled</span></div>
+        <WorldMapArt/>
+        <dl className="overview-map-stats">{mapStats.map(([label, value]) =>
+          <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
       </section>
       <section className="overview-card overview-portfolio" aria-label="Paper portfolio summary">
         <h3>Paper Portfolio</h3>
         {equity === 'Unavailable'
           ? <p role="status">Verified paper equity unavailable. Balances are withheld until the canonical ledger reconciles with fresh marks; no demo balance is shown.</p>
-          : <Metrics values={[['Paper equity', equity], ['Realized P&L', amount(pnl?.realized)], ['Paper fills', count(paper?.fill_count)]]}/>}
+          : <><p className="overview-sub">Verified paper equity</p>
+            <p className="overview-big">{equity}</p>
+            <Metrics values={[['Realized P&L', amount(pnl?.realized)], ['Paper fills', count(paper?.fill_count)]]}/></>}
         <p className="muted">Simulated ledger only. No real money, no broker account.</p>
       </section>
-      <section className="overview-card overview-risk" aria-label="Risk overview">
-        <h3>Risk Overview</h3>
-        {data.risk
-          ? <Metrics values={[['Risk flags', count(data.risk.flag_count)], ['Risk gate', textValue(data.risk.risk_gate)]]}/>
-          : <p role="status">Risk data unavailable for this role.</p>}
-        <p className="muted">No portfolio health score is calculated or shown.</p>
-      </section>
+      <div className="overview-chart-slot">{chart ?? <section className="overview-card" aria-label="Market chart">
+        <h3>Market Chart</h3><p role="status">Chart unavailable for this role. Provider candles load only with research access.</p></section>}</div>
       <section className="overview-card overview-trades" aria-label="P2P activity">
         <h3>Live P2P Trades</h3>
         <p role="status">Source not connected. Peer trades are not in the pipeline, so none are displayed.</p>
+      </section>
+      <section className="overview-card overview-risk" aria-label="Risk overview">
+        <h3>Risk Overview</h3>
+        {data.risk ? <>
+          <div className="risk-gauge" aria-hidden="true"><span>{count(data.risk.flag_count)}</span></div>
+          <Metrics values={[['Risk flags', count(data.risk.flag_count)], ['Risk gate', textValue(data.risk.risk_gate)]]}/>
+        </> : <p role="status">Risk data unavailable for this role.</p>}
+        <p className="muted">No portfolio health score is calculated or shown.</p>
       </section>
       <section className="overview-card overview-orderbook" aria-label="P2P order book">
         <h3>P2P Order Book</h3>
         <p role="status">Source not connected. A P2P order book is not in the pipeline, so no bids or asks are displayed.</p>
       </section>
+      <section className="overview-card overview-markets" aria-label="Top markets summary">
+        <h3>Top Peer Markets</h3>
+        <p className="overview-sub">Configured providers only — no peer volume source is connected, so no volumes or peer counts are shown.</p>
+        <ul className="overview-provider-list">{data.providers.slice(0, 5).map(p =>
+          <li key={p.provider}><span>{p.provider}</span><span>{p.mode} · {p.available ? 'Configured' : 'Unavailable'}</span></li>)}</ul>
+      </section>
       <section className="overview-card overview-trust" aria-label="Network trust">
         <h3>Network Trust Score</h3>
         <p role="status">Source not connected. No trust score is calculated; verified-peer and escrow claims are not asserted.</p>
-      </section>
-      <section className="overview-card overview-sources" aria-label="Data sources summary">
-        <h3>Data Sources</h3>
         <Metrics values={[
           ['Registered feed entitlements', count(data.feeds.adapter_count)],
           ['Keyless licensed', 'No (licensed=false)'],
@@ -481,7 +515,23 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
   const [input, setInput] = useState('');
   const market = ['Dashboard', 'Live Markets', 'Global Markets'].includes(page);
   return <div className="dashboard-workspace">
-    <section className="panel dashboard-connection" aria-label="Dashboard connection">
+    {data && effectiveAuthorization.trim() ? <section className="panel dashboard-connection dashboard-connection-slim" aria-label="Dashboard connection">
+      <span className="connection-dot" aria-hidden="true"/>
+      <p>{autoConnected && !authorization.trim()
+        ? 'Auto-connected via quickstart (analyst, paper-only). The token stays on this computer.'
+        : `Connected · Role: ${data.role} · paper-only`}</p>
+      <p>Backend snapshot: {data.generated_at} · Live execution disabled · refreshes every 30 seconds</p>
+      <button type="button" disabled={loading} onClick={refresh}>Refresh dashboard</button>
+      <button type="button" onClick={() => { autoDisabled.current = true; setAutoConnected(false); setAutoTrying(false); onAuthorization(''); }}>Disconnect dashboard</button>
+      <details className="manual-token"><summary>Manual token</summary>
+        <form onSubmit={event => { event.preventDefault(); onAuthorization(input.trim()); setInput(''); }}>
+          <label htmlFor="dashboard-auth">Dashboard authorization<input id="dashboard-auth" type="password" autoComplete="off" value={input} onChange={event => setInput(event.target.value)} placeholder="Role token or MFA Session" /></label>
+          <button disabled={!input.trim()} type="submit">Connect dashboard</button>
+        </form>
+        <p>Authorization stays in memory for this tab; unavailable data is withheld.</p>
+      </details>
+      {loading && <p role="status">Loading dashboard…</p>}{error && <p role="alert">{error}</p>}
+    </section> : <section className="panel dashboard-connection" aria-label="Dashboard connection">
       <form onSubmit={event => { event.preventDefault(); onAuthorization(input.trim()); setInput(''); }}>
         <label htmlFor="dashboard-auth">Dashboard authorization<input id="dashboard-auth" type="password" autoComplete="off" value={input} onChange={event => setInput(event.target.value)} placeholder="Role token or MFA Session" /></label>
         <button disabled={!input.trim()} type="submit">Connect dashboard</button>
@@ -491,15 +541,14 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
       <p>Authorization stays in memory for this tab. Snapshots refresh every 30 seconds; unavailable data is withheld.</p>
       {autoTrying && !effectiveAuthorization.trim() && <p role="status">Auto-connect try ho raha hai… (quickstart se khud connect hoga, token daalne ki zaroorat nahi)</p>}
       {!autoTrying && !effectiveAuthorization.trim() && <p>Connect with configured authorization to load backend data.</p>}
-      {autoConnected && !authorization.trim() && <p>Auto-connected via quickstart (analyst, paper-only). The token stays on this computer; paste a role token above to connect manually instead.</p>}
       {loading && <p role="status">Loading dashboard…</p>}{error && <p role="alert">{error}</p>}
-      {data && <p>Backend snapshot: {data.generated_at} · Role: {data.role} · Live execution disabled</p>}
-    </section>
+    </section>}
     {page === 'Live Markets' && <LiveCryptoTape/>}
     {data && <>
       {page === 'Dashboard' && <LiveCryptoTape/>}
-      {page === 'Dashboard' && <OverviewHero data={data}/>}
-      {page === 'Dashboard' && data.research_access === 'allowed' && <MarketBars authorization={effectiveAuthorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider}/>}
+      {page === 'Dashboard' && <OverviewHero data={data} chart={data.research_access === 'allowed'
+        ? <MarketBars authorization={effectiveAuthorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider}/>
+        : undefined}/>}
       <div className="dashboard-grid">
         {['Dashboard', 'Paper Trading'].includes(page) && <PaperAccount data={data}/>}
         {['Dashboard', 'Paper Trading'].includes(page) && <Portfolio data={data}/>}

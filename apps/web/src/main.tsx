@@ -63,12 +63,16 @@ export function App() {
   return <div className="app-shell">
     <a className="skip-link" href="#main-content">Skip to main content</a>
     <aside className="sidebar">
-      <div className="brand"><div className="brand-mark">✧</div><div><b>OSIRIS EYE</b><small>INSTITUTIONAL QUANT</small></div></div>
+      <div className="brand"><div className="brand-mark">✧</div><div><b>OSIRIS-EYE</b><small>P2P TRADING NETWORK</small></div></div>
       <div className="side-label">WORKSPACE</div>
-      <nav aria-label="Workspace">{nav.map((page, i) => <button type="button" key={page} onClick={() => setActive(page)} onMouseEnter={() => preloadWorkspace(page)} onFocus={() => preloadWorkspace(page)} className={active === page ? 'selected' : ''} aria-current={active === page ? 'page' : undefined}>
-        <span aria-hidden="true">{icons[i]}</span>{page}{page === 'Live Trading' && <em>LOCKED</em>}
+      <nav aria-label="Workspace">{nav.map((page, i) => <button type="button" key={page} aria-label={page} onClick={() => setActive(page)} onMouseEnter={() => preloadWorkspace(page)} onFocus={() => preloadWorkspace(page)} className={active === page ? 'selected' : ''} aria-current={active === page ? 'page' : undefined}>
+        <span aria-hidden="true">{icons[i]}</span>{page === 'Paper Trading' && <em className="live-badge">LIVE</em>}{page}{page === 'Live Trading' && <em>LOCKED</em>}
       </button>)}</nav>
-      <div className="world-art"><div className="globe" aria-hidden="true">◉</div></div>
+      <div className="paper-mode-card">
+        <p className="paper-mode-title">Paper Trading Mode <span className="live-badge">LIVE</span></p>
+        <p>Practice with virtual funds. No real capital at risk.</p>
+        <p className="paper-mode-balance">Virtual balance: verified paper equity on the Dashboard — no demo balance is shown.</p>
+      </div>
       <div className="system-card"><small>SYSTEM STATUS</small>
         <p><i className="unknown"/>Health · See backend snapshot</p>
         <p><i className="unknown"/>Research · Requires authorization</p>
@@ -76,7 +80,7 @@ export function App() {
       </div>
     </aside>
     <main className="main" id="main-content" tabIndex={-1}>
-      <header className="topbar dashboard-topbar"><strong>OSIRIS EYE / RESEARCH WORKSPACE</strong><a className="admin-control-pill" href="/admin.html">Admin Control Centre</a></header>
+      <header className="topbar dashboard-topbar"><strong>OSIRIS-EYE / P2P TRADING NETWORK</strong><span className="overview-badge topbar-paper-pill">Paper Trading</span><a className="admin-control-pill" href="/admin.html">Admin Control Centre</a></header>
       <div className="demo-banner"><span>● PAPER RESEARCH ONLY</span><span>Backend snapshots carry source and time · Live execution disabled</span></div>
       <div className="section-heading"><div><small>MARKETS / RESEARCH / OPERATIONS</small><h1 ref={heading} tabIndex={-1}>{active === 'Dashboard' ? 'Trading Intelligence Dashboard' : active}</h1></div><span className="market-open">● RESEARCH MODE</span></div>
       {/* A failed lazy chunk must not take the whole app (and its
@@ -94,7 +98,7 @@ export function App() {
         <DashboardWorkspace page={active} authorization={authorization} onAuthorization={setAuthorization}/>}
       </Suspense>
       </ErrorBoundary>
-      <footer>OSIRIS EYE · INSTITUTIONAL QUANT TERMINAL <span>PAPER ONLY · LIVE EXECUTION DISABLED</span></footer>
+      <footer>OSIRIS-EYE · P2P TRADING NETWORK <span>PAPER ONLY · LIVE EXECUTION DISABLED</span></footer>
     </main>
   </div>;
 }

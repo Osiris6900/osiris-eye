@@ -58,10 +58,19 @@ it('overview hero shows only real snapshot values, never photo demo numbers', as
   expect(within(hero).getByText(/Peer location telemetry unavailable/)).toBeInTheDocument();
   expect(within(hero).getAllByText(/Source not connected/)).toHaveLength(3);
   // Photo layout slots exist with honest states; ticker strip is real-source component.
-  for (const name of ['Peer map','Paper portfolio summary','Risk overview','P2P activity','P2P order book','Network trust','Data sources summary']) {
+  for (const name of ['Peer map','Paper portfolio summary','Risk overview','P2P activity','P2P order book','Network trust','Top markets summary']) {
     expect(within(hero).getByRole('region', { name })).toBeInTheDocument();
   }
   expect(screen.getByRole('region', { name: 'Live crypto prices' })).toBeInTheDocument();
+  // Photo layout: region labels on the decorative map, no peer counts;
+  // slim connect bar when connected, manual token still reachable.
+  for (const region of ['North America', 'Europe', 'Asia', 'Oceania']) {
+    expect(within(hero).getByText(region)).toBeInTheDocument();
+  }
+  expect(within(hero).queryByText(/18,742|21,847|12,483/)).not.toBeInTheDocument();
+  expect(screen.getByText(/Connected · Role: analyst/)).toBeInTheDocument();
+  expect(screen.getByText('Manual token')).toBeInTheDocument();
+  expect(screen.getByLabelText('Dashboard authorization')).toBeInTheDocument();
   for (const fake of ['68,291', '128', '$102,847.32', '98.7', '97,842.16', '1.24M']) {
     expect(within(hero).queryByText(fake)).not.toBeInTheDocument();
   }
@@ -79,5 +88,5 @@ it('overview hero withholds equity and peers when data is unverified', async () 
   const hero = await screen.findByRole('region', { name: 'Network overview' });
   expect(within(hero).queryByText('1018')).not.toBeInTheDocument();
   expect(within(hero).getByText(/Verified paper equity unavailable/)).toBeInTheDocument();
-  expect(within(hero).getAllByText('Unavailable').length).toBeGreaterThanOrEqual(3);
+  expect(within(hero).getAllByText('Unavailable').length).toBeGreaterThanOrEqual(2);
 });
