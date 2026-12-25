@@ -47,6 +47,16 @@ export default defineConfig({
     // accidentally embedded values) to anyone who can load the page.
     sourcemap: false,
     rollupOptions: {
+      output: {
+        // React changes far less often than dashboard code. Keeping it
+        // in its own chunk lets repeat visits reuse the cached vendor
+        // file when only app code changed, instead of re-downloading
+        // React inside the shared app chunk on every deploy.
+        manualChunks: (id: string) =>
+          /node_modules\/(react|react-dom|scheduler)\//.test(id)
+            ? 'vendor-react'
+            : undefined,
+      },
       // angel.html included so it ships under the same CSP meta above;
       // its script/style live in src/angel.ts + src/angel.css (no inline).
       input: ['index.html', 'admin.html', 'angel.html'],
