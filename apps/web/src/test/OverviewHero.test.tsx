@@ -68,6 +68,15 @@ it('overview hero shows only real snapshot values, never photo demo numbers', as
     expect(within(hero).getByText(region)).toBeInTheDocument();
   }
   expect(within(hero).queryByText(/18,742|21,847|12,483/)).not.toBeInTheDocument();
+  // Photo-exact world map art: dotted glowing land, regional gradients,
+  // detailed continent outlines — decorative only, no peer claim.
+  const map = within(hero).getByRole('region', { name: 'Peer map' });
+  expect(map.querySelector('#osiris-land-dots')).not.toBeNull();
+  expect(map.querySelector('#osiris-land-glow')).not.toBeNull();
+  for (const grad of ['osiris-americas', 'osiris-europe', 'osiris-africa', 'osiris-asia', 'osiris-oceania']) {
+    expect(map.querySelector(`#${grad}`)).not.toBeNull();
+  }
+  expect(map.querySelectorAll('svg path').length).toBeGreaterThan(25);
   expect(screen.getByText(/Connected · Role: analyst/)).toBeInTheDocument();
   expect(screen.getByText('Manual token')).toBeInTheDocument();
   expect(screen.getByLabelText('Dashboard authorization')).toBeInTheDocument();
