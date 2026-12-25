@@ -427,20 +427,47 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
   // injects it server-side; the browser never holds the token. Any
   // failure leaves the manual Connect box exactly as before.
   const [autoConnected, setAutoConnected] = useState(false);
+  const [autoTrying, setAutoTrying] = useState(false);
   const autoDisabled = useRef(false);
   useEffect(() => {
     if (authorization.trim() || autoDisabled.current) return;
     if (!import.meta.env.DEV) return;
     if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(window.location.hostname)) return;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12_000);
-    readApi('/dashboard', QUICKSTART_AUTO_CONNECT, controller.signal)
-      .then(value => { parseDashboard(value); if (!controller.signal.aborted) setAutoConnected(true); })
-      .catch(() => { /* manual Connect remains available */ })
-      .finally(() => clearTimeout(timeout));
-    return () => { clearTimeout(timeout); controller.abort(); };
-    // One attempt on mount; a manual authorization change is handled by
-    // the effective value below, not by re-probing.
+    // Retry for up to ~2 minutes: the tab is often opened (or HMR
+    // reloads it) before the API child finishes starting, and one
+    // failed probe used to leave the old Connect box forever with no
+    // hint. Manual Connect or Disconnect stops the retries.
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let controller: AbortController | undefined;
+    let attempts = 0;
+    setAutoTrying(true);
+    const probe = () => {
+      if (stopped || autoDisabled.current) return;
+      attempts += 1;
+      controller = new AbortController();
+      const timeout = setTimeout(() => controller?.abort(), 12_000);
+      readApi('/dashboard', QUICKSTART_AUTO_CONNECT, controller.signal)
+        .then(value => {
+          if (stopped) return;
+          // HTTP success means the proxy injected the minted token.
+          // A payload parse failure is surfaced by useDashboard below
+          // instead of silently swallowing the connection here.
+          try { parseDashboard(value); } catch { /* surfaced below */ }
+          setAutoConnected(true);
+          setAutoTrying(false);
+        })
+        .catch(() => {
+          if (stopped || autoDisabled.current) return;
+          if (attempts >= 40) { setAutoTrying(false); return; }
+          timer = setTimeout(probe, 3_000);
+        })
+        .finally(() => clearTimeout(timeout));
+    };
+    probe();
+    return () => { stopped = true; if (timer) clearTimeout(timer); controller?.abort(); };
+    // Probing starts on mount; a manual authorization change is handled
+    // by the effective value below, not by re-probing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const effectiveAuthorization = authorization.trim()
@@ -456,9 +483,10 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
         <button disabled={!input.trim()} type="submit">Connect dashboard</button>
       </form>
       <button type="button" disabled={!effectiveAuthorization.trim() || loading} onClick={refresh}>Refresh dashboard</button>
-      <button type="button" disabled={!effectiveAuthorization.trim()} onClick={() => { autoDisabled.current = true; setAutoConnected(false); onAuthorization(''); }}>Disconnect dashboard</button>
+      <button type="button" disabled={!effectiveAuthorization.trim()} onClick={() => { autoDisabled.current = true; setAutoConnected(false); setAutoTrying(false); onAuthorization(''); }}>Disconnect dashboard</button>
       <p>Authorization stays in memory for this tab. Snapshots refresh every 30 seconds; unavailable data is withheld.</p>
-      {!effectiveAuthorization.trim() && <p>Connect with configured authorization to load backend data.</p>}
+      {autoTrying && !effectiveAuthorization.trim() && <p role="status">Auto-connect try ho raha hai… (quickstart se khud connect hoga, token daalne ki zaroorat nahi)</p>}
+      {!autoTrying && !effectiveAuthorization.trim() && <p>Connect with configured authorization to load backend data.</p>}
       {autoConnected && !authorization.trim() && <p>Auto-connected via quickstart (analyst, paper-only). The token stays on this computer; paste a role token above to connect manually instead.</p>}
       {loading && <p role="status">Loading dashboard…</p>}{error && <p role="alert">{error}</p>}
       {data && <p>Backend snapshot: {data.generated_at} · Role: {data.role} · Live execution disabled</p>}

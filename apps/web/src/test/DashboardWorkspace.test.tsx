@@ -93,7 +93,7 @@ it('never claims connection or shows financial demo values before authorization'
   // manual Connect box stays and no data is claimed.
   fetcher.mockRejectedValue(new Error('offline'));
   render(<App/>);
-  expect(await screen.findByText(/Connect with configured authorization/)).toBeInTheDocument();
+  expect(await screen.findByText(/Auto-connect try ho raha hai/)).toBeInTheDocument();
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(fetcher.mock.calls[0][1].headers).toEqual({});
   for (const value of ['24,198.60', '+₹7,42,360', 'AI Research · Ready', 'Database · Connected', '82%']) {
@@ -135,6 +135,20 @@ it('auto-connects via quickstart with no token in the browser', async () => {
   expect(screen.getByText(/Connect with configured authorization/)).toBeInTheDocument();
 });
 
+it('retries auto-connect until the API child is ready', async () => {
+  vi.useFakeTimers();
+  try {
+    fetcher.mockRejectedValueOnce(new Error('api not ready yet'))
+      .mockResolvedValue(response(snapshot()));
+    render(<DashboardWorkspace page="Dashboard" authorization="" onAuthorization={() => {}}/>);
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+    expect(screen.getByText(/Auto-connect try ho raha hai/)).toBeInTheDocument();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.waitFor(() => expect(screen.getByText(/Auto-connected via quickstart/)).toBeInTheDocument());
+    expect(screen.getByText('798')).toBeInTheDocument();
+  } finally { vi.useRealTimers(); }
+});
+
 it('manual Connect still works when auto-connect is unavailable', async () => {
   fetcher.mockRejectedValueOnce(new Error('offline'))
     .mockResolvedValue(response(snapshot()));
@@ -143,7 +157,7 @@ it('manual Connect still works when auto-connect is unavailable', async () => {
     return <DashboardWorkspace page="Dashboard" authorization={auth} onAuthorization={setAuth}/>;
   }
   render(<Manual/>);
-  expect(await screen.findByText(/Connect with configured authorization/)).toBeInTheDocument();
+  expect(await screen.findByText(/Auto-connect try ho raha hai/)).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('Dashboard authorization'), { target: { value: 'fixture-token' } });
   fireEvent.click(screen.getByRole('button', { name: 'Connect dashboard' }));
   expect(await screen.findByText('798')).toBeInTheDocument();
