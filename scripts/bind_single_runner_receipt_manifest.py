@@ -29,6 +29,34 @@ SHA40 = re.compile(r"^[0-9a-f]{40}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 RUN_URL = re.compile(r"^https://github\.com/Osiris6900/osiris-eye/actions/runs/[1-9][0-9]*$")
 EVIDENCE_CLASS = "single-runner-local-rust-nodes"
+MAX_ARTIFACT_BYTES = 4 * 1024 * 1024
+
+
+def _unique_object(pairs):
+    # Duplicate JSON keys must not launder a failing field into a passing
+    # one (json.loads silently keeps the last value).
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _load_artifact(path):
+    # Bounded read: never materialise an unbounded artifact. The exact
+    # bytes are returned too, because the manifest binds their sha256.
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_ARTIFACT_BYTES + 1)
+    if len(raw) > MAX_ARTIFACT_BYTES:
+        raise ValueError("artifact file too large")
+    report = json.loads(raw, object_pairs_hook=_unique_object,
+                        parse_constant=_reject_constant)
+    return raw, report
 
 
 class BindError(ValueError):
@@ -62,6 +90,7 @@ def _intent_ids(trace):
 
 
 def require_rust_report(report):
+    _require(isinstance(report, dict), "artifact must be a JSON object")
     if report.get("schema") == "osiris.single-runner-receipt-intent.v1":
         raise BindError("socketpair_report_refused")
     _require(report.get("schema") == RUST_SCHEMA, "local rust receipt-paper artifact required")
@@ -191,9 +220,8 @@ def main(argv=None) -> int:
     parser.add_argument("--ci-run-url", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args(argv)
-    raw = args.artifact.read_bytes()
     try:
-        report = json.loads(raw)
+        raw, report = _load_artifact(args.artifact)
         require_rust_report(report)
         traces = [
             item.get("intent_trace")
@@ -208,7 +236,7 @@ def main(argv=None) -> int:
             artifact_sha256=hashlib.sha256(raw).hexdigest(),
             output_dir=args.output_dir,
         )
-    except (OSError, json.JSONDecodeError, BindError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
         print(json.dumps({
             "bound": False,
             "t19_gate_accepted": False,

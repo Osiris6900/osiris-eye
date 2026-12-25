@@ -20,6 +20,37 @@ from urllib.parse import urlparse
 
 from check_p2p_outage_recovery import analyze as analyze_outage
 
+# Evidence carries at most 1000 host records and 100k outage samples;
+# the policy is a small checked-in limits file.
+MAX_EVIDENCE_BYTES = 16 * 1024 * 1024
+MAX_POLICY_BYTES = 1_048_576
+
+
+def _unique_object(pairs):
+    # Duplicate JSON keys must not launder a failing field into a passing
+    # one (json.loads silently keeps the last value) -- in the evidence
+    # or in the policy that declares the limits.
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _load_json(path, limit):
+    # Bounded read: never materialise an unbounded evidence/policy file.
+    with open(path, "rb") as handle:
+        raw = handle.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("input file too large")
+    return json.loads(raw, object_pairs_hook=_unique_object,
+                      parse_constant=_reject_constant)
+
 def _finite(value) -> bool:
     """math.isfinite that never crashes: a huge int (e.g. 10**400 from
     JSON) is invalid evidence/input, not an OverflowError traceback."""
@@ -247,10 +278,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--policy", type=Path, default=POLICY_PATH)
     args = parser.parse_args(argv)
     try:
-        policy = json.loads(args.policy.read_text(encoding="utf-8"))
-        data = json.loads(args.evidence.read_text(encoding="utf-8"))
+        policy = _load_json(args.policy, MAX_POLICY_BYTES)
+        data = _load_json(args.evidence, MAX_EVIDENCE_BYTES)
         result = check(data, policy)
-    except (ValueError, OSError, json.JSONDecodeError) as exc:
+    except (ValueError, OSError, RecursionError) as exc:
         result = {
             "status": "fail", "gate": "operator_attested_outage_load_acceptance",
             "reason": str(exc),

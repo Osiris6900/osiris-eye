@@ -217,6 +217,46 @@ class LoadAcceptanceTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("clean_worktree_required", json.loads(output.getvalue())["failures"])
 
+    def test_cli_rejects_duplicate_keys_in_evidence_and_policy(self):
+        # Duplicate keys must not launder a failing field into a passing
+        # one, in the evidence or in the policy that sets the limits.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "evidence.json"
+            raw = json.dumps(evidence()).replace(
+                '"clean_worktree": true',
+                '"clean_worktree": false, "clean_worktree": true')
+            path.write_text(raw, encoding="utf-8")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = gate.main([str(path)])
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(output.getvalue())["status"], "fail")
+
+            path.write_text(json.dumps(evidence()), encoding="utf-8")
+            policy_path = Path(directory) / "policy.json"
+            policy_raw = json.dumps(POLICY).replace(
+                '"maximum_lost_messages": 0',
+                '"maximum_lost_messages": 0, "maximum_lost_messages": 999999')
+            if policy_raw == json.dumps(POLICY):
+                policy_raw = json.dumps(POLICY)[:-1] + \
+                    ', "maximum_lost_messages": 999999}'
+            policy_path.write_text(policy_raw, encoding="utf-8")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = gate.main([str(path), "--policy", str(policy_path)])
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(output.getvalue())["status"], "fail")
+
+            # Oversize evidence is refused before it is materialised.
+            big = evidence()
+            big["operator"] = "x" * (17 * 1024 * 1024)
+            path.write_text(json.dumps(big), encoding="utf-8")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = gate.main([str(path)])
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(output.getvalue())["status"], "fail")
+
 
 if __name__ == "__main__":
     unittest.main()

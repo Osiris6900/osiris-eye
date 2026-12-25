@@ -74,6 +74,42 @@ def test_store_tamper_fails_closed(tmp_path):
         DurableResearchStore(path).load("ns")
 
 
+def test_store_rejects_noncanonical_stored_payloads(tmp_path):
+    # A row whose hash chain is internally consistent but whose stored
+    # payload_json is not the canonical form append() would have written
+    # (duplicate keys, reordered/spaced keys, NaN, oversize) is tamper:
+    # two stored texts must never load as one payload, and verify() must
+    # not bless a payload append() would have refused.
+    import hashlib
+
+    genesis = "0" * 64
+    cases = [
+        ("ns", "k", '{"v":1,"v":2}'),
+        ("ns", "k", '{"b":1, "a":2}'),
+        ("ns", "k", '{"v":NaN}'),
+        ("ns", "k", '{"v":"' + "x" * (1024 * 1024) + '"}'),
+        ("a\x00b", "c", '{"v":1}'),
+    ]
+    for index, (namespace, key, payload_json) in enumerate(cases):
+        path = str(tmp_path / f"crafted-{index}.sqlite3")
+        DurableResearchStore(path)
+        digest = hashlib.sha256(
+            "\x00".join((genesis, namespace, key, payload_json)).encode()
+        ).hexdigest()
+        db = sqlite3.connect(path)
+        db.execute(
+            "INSERT INTO research_lab_events"
+            " (namespace, record_key, payload_json, prev_hash, entry_hash)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (namespace, key, payload_json, genesis, digest))
+        db.commit()
+        db.close()
+        with pytest.raises(ValueError, match="durable_store_tampered"):
+            DurableResearchStore(path).verify()
+        with pytest.raises(ValueError, match="durable_store_tampered"):
+            DurableResearchStore(path).load(namespace)
+
+
 def test_store_rejects_unconfigured_and_nonfinite(tmp_path):
     with pytest.raises(ValueError, match="durable_storage_not_configured"):
         DurableResearchStore("")

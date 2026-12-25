@@ -149,6 +149,31 @@ class SummarizeP2PEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'bounded_list'):
             summarize_p2p_soak_evidence(evidence)
 
+    def test_cli_rejects_duplicate_keys_and_missing_file(self):
+        # A duplicate schema key must not launder a foreign document into
+        # retained soak evidence, and a missing file fails without a
+        # traceback.
+        raw = json.dumps(self.sample()).replace(
+            f'"schema": "{INPUT_SCHEMA}"',
+            f'"schema": "other", "schema": "{INPUT_SCHEMA}"', 1)
+        script = Path(__file__).with_name('summarize_p2p_soak_evidence.py')
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / 'evidence.json'
+            target = Path(temp) / 'summary.json'
+            source.write_text(raw, encoding='utf-8')
+            completed = subprocess.run(
+                [sys.executable, str(script), str(source),
+                 '--output', str(target)],
+                check=False, capture_output=True, text=True)
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertFalse(target.exists())
+            self.assertNotIn('Traceback', completed.stderr)
+            completed = subprocess.run(
+                [sys.executable, str(script), str(Path(temp) / 'missing.json')],
+                check=False, capture_output=True, text=True)
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertNotIn('Traceback', completed.stderr)
+
     def test_cli_writes_json_output_without_mutating_input(self):
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / 'evidence.json'
