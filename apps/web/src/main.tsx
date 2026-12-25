@@ -76,7 +76,7 @@ export function App() {
       </div>
     </aside>
     <main className="main" id="main-content" tabIndex={-1}>
-      <header className="topbar dashboard-topbar"><strong>OSIRIS EYE / RESEARCH WORKSPACE</strong><a href="/admin.html">Admin Control Centre</a></header>
+      <header className="topbar dashboard-topbar"><strong>OSIRIS EYE / RESEARCH WORKSPACE</strong><a className="admin-control-pill" href="/admin.html">Admin Control Centre</a></header>
       <div className="demo-banner"><span>● PAPER RESEARCH ONLY</span><span>Backend snapshots carry source and time · Live execution disabled</span></div>
       <div className="section-heading"><div><small>MARKETS / RESEARCH / OPERATIONS</small><h1 ref={heading} tabIndex={-1}>{active === 'Dashboard' ? 'Trading Intelligence Dashboard' : active}</h1></div><span className="market-open">● RESEARCH MODE</span></div>
       {/* A failed lazy chunk must not take the whole app (and its
