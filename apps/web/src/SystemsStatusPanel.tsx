@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { authorizationHeader } from './dashboardData';
+import { authorizationHeaders } from './dashboardData';
 import { pollWhenVisible } from './visibility';
 import { withRequestTimeout } from './requestTimeout';
 import { readBoundedJson } from './boundedJson';
@@ -104,7 +104,7 @@ export function SystemsStatusPanel({ authorization }: { authorization: string })
         const parsed = await withRequestTimeout(async signal => {
           const response = await fetch('/api/v1/intelligence/dashboard/systems-status', {
             signal, credentials: 'same-origin', cache: 'no-store',
-            headers: { Authorization: authorizationHeader(authorization) },
+            headers: authorizationHeaders(authorization),
           });
           if (response.status === 403) throw new Error('Access denied for this role.');
           if (!response.ok) throw new Error('Systems status unavailable');

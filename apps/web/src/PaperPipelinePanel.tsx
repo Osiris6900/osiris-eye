@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { authorizationHeader } from './dashboardData';
+import { authorizationHeaders } from './dashboardData';
 import { pollWhenVisible } from './visibility';
 import { withRequestTimeout } from './requestTimeout';
 import { readBoundedJson } from './boundedJson';
@@ -165,7 +165,7 @@ export function PaperPipelinePanel({ authorization = '' }: { authorization?: str
         const data = await withRequestTimeout(async signal => {
           const response = await fetch('/api/paper/pipeline/status', {
             signal, cache: 'no-store',
-            headers: { Authorization: authorizationHeader(authorization) },
+            headers: authorizationHeaders(authorization),
           });
           if (!response.ok) throw new Error('backend unavailable');
           return parsePaperPipelineStatus(await readBoundedJson(response));

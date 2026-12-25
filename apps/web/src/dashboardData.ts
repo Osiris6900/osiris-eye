@@ -58,6 +58,18 @@ export function balanceAmount(value: unknown): string {
 export function count(value: unknown): string {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? String(value) : 'Unavailable';
 }
+/**
+ * Marker for quickstart auto-connect: the dashboard holds no token at
+ * all. Requests go out with no Authorization header and the Vite dev
+ * proxy injects the minted analyst token server-side (loopback only).
+ * The marker itself is never sent as a credential.
+ */
+export const QUICKSTART_AUTO_CONNECT = '__osiris_quickstart_auto_connect__';
+export function authorizationHeaders(value: string): Record<string, string> {
+  return value === QUICKSTART_AUTO_CONNECT
+    ? {}
+    : { Authorization: authorizationHeader(value) };
+}
 export function authorizationHeader(value: string): string {
   // One scheme, one space, one whitespace/control-free credential.
   // Anything else (embedded newline/space, empty) is rejected before
@@ -250,7 +262,7 @@ export async function readApi(
   maxBytes: number = MAX_JSON_BYTES,
 ): Promise<unknown> {
   const response = await fetch(`/api/control-plane${path}`, {
-    headers: { Authorization: authorizationHeader(authorization) }, signal, cache: 'no-store',
+    headers: authorizationHeaders(authorization), signal, cache: 'no-store',
   });
   if (!response.ok) {
     if (response.status === 401) throw new Error('Authorization expired or invalid. Reconnect in Settings.');

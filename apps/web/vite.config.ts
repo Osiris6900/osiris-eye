@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { shouldInjectQuickstartAuth } from './quickstartProxy';
 
 /**
  * Defense in depth for the in-memory role/session credentials: the
@@ -68,6 +69,23 @@ export default defineConfig({
         target: process.env.OSIRIS_API_TARGET || 'http://127.0.0.1:8000',
         changeOrigin: true,
         rewrite: path => path.replace(/^\/api/, ''),
+        // Quickstart auto-connect: when quickstart minted the analyst
+        // token, inject it here, server-side in the dev proxy only.
+        // The token never reaches the browser bundle, URL, or storage;
+        // a manual Authorization header always wins. Production builds
+        // have no dev proxy, so this cannot ship. See quickstartProxy.ts.
+        configure: proxy => {
+          proxy.on('proxyReq', (proxyReq, req) => {
+            const token = shouldInjectQuickstartAuth({
+              env: process.env,
+              target: process.env.OSIRIS_API_TARGET || 'http://127.0.0.1:8000',
+              remoteAddress: req.socket?.remoteAddress,
+              authorization: req.headers.authorization,
+              origin: req.headers.origin,
+            });
+            if (token) proxyReq.setHeader('Authorization', `Bearer ${token}`);
+          });
+        },
       },
     },
   },

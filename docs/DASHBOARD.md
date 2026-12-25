@@ -28,7 +28,19 @@ not open there. Open it in a browser on the computer running
 `OSIRIS_API_PORT`; see QUICKSTART.md. Press Ctrl+C in the quickstart
 terminal to stop both processes.)
 
-## 2. Connect with the analyst token
+## 2. Connect (auto-connect, or analyst token manually)
+
+**Auto-connect (default quickstart):** when `OSIRIS_ADMIN_TOKENS` is
+unset, quickstart mints a one-run analyst token, configures the API
+with it, and hands it to the local Vite dev proxy only. Opening
+http://127.0.0.1:5173/ on that computer then connects by itself — no
+copy-paste, and the token never reaches the browser, a URL, or the
+terminal. The connection panel says "Auto-connected via quickstart".
+This only works on loopback with the dev server quickstart starts; a
+production build has no dev proxy and cannot auto-connect.
+
+**Manual Connect** (preset token, `--api-only`, or any other setup)
+works exactly as before:
 
 Backend data is role-gated. The `analyst` role has research-read access
 (`read`, `research-read`, `research`); a `viewer` token gets health only
@@ -50,10 +62,11 @@ bash scripts/quickstart.sh
 ```
 
 Replace the placeholder with your own long random value; do not commit
-it or share it. If your start command already prints/configures an
-analyst token for you, use that printed value instead of setting your
-own — the rule is the same either way: the value you paste must match
-the `analyst` token the API process was started with.
+it or share it. A preset token disables auto-connect, so paste it
+manually; with `--api-only`, paste the token quickstart printed. Either
+way the value you paste must match the `analyst` token the API process
+was started with. Pasting a token while auto-connected switches the
+dashboard to that manual authorization.
 
 Then, in the browser on that same computer:
 
@@ -65,7 +78,8 @@ Then, in the browser on that same computer:
 
 On success the connection panel shows the backend snapshot time and
 `Role: analyst`. The authorization stays in memory for that browser tab
-only — it is not stored — so a reload asks you to connect again.
+only — it is not stored — so a reload asks you to connect again
+(auto-connect, when active, reconnects by itself on reload).
 Snapshots refresh every 30 seconds while the tab is visible; a snapshot
 that cannot refresh is withheld as expired after 45 seconds rather than
 shown as current. **Refresh dashboard** reloads on demand and

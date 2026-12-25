@@ -88,10 +88,14 @@ function Connected({ page = 'Dashboard' }: { page?: string }) {
   return <DashboardWorkspace page={page} authorization={auth} onAuthorization={setAuth}/>;
 }
 
-it('never claims connection or shows financial demo values before authorization', () => {
+it('never claims connection or shows financial demo values before authorization', async () => {
+  // The loopback auto-connect probe fails (no quickstart proxy), so the
+  // manual Connect box stays and no data is claimed.
+  fetcher.mockRejectedValue(new Error('offline'));
   render(<App/>);
-  expect(fetcher).not.toHaveBeenCalled();
-  expect(screen.getByText(/Connect with configured authorization/)).toBeInTheDocument();
+  expect(await screen.findByText(/Connect with configured authorization/)).toBeInTheDocument();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(fetcher.mock.calls[0][1].headers).toEqual({});
   for (const value of ['24,198.60', '+₹7,42,360', 'AI Research · Ready', 'Database · Connected', '82%']) {
     expect(screen.queryByText(value)).not.toBeInTheDocument();
   }
@@ -115,6 +119,37 @@ it('uses shared in-memory authorization and renders canonical values with proven
   expect(screen.queryByRole('region', { name: 'Feed quality & sources' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Disconnect dashboard' }));
   expect(screen.queryByText('798')).not.toBeInTheDocument();
+});
+
+it('auto-connects via quickstart with no token in the browser', async () => {
+  fetcher.mockResolvedValue(response(snapshot()));
+  render(<DashboardWorkspace page="Dashboard" authorization="" onAuthorization={() => {}}/>);
+  const account = await screen.findByRole('region', { name: 'Canonical paper account' });
+  expect(within(account).getByText('798')).toBeInTheDocument();
+  expect(screen.getByText(/Auto-connected via quickstart/)).toBeInTheDocument();
+  // Every request went out header-less; the dev proxy injects server-side.
+  for (const call of fetcher.mock.calls) expect(call[1].headers).toEqual({});
+  expect(localStorage.length).toBe(0); expect(sessionStorage.length).toBe(0);
+  fireEvent.click(screen.getByRole('button', { name: 'Disconnect dashboard' }));
+  expect(screen.queryByText('798')).not.toBeInTheDocument();
+  expect(screen.getByText(/Connect with configured authorization/)).toBeInTheDocument();
+});
+
+it('manual Connect still works when auto-connect is unavailable', async () => {
+  fetcher.mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue(response(snapshot()));
+  function Manual() {
+    const [auth, setAuth] = useState('');
+    return <DashboardWorkspace page="Dashboard" authorization={auth} onAuthorization={setAuth}/>;
+  }
+  render(<Manual/>);
+  expect(await screen.findByText(/Connect with configured authorization/)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Dashboard authorization'), { target: { value: 'fixture-token' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Connect dashboard' }));
+  expect(await screen.findByText('798')).toBeInTheDocument();
+  expect(fetcher).toHaveBeenLastCalledWith('/api/control-plane/dashboard', expect.objectContaining({
+    headers: { Authorization: 'Bearer fixture-token' },
+  }));
 });
 
 it.each([401, 403, 503])('clears old account values when refresh fails with HTTP %i', async status => {

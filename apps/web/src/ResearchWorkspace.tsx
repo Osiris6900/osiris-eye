@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import './researchWorkspace.css';
-import { authorizationHeader } from './dashboardData';
+import { authorizationHeaders } from './dashboardData';
 import { RequestTimeoutError, withRequestTimeout } from './requestTimeout';
 import { readBoundedJson } from './boundedJson';
 
@@ -39,7 +39,7 @@ export function ResearchWorkspace({ page, authorization, onAuthorization }: {
         const response = await fetch(`/api${path}`, {
           method: body === undefined ? 'GET' : 'POST', signal, cache: 'no-store',
           headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-            ...(authorization.trim() ? { Authorization: authorizationHeader(authorization) } : {}) },
+            ...(authorization.trim() ? authorizationHeaders(authorization) : {}) },
           body: body === undefined ? undefined : JSON.stringify(body),
         });
         if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? 'Authorization or an MFA session is required.' : `Backend request failed (${response.status}).`);
