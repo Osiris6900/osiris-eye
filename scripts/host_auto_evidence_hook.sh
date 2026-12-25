@@ -8,6 +8,24 @@
 set -u
 PEER="${1:-}"
 LOG="${2:-node.log}"
+# Fail closed on a missing/malformed peer: without a named /p2p/<PeerId> the
+# watcher would wait out its full timeout and could attribute any unrelated
+# join to the second host. Exit 2 (invalid input) immediately instead.
+case "$PEER" in
+  ''|*[[:space:]]*|*/p2p/|*/p2p/*/*)
+    echo "usage: sh scripts/host_auto_evidence_hook.sh /ip4/<other>/tcp/4001/p2p/<PeerId> [node.log]" >&2
+    exit 2
+    ;;
+  */p2p/?*) ;;
+  *)
+    echo "usage: sh scripts/host_auto_evidence_hook.sh /ip4/<other>/tcp/4001/p2p/<PeerId> [node.log]" >&2
+    exit 2
+    ;;
+esac
+if [ "$#" -gt 2 ]; then
+  echo "usage: sh scripts/host_auto_evidence_hook.sh /ip4/<other>/tcp/4001/p2p/<PeerId> [node.log]" >&2
+  exit 2
+fi
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 exec python3 "$DIR/host_auto_evidence.py" watch \
   --log "$LOG" \
