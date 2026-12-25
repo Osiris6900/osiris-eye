@@ -72,6 +72,60 @@ def _payload_json(payload) -> str:
     return text
 
 
+def _unique_object(pairs):
+    # Duplicate JSON keys must not launder one stored payload into
+    # another (json.loads silently keeps the last value).
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _valid_namespace_key(namespace, record_key) -> bool:
+    if not isinstance(namespace, str) or not namespace.strip() \
+            or namespace != namespace.strip() or len(namespace) > 128 \
+            or not isinstance(record_key, str) \
+            or not record_key.strip() \
+            or record_key != record_key.strip() \
+            or len(record_key) > 512 \
+            or any(ord(c) < 32 or ord(c) == 127
+                   for c in namespace + record_key):
+        return False
+    try:
+        # Lone surrogates cannot be encoded into the entry-hash body.
+        (namespace + record_key).encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _stored_payload_is_canonical(payload_json) -> bool:
+    """True only for the exact text append() would have stored.
+
+    A hash-consistent row is still tamper when its payload_json is not
+    canonical (duplicate keys, reordered/spaced keys, NaN, oversize):
+    two stored texts must never load as one payload, and verify() must
+    not bless a payload append() would have refused.
+    """
+    if not isinstance(payload_json, str):
+        return False
+    try:
+        if len(payload_json.encode()) > _MAX_PAYLOAD_BYTES:
+            return False
+        parsed = json.loads(payload_json,
+                            object_pairs_hook=_unique_object,
+                            parse_constant=_reject_constant)
+        return _payload_json(parsed) == payload_json
+    except (ValueError, RecursionError):
+        return False
+
+
 def _entry_hash(prev_hash: str, namespace: str, record_key: str,
                 payload_json: str) -> str:
     body = "\x00".join((prev_hash, namespace, record_key, payload_json))
@@ -139,7 +193,11 @@ class DurableResearchStore:
     def _verify_rows(rows) -> str:
         prev = _GENESIS
         for expected_seq, row in enumerate(rows, start=1):
-            if row["seq"] != expected_seq or row["prev_hash"] != prev:
+            if row["seq"] != expected_seq or row["prev_hash"] != prev \
+                    or not _valid_namespace_key(row["namespace"],
+                                                 row["record_key"]) \
+                    or not _stored_payload_is_canonical(
+                        row["payload_json"]):
                 raise ValueError("durable_store_tampered")
             digest = _entry_hash(prev, row["namespace"],
                                  row["record_key"], row["payload_json"])
@@ -151,14 +209,7 @@ class DurableResearchStore:
     def append(self, namespace: str, record_key: str, payload,
                *, unique_key: bool = False) -> dict:
         """Append one entry; unique keys are idempotent/conflict-safe."""
-        if not isinstance(namespace, str) or not namespace.strip() \
-                or namespace != namespace.strip() or len(namespace) > 128 \
-                or not isinstance(record_key, str) \
-                or not record_key.strip() \
-                or record_key != record_key.strip() \
-                or len(record_key) > 512 \
-                or any(ord(c) < 32 or ord(c) == 127
-                       for c in namespace + record_key):
+        if not _valid_namespace_key(namespace, record_key):
             # Non-strings crashed the hash join; control chars (NUL is
             # the hash-body separator) let ("a\x00b","c") and
             # ("a","b\x00c") collide in the entry hash.

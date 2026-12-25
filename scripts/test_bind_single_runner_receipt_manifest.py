@@ -166,6 +166,45 @@ class BindManifestTests(unittest.TestCase):
                 output_dir=Path(folder) / "out",
             )
 
+    def _run_cli(self, artifact, output):
+        return subprocess.run(
+            [sys.executable, str(binder.__file__), "--artifact", str(artifact),
+             "--ci-run-url", URL, "--output-dir", str(output)],
+            check=False, capture_output=True, text=True, timeout=30)
+
+    def test_duplicate_key_oversize_and_unreadable_artifact_refused(self):
+        body = report([trace("a" * 64), trace("b" * 64)])
+        # live_execution=true laundered by a second false key must refuse.
+        raw = json.dumps(body).replace(
+            '"live_execution": false',
+            '"live_execution": true, "live_execution": false', 1)
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            artifact = directory / "receipt-paper.json"
+            artifact.write_text(raw, encoding="utf-8")
+            completed = self._run_cli(artifact, directory / "out")
+            self.assertEqual(completed.returncode, 1, completed.stdout)
+            self.assertFalse(json.loads(completed.stdout)["bound"])
+            self.assertNotIn("Traceback", completed.stderr)
+
+            body["padding"] = "x" * (5 * 1024 * 1024)
+            artifact.write_text(json.dumps(body), encoding="utf-8")
+            completed = self._run_cli(artifact, directory / "out2")
+            self.assertEqual(completed.returncode, 1, completed.stdout)
+            self.assertFalse(json.loads(completed.stdout)["bound"])
+
+            artifact.write_text("[]", encoding="utf-8")
+            completed = self._run_cli(artifact, directory / "out3")
+            self.assertEqual(completed.returncode, 1, completed.stdout)
+            self.assertFalse(json.loads(completed.stdout)["bound"])
+            self.assertNotIn("Traceback", completed.stderr)
+
+            completed = self._run_cli(directory / "missing.json",
+                                      directory / "out4")
+            self.assertEqual(completed.returncode, 1, completed.stdout)
+            self.assertFalse(json.loads(completed.stdout)["bound"])
+            self.assertNotIn("Traceback", completed.stderr)
+
     def test_blocked_intent_is_not_bound_as_a_fill(self):
         body = report([trace("e" * 64, order_state="not_submitted"), trace("f" * 64)])
         with self.assertRaises(binder.BindError):

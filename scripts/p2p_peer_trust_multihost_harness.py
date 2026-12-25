@@ -14,6 +14,34 @@ import json
 import sys
 from pathlib import Path
 
+MAX_BUNDLE_BYTES = 1_048_576
+
+
+def _unique_object(pairs):
+    # Duplicate JSON keys must not launder a failing field into a passing
+    # one (json.loads silently keeps the last value).
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _load_bundle(path):
+    # Bounded read: never materialise an unbounded bundle file.
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_BUNDLE_BYTES + 1)
+    if len(raw) > MAX_BUNDLE_BYTES:
+        raise ValueError("bundle file too large")
+    return json.loads(raw, object_pairs_hook=_unique_object,
+                      parse_constant=_reject_constant)
+
+
 UNBLOCK = [
     "At least two machines with distinct kernel boot ids; shared-kernel containers do not count.",
     "Same reviewed 40-character commit on each machine and the SHA-256 of osiris-p2p-node. Do not include private keys.",
@@ -97,8 +125,8 @@ def main(argv: list[str] | None = None) -> int:
         status = 2
     else:
         try:
-            payload = json.loads(args.bundle.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
+            payload = _load_bundle(args.bundle)
+        except (OSError, UnicodeError, ValueError, RecursionError):
             document = blocker(["unreadable_bundle"])
             status = 2
         else:

@@ -8,11 +8,39 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 from typing import Any
 
 
 INPUT_SCHEMA = 'osiris.p2p_load_acceptance.v1'
 SUMMARY_SCHEMA = 'osiris.p2p_soak_summary.v1'
+MAX_EVIDENCE_BYTES = 100 * 1024 * 1024
+
+
+def _unique_object(pairs):
+    # Duplicate JSON keys must not launder a foreign document into
+    # retained soak evidence (json.loads silently keeps the last value).
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f'duplicate JSON key: {key}')
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(value):
+    raise ValueError(f'non-finite JSON constant: {value}')
+
+
+def _load_evidence(path):
+    # Bounded read: the size limit is enforced on the bytes actually
+    # read, not on a stat() the file can outgrow before read_text.
+    with open(path, 'rb') as handle:
+        raw = handle.read(MAX_EVIDENCE_BYTES + 1)
+    if len(raw) > MAX_EVIDENCE_BYTES:
+        raise ValueError('evidence file exceeds the 100 MiB safety limit')
+    return json.loads(raw, object_pairs_hook=_unique_object,
+                      parse_constant=_reject_constant)
 MAX_RECORDS = 100_000
 MAX_HOSTS = 256
 RECONNECT_EVENTS = {'disconnect', 'reconnect_attempt', 'reconnect_succeeded',
@@ -372,10 +400,12 @@ def main() -> int:
     parser.add_argument('evidence', type=Path, help='retained soak evidence JSON')
     parser.add_argument('--output', type=Path, help='write summary JSON to this path')
     args = parser.parse_args()
-    if args.evidence.stat().st_size > 100 * 1024 * 1024:
-        parser.error('evidence file exceeds the 100 MiB safety limit')
-    data = json.loads(args.evidence.read_text(encoding='utf-8'))
-    summary = summarize_p2p_soak_evidence(data)
+    try:
+        data = _load_evidence(args.evidence)
+        summary = summarize_p2p_soak_evidence(data)
+    except (OSError, ValueError, RecursionError) as exc:
+        print(f'error: {exc}', file=sys.stderr)
+        return 1
     rendered = json.dumps(summary, sort_keys=True, indent=2, ensure_ascii=False) + '\n'
     if args.output:
         args.output.write_text(rendered, encoding='utf-8')
