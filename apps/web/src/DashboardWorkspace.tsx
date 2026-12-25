@@ -349,6 +349,75 @@ function MarketBars({ authorization, providers, diagnostic = false, oos = false,
   </Panel>;
 }
 
+// Colourful overview hero (photo-inspired layout) wired only to the
+// real backend snapshot. Every value is fail-closed: missing or
+// unverified data renders "Unavailable", never a demo number. There
+// is no geo telemetry, P2P trade feed, order book or trust score in
+// the pipeline, so those panels say the source is not connected
+// instead of inventing peers, trades or scores.
+function OverviewHero({ data }: { data: Dashboard }) {
+  const node = object(data.network.local_live_node), peers = object(data.network.peer_health);
+  const archive = object(data.keyless_archive);
+  const paper = data.paper;
+  const verified = paper?.source_ledger === 'canonical_execution' && paper.initialized === true
+    && object(paper.reconciliation)?.passed === true;
+  const pnl = verified ? object(paper.pnl) : null;
+  const equity = verified && paper?.marks_available === true ? amount(pnl?.equity) : 'Unavailable';
+  const keylessUsable = archive?.signals_allowed === true && archive.fresh === true && archive.chain_verified === true;
+  const kpis: [string, string][] = [
+    ['Local connected peers', node?.status === 'observed' ? count(node.connected_peers) : 'Unavailable'],
+    ['Enrolled peers', peers?.status === 'enrolled_registry' ? count(peers.peer_count) : 'Unavailable'],
+    ['Verified paper equity', equity],
+    ['Risk flags', data.risk ? count(data.risk.flag_count) : 'Unavailable'],
+    ['Keyless freshness', archive ? textValue(archive.freshness_status) : 'Unavailable'],
+    ['Keyless signals', archive ? (keylessUsable ? 'Allowed (fresh keyless data)' : 'Withheld') : 'Unavailable'],
+  ];
+  return <section className="overview-hero" aria-label="Network overview">
+    <div className="overview-hero-head">
+      <h2>Global P2P Network</h2>
+      <span className="overview-badge">Paper Trading · live execution disabled</span>
+    </div>
+    <dl className="overview-kpis">{kpis.map(([label, value]) =>
+      <div key={label} className="overview-kpi"><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    <div className="overview-grid">
+      <section className="overview-card overview-map" aria-label="Peer map">
+        <h3>Peer map</h3>
+        <p role="status">Peer location telemetry unavailable. No map dots are drawn without an evidenced geo source; enrollment is not a live peer count.</p>
+      </section>
+      <section className="overview-card" aria-label="Paper portfolio summary">
+        <h3>Paper Portfolio</h3>
+        {equity === 'Unavailable'
+          ? <p role="status">Verified paper equity unavailable. Balances are withheld until the canonical ledger reconciles with fresh marks; no demo balance is shown.</p>
+          : <Metrics values={[['Paper equity', equity], ['Realized P&L', amount(pnl?.realized)], ['Paper fills', count(paper?.fill_count)]]}/>}
+        <p className="muted">Simulated ledger only. No real money, no broker account.</p>
+      </section>
+      <section className="overview-card" aria-label="Risk overview">
+        <h3>Risk Overview</h3>
+        {data.risk
+          ? <Metrics values={[['Risk flags', count(data.risk.flag_count)], ['Risk gate', textValue(data.risk.risk_gate)]]}/>
+          : <p role="status">Risk data unavailable for this role.</p>}
+        <p className="muted">No portfolio health score is calculated or shown.</p>
+      </section>
+      <section className="overview-card" aria-label="P2P activity">
+        <h3>Live P2P Trades &amp; Order Book</h3>
+        <p role="status">Source not connected. Peer trades and a P2P order book are not in the pipeline, so none are displayed.</p>
+      </section>
+      <section className="overview-card" aria-label="Network trust">
+        <h3>Network Trust Score</h3>
+        <p role="status">Source not connected. No trust score is calculated; verified-peer and escrow claims are not asserted.</p>
+      </section>
+      <section className="overview-card" aria-label="Data sources summary">
+        <h3>Data Sources</h3>
+        <Metrics values={[
+          ['Registered feed entitlements', count(data.feeds.adapter_count)],
+          ['Keyless licensed', 'No (licensed=false)'],
+          ['Peer relay', 'Not authorized'],
+        ]}/>
+      </section>
+    </div>
+  </section>;
+}
+
 export function DashboardWorkspace({ page, authorization, onAuthorization }: {
   page: string; authorization: string; onAuthorization: (value: string) => void;
 }) {
@@ -370,6 +439,7 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
     </section>
     {page === 'Live Markets' && <LiveCryptoTape/>}
     {data && <>
+      {page === 'Dashboard' && <OverviewHero data={data}/>}
       <div className="dashboard-grid">
         {['Dashboard', 'Paper Trading'].includes(page) && <PaperAccount data={data}/>}
         {['Dashboard', 'Paper Trading'].includes(page) && <Portfolio data={data}/>}
