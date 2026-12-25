@@ -66,7 +66,7 @@ export function App() {
       <div className="brand"><div className="brand-mark">✧</div><div><b>OSIRIS-EYE</b><small>P2P TRADING NETWORK</small></div></div>
       <div className="side-label">WORKSPACE</div>
       <nav aria-label="Workspace">{nav.map((page, i) => <button type="button" key={page} aria-label={page} onClick={() => setActive(page)} onMouseEnter={() => preloadWorkspace(page)} onFocus={() => preloadWorkspace(page)} className={active === page ? 'selected' : ''} aria-current={active === page ? 'page' : undefined}>
-        <span aria-hidden="true">{icons[i]}</span>{page}{page === 'Live Trading' && <em>LOCKED</em>}{page === 'Paper Trading' && <em className="live-badge">LIVE</em>}
+        <span aria-hidden="true">{icons[i]}</span>{page === 'Paper Trading' && <em className="live-badge">LIVE</em>}{page}{page === 'Live Trading' && <em>LOCKED</em>}
       </button>)}</nav>
       <div className="paper-mode-card">
         <p className="paper-mode-title">Paper Trading Mode <span className="live-badge">LIVE</span></p>
