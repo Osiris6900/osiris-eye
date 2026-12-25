@@ -61,7 +61,8 @@ def _stub_tree(tmp_path: Path) -> Path:
     _write_executable(
         venv_bin / "uvicorn",
         "#!/bin/sh\n"
-        'printf %s "${OSIRIS_ADMIN_TOKENS-__UNSET__}" > "$STUB_ENV_FILE"\n'
+        'printf "%s|DB=%s" "${OSIRIS_ADMIN_TOKENS-__UNSET__}" '
+        '"${OSIRIS_CONTROL_DB-__UNSET__}" > "$STUB_ENV_FILE"\n'
         "sleep 1\n",
     )
     # Stub npm: record the web-child env (auto-connect flag/token and
@@ -76,7 +77,8 @@ def _stub_tree(tmp_path: Path) -> Path:
     return root
 
 
-def _run(tmp_path: Path, *args: str, admin_tokens: str | None) -> tuple[str, str, str]:
+def _run(tmp_path: Path, *args: str, admin_tokens: str | None,
+         control_db: str | None = None) -> tuple[str, str, str]:
     root = _stub_tree(tmp_path)
     env_file = tmp_path / "child-env.txt"
     env = {
@@ -86,12 +88,15 @@ def _run(tmp_path: Path, *args: str, admin_tokens: str | None) -> tuple[str, str
         "STUB_ENV_FILE": str(env_file),
     }
     env.pop("OSIRIS_ADMIN_TOKENS", None)
+    env.pop("OSIRIS_CONTROL_DB", None)
     env.pop("OSIRIS_QUICKSTART_AUTO_CONNECT", None)
     env.pop("OSIRIS_QUICKSTART_ANALYST_TOKEN", None)
     env.pop("OSIRIS_RUST_VERIFIERS_ENV_FILE", None)
     env.pop("OSIRIS_DEPLOYMENT_REQUIRE_RUST_VERIFIERS", None)
     if admin_tokens is not None:
         env["OSIRIS_ADMIN_TOKENS"] = admin_tokens
+    if control_db is not None:
+        env["OSIRIS_CONTROL_DB"] = control_db
     proc = subprocess.run(
         ["bash", str(root / "scripts" / "quickstart.sh"), *args],
         capture_output=True, text=True, env=env, timeout=60,
@@ -113,7 +118,7 @@ def test_unset_or_empty_admin_tokens_mints_one_run_analyst_token(
     token = matches[0]
     assert "share/screenshot mat karo" in stdout
     # The API child inherits exactly that token, as the analyst role.
-    assert json.loads(child_env) == {"analyst": token}
+    assert json.loads(child_env.split("|DB=")[0]) == {"analyst": token}
     assert "live_trading_authorized=false" in stdout
 
 
@@ -125,7 +130,7 @@ def test_each_run_mints_a_fresh_token(tmp_path: Path) -> None:
 
 def test_preset_admin_tokens_untouched_and_never_printed(tmp_path: Path) -> None:
     stdout, child_env, _web_env = _run(tmp_path, "--api-only", admin_tokens=PRESET)
-    assert child_env == PRESET
+    assert child_env.split("|DB=")[0] == PRESET
     assert "fixture-preset-analyst-token-0001" not in stdout
     assert "Dashboard Connect token" not in stdout
 
@@ -145,7 +150,7 @@ def test_default_mode_auto_connects_without_printing_token(tmp_path: Path) -> No
     assert "live_trading_authorized=false" in stdout
     # API child gets the minted analyst token; web child gets the same
     # token for proxy injection only, and OSIRIS_ADMIN_TOKENS is scrubbed.
-    token = json.loads(api_env)["analyst"]
+    token = json.loads(api_env.split("|DB=")[0])["analyst"]
     assert re.fullmatch(r"[0-9a-f]{64}", token)
     assert token not in stdout
     assert web_env == f"1|{token}|__UNSET__"
@@ -153,7 +158,7 @@ def test_default_mode_auto_connects_without_printing_token(tmp_path: Path) -> No
 
 def test_preset_tokens_never_auto_connect(tmp_path: Path) -> None:
     stdout, api_env, web_env = _run(tmp_path, admin_tokens=PRESET)
-    assert api_env == PRESET
+    assert api_env.split("|DB=")[0] == PRESET
     assert "fixture-preset-analyst-token-0001" not in stdout
     assert "auto-connect" not in stdout
     # No flag, no token, and the preset does not leak to the web child.
@@ -167,3 +172,24 @@ def test_quickstart_docs_describe_token_and_current_keyless_count() -> None:
     assert "auto-connect" in text
     assert "19 keyless sources are registered in total" in text
     assert "14 keyless sources" not in text
+
+
+def test_unset_control_db_defaults_to_repo_local_data_file(tmp_path: Path) -> None:
+    # Regression (503 photo): token minted but OSIRIS_CONTROL_DB unset
+    # made /control-plane/dashboard fail closed 503 forever.
+    stdout, api_env, _web_env = _run(tmp_path, admin_tokens=None)
+    assert api_env.endswith("|DB=" + str(tmp_path / "repo" / "data" / "control.sqlite3"))
+    assert "Control DB:" in stdout
+
+
+def test_preset_control_db_untouched(tmp_path: Path) -> None:
+    preset = str(tmp_path / "elsewhere" / "control.sqlite3")
+    stdout, api_env, _web_env = _run(
+        tmp_path, "--api-only", admin_tokens=PRESET, control_db=preset)
+    assert api_env.endswith("|DB=" + preset)
+    assert "Control DB:" not in stdout
+
+
+def test_web_only_sets_no_control_db(tmp_path: Path) -> None:
+    stdout, _api_env, _web_env = _run(tmp_path, "--web-only", admin_tokens=None)
+    assert "Control DB:" not in stdout

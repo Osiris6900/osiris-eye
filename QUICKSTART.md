@@ -44,7 +44,11 @@ hands it to the local Vite dev proxy only — the dashboard
 **auto-connects** with no copy-paste, and the token is never printed,
 never sent to the browser, and never in a URL. Manual Connect still
 works: paste any configured role token into the Connect box and it
-takes over. With `--api-only` there is no dashboard to auto-connect,
+takes over. Quickstart also defaults `OSIRIS_CONTROL_DB` to
+`data/control.sqlite3` in the repo (gitignored) when it is not set —
+without it the dashboard route fails closed with
+`503 control_plane_not_configured` even with a valid token; set the
+variable yourself to use a different control-plane store. With `--api-only` there is no dashboard to auto-connect,
 so quickstart instead prints the token once in the terminal as
 `Dashboard Connect token (analyst, this run only): …` for a manual
 Connect. **Ye token share/screenshot mat karo** (do not share or
