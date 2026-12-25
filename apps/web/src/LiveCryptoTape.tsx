@@ -7,7 +7,7 @@ const staleAfterMs = 30_000;
 type Quote = { price: number; change: number; receivedAt: number };
 type Status = 'connecting' | 'connected' | 'reconnecting';
 
-export default function LiveCryptoTape() {
+export default function LiveCryptoTape({ compact = false }: { compact?: boolean } = {}) {
   const [quotes, setQuotes] = useState<Record<string, Quote>>({});
   const [status, setStatus] = useState<Status>('connecting');
   const [now, setNow] = useState(Date.now());
@@ -113,6 +113,22 @@ export default function LiveCryptoTape() {
   const live = status === 'connected' && Object.values(quotes).some(q => now - q.receivedAt < staleAfterMs);
   const label = live ? 'LIVE TICKS' : status === 'connected' ? 'WAITING FOR FRESH TICKS'
     : status === 'connecting' ? 'CONNECTING' : 'RECONNECTING';
+  if (compact) {
+    // Photo topbar ticker: same real Binance Spot stream, inline.
+    // A stale or missing tick renders a dash, never a held price.
+    return <section className="topbar-ticker" aria-label="Live crypto prices">
+      {symbols.map(symbol => {
+        const q = quotes[symbol];
+        const fresh = live && q && now - q.receivedAt < staleAfterMs;
+        return <div key={symbol} aria-label={symbol}>
+          <small>{symbol.replace('USDT', '/USDT')}</small>
+          <strong>{fresh ? `$${q.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}` : '—'}</strong>
+          <em className={fresh ? (q.change >= 0 ? 'up' : 'down') : ''}>{fresh ? `${q.change >= 0 ? '+' : ''}${q.change.toFixed(2)}%` : 'waiting'}</em>
+        </div>;
+      })}
+      <span role="status" className={live ? 'feed-live' : 'feed-wait'}>● {label}</span>
+    </section>;
+  }
   return <section className="live-feed-panel" aria-label="Live crypto prices">
     <div className="live-feed-head"><b>LIVE CRYPTO · BINANCE SPOT</b><span role="status" className={live ? 'feed-live' : 'feed-wait'}>● {label}</span></div>
     <div className="live-feed-quotes">{symbols.map(symbol => {

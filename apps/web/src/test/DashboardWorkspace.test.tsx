@@ -14,12 +14,13 @@ it.each([
   };
   fetcher.mockResolvedValue(response(data));
   render(<Connected/>);
-  const chart = await screen.findByRole('region', { name: 'Market price history' });
+  const chart = await screen.findByRole('region', { name: 'Market chart' });
   expect(within(chart).getByLabelText('Provider')).toHaveValue(provider);
   expect(within(chart).getByLabelText('Asset class')).toHaveValue(assetClass);
   expect(within(chart).getByLabelText('Symbol')).toHaveValue(symbol);
   expect(within(chart).getByLabelText('History window')).toHaveValue(provider === 'stooq-daily' ? '720' : '1');
-  expect(fetcher).toHaveBeenCalledTimes(1);
+  // Overview chart auto-loads its real bars: dashboard + bars = 2.
+  expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
 vi.mock('../LiveCryptoTape', () => ({ default: () => <section aria-label="Live crypto prices"/> }));
@@ -161,7 +162,7 @@ it('manual Connect still works when auto-connect is unavailable', async () => {
   fireEvent.change(screen.getByLabelText('Dashboard authorization'), { target: { value: 'fixture-token' } });
   fireEvent.click(screen.getByRole('button', { name: 'Connect dashboard' }));
   expect(await screen.findByText('798')).toBeInTheDocument();
-  expect(fetcher).toHaveBeenLastCalledWith('/api/control-plane/dashboard', expect.objectContaining({
+  expect(fetcher).toHaveBeenCalledWith('/api/control-plane/dashboard', expect.objectContaining({
     headers: { Authorization: 'Bearer fixture-token' },
   }));
 });
@@ -225,9 +226,10 @@ it('prevents overlapping polling and clears the previous snapshot when polling s
   fetcher.mockImplementation(() => new Promise(() => {}));
   await act(async () => { await vi.advanceTimersByTimeAsync(30_001); });
   expect(screen.queryByText('798')).not.toBeInTheDocument();
-  expect(fetcher).toHaveBeenCalledTimes(2);
+  // Dashboard + auto-loaded chart bars + one poll = 3, no overlap.
+  expect(fetcher).toHaveBeenCalledTimes(3);
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
 it('rejects stored stale peer metrics as current and displays recent receipt counters', async () => {
@@ -293,13 +295,14 @@ function marketResponse(url: string) {
 it('loads actual backend bars, identifies synthetic fixtures and clears history when symbol changes', async () => {
   fetcher.mockImplementation((url: string) => Promise.resolve(response(url.includes('/market/bars?') ? marketResponse(url) : snapshot())));
   render(<Connected/>);
-  fireEvent.click(await screen.findByRole('button', { name: 'Load price history' }));
-  await screen.findByRole('img', { name: 'BTC-USD recorded closing prices' });
-  expect(screen.getByText(/SYNTHETIC · BTC-USD/)).toBeInTheDocument();
-  expect(screen.getAllByText('101').length).toBeGreaterThan(0);
+  // Overview chart auto-loads real backend bars on mount.
+  await screen.findByRole('img', { name: 'BTC-USD recorded candles' });
+  expect(screen.getAllByText(/coinbase-public · synthetic/).length).toBeGreaterThan(0);
+  expect(document.querySelector('.chart-price')?.textContent).toContain('101');
   fireEvent.change(screen.getByLabelText('Symbol'), { target: { value: 'ETH-USD' } });
-  expect(screen.queryByRole('img')).not.toBeInTheDocument();
-  expect(screen.getByText('No price history loaded.')).toBeInTheDocument();
+  // Previous symbol history clears, then the new symbol auto-loads.
+  expect(screen.queryByRole('img', { name: 'BTC-USD recorded candles' })).not.toBeInTheDocument();
+  await screen.findByRole('img', { name: 'ETH-USD recorded candles' });
 });
 
 it('rejects invalid snapshot and bar data, duplicate times, mismatched symbol and future availability', () => {
@@ -398,7 +401,10 @@ it('rejects signal provenance that is live, future, mis-ordered, or non-decimal'
 });
 
 it('hides the current snapshot when a malformed response follows a successful refresh', async () => {
-  fetcher.mockResolvedValueOnce(response(snapshot())).mockResolvedValueOnce(response({ role: 'analyst' }));
+  let dashboardCalls = 0;
+  fetcher.mockImplementation((url: string) => Promise.resolve(response(
+    url.includes('/market/bars?') ? marketResponse(url)
+      : ++dashboardCalls === 1 ? snapshot() : { role: 'analyst' })));
   render(<Connected/>); await screen.findByText('798');
   fireEvent.click(screen.getByRole('button', { name: 'Refresh dashboard' }));
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Invalid or expired'));

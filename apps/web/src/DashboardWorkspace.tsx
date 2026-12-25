@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { amount, balanceAmount, Bars, count, Dashboard, object, Provider, readApi, parseBars, parseDashboard, parseSignalProvenance, QUICKSTART_AUTO_CONNECT, rows, textValue, useDashboard, type Row } from './dashboardData';
 import { MAX_BARS_JSON_BYTES, MAX_JSON_BYTES } from './boundedJson';
-import LiveCryptoTape from './LiveCryptoTape';
 import { SourceViews } from './SourceViews';
 import { IntelligencePanel } from './IntelligencePanel';
 import { SystemsStatusPanel } from './SystemsStatusPanel';
@@ -219,7 +218,7 @@ function Signals({ data }: { data: Dashboard }) {
   </Panel>;
 }
 
-function MarketBars({ authorization, providers, diagnostic = false, oos = false, defaultProvider = 'coinbase-public' }: { authorization: string; providers: Provider[]; diagnostic?: boolean; oos?: boolean; defaultProvider?: string }) {
+function MarketBars({ authorization, providers, diagnostic = false, oos = false, overview = false, defaultProvider = 'coinbase-public' }: { authorization: string; providers: Provider[]; diagnostic?: boolean; oos?: boolean; overview?: boolean; defaultProvider?: string }) {
   const [provider, setProvider] = useState(defaultProvider);
   const [symbol, setSymbol] = useState(defaultProvider === 'stooq-daily' ? 'AAPL.US' : defaultProvider === 'frankfurter-ecb' ? 'EUR-USD' : defaultProvider === 'okx-public' ? 'BTC-USDT' : ['binance-public', 'bybit-public'].includes(defaultProvider) ? 'BTCUSDT' : 'BTC-USD');
   const [assetClass, setAssetClass] = useState(defaultProvider === 'stooq-daily' ? 'equity' : defaultProvider === 'frankfurter-ecb' ? 'fx' : 'crypto');
@@ -279,13 +278,20 @@ function MarketBars({ authorization, providers, diagnostic = false, oos = false,
       if (current === generation.current) setError(controller.signal.aborted ? 'Market request timed out.' : failure instanceof Error ? failure.message : 'Market data unavailable.');
     } finally { clearTimeout(timeout); if (current === generation.current) setLoading(false); }
   }
+  // Overview chart loads its real provider candles on mount and on
+  // timeframe/provider change, like the photo panel; other pages keep
+  // the explicit on-request load. Generation guards in load() keep a
+  // superseded response from rendering.
+  useEffect(() => {
+    if (overview && authorization.trim() && selected?.available) void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overview, authorization, provider, symbol, windowHours, assetClass]);
   const bars = data?.bars.slice(-300) ?? [];
   const low = Math.min(...bars.map(b => b.low)), high = Math.max(...bars.map(b => b.high));
   const span = high - low || 1;
   const first = bars[0], last = bars.at(-1);
   const points = bars.map(b => `${20 + 660 * (Date.parse(b.event_time) - Date.parse(first.event_time)) / (Date.parse(last!.event_time) - Date.parse(first.event_time) || 1)},${185 - 160 * (b.close - low) / span}`).join(' ');
-  return <Panel title={oos ? 'Regime out-of-sample outcomes' : diagnostic ? 'Market regime evidence' : 'Market price history'}>
-    <form className="market-query" onSubmit={event => { event.preventDefault(); void load(); }}>
+  const queryForm = <form className="market-query" onSubmit={event => { event.preventDefault(); void load(); }}>
       <label>Provider<select value={provider} onChange={event => {
         setProvider(event.target.value); setAssetClass(providers.find(p => p.provider === event.target.value)?.supported_asset_classes[0] ?? '');
       }}>
@@ -300,7 +306,51 @@ function MarketBars({ authorization, providers, diagnostic = false, oos = false,
         <option value="1">Last hour</option><option value="24">Last day</option><option value="720">Last 30 days</option>
       </select></label>
       <button type="submit" disabled={loading || !authorization.trim() || !selected?.available || !selected.supported_asset_classes.includes(assetClass) || !symbol.trim()}>{oos ? 'Run out-of-sample check' : diagnostic ? 'Run regime diagnostic' : 'Load price history'}</button>
-    </form>
+    </form>;
+  if (overview && !diagnostic && !oos) {
+    // Photo chart panel wired to the same real provider bars: price,
+    // window change and candles all come from returned bars only.
+    const change = first && last && first.open > 0 ? (last.close - first.open) / first.open * 100 : null;
+    const shown = bars.slice(-72);
+    const step = shown.length ? 660 / shown.length : 660;
+    const y = (value: number) => 185 - 160 * (value - low) / span;
+    return <section className="overview-card chart-card" aria-label="Market chart">
+      <div className="chart-head">
+        <div><h3><span className="coin-dot" aria-hidden="true">₿</span> {symbol.trim().toUpperCase() || 'Symbol'}</h3>
+          <p className="chart-price">{last ? last.close.toLocaleString('en-US', { maximumFractionDigits: 6 }) : 'Unavailable'}
+            {change !== null && <em className={change >= 0 ? 'up' : 'down'}> {change >= 0 ? '+' : ''}{change.toFixed(2)}% <small>window</small></em>}</p>
+          <p className="overview-sub">{data ? `${data.provider} · ${data.mode} · ${data.bars.length} bars · last bar ${last?.event_time ?? 'unavailable'}` : 'Provider candles load from the backend; no price is invented.'}</p></div>
+        <div className="chart-windows" role="group" aria-label="Chart window">
+          {[['1', '1H'], ['24', '24H'], ['720', '30D']].map(([value, label]) =>
+            <button type="button" key={value} className={windowHours === value ? 'on' : ''} aria-pressed={windowHours === value} onClick={() => setWindowHours(value)}>{label}</button>)}
+        </div>
+      </div>
+      {loading && <p role="status">Loading market bars…</p>}{error && <p role="alert">{error}</p>}
+      {!data && !loading && !error && <p role="status">No price history loaded yet.</p>}
+      {data && !last && <p role="status">No bars returned for this window. No price is available.</p>}
+      {last && <svg role="img" aria-label={`${data!.symbol} recorded candles`} viewBox="0 0 720 230" className="dashboard-chart candle-svg">
+        {[0.25, 0.5, 0.75].map(f => <line key={f} x1="20" x2="700" y1={25 + 160 * f} y2={25 + 160 * f} className="chart-grid"/>)}
+        <text x="20" y="14">{high.toPrecision(7)}</text><text x="20" y="214">{low.toPrecision(7)}</text>
+        {shown.map((bar, i) => {
+          const x = 20 + step * i + step / 2, up = bar.close >= bar.open;
+          return <g key={bar.event_time} className={up ? 'candle-up' : 'candle-down'}>
+            <line x1={x} x2={x} y1={y(bar.high)} y2={y(bar.low)}/>
+            <rect x={x - Math.max(1.5, step * 0.32)} width={Math.max(3, step * 0.64)} y={y(Math.max(bar.open, bar.close))} height={Math.max(1.5, Math.abs(y(bar.open) - y(bar.close)))}/>
+          </g>;
+        })}
+      </svg>}
+      <div className="chart-actions">
+        <button type="button" disabled title="Paper orders run through the paper pipeline, not this chart">↗ Buy / Long</button>
+        <button type="button" disabled title="Paper orders run through the paper pipeline, not this chart">↘ Sell / Short</button>
+        <span className="chart-amount">Paper only</span>
+        <button type="button" disabled title="Paper orders run through the paper pipeline, not this chart">Paper Trade</button>
+      </div>
+      <details className="chart-source"><summary>Chart source</summary>{queryForm}
+        <p className="muted">Native provider candles; no fabricated interval or live-price claim.</p></details>
+    </section>;
+  }
+  return <Panel title={oos ? 'Regime out-of-sample outcomes' : diagnostic ? 'Market regime evidence' : 'Market price history'}>
+    {queryForm}
     <p className="muted">Native provider candles; no fabricated interval or live-price claim. Use provider symbols (BTC-USD, BTCUSDT, AAPL.US). Price history is fetched only on request.</p>
     {loading && <p role="status">Loading market bars…</p>}{error && <p role="alert">{error}</p>}
     {!data && !regime && !loading && !error && <p>{oos ? 'Out-of-sample outcomes unavailable. Load a longer provider history to evaluate causal regime labels against next-bar outcomes.' : diagnostic ? 'Market regime unavailable. Load at least 21 provider bars to run a descriptive research diagnostic.' : 'No price history loaded.'}</p>}
@@ -385,67 +435,100 @@ function OverviewHero({ data, chart }: { data: Dashboard; chart?: React.ReactNod
   const pnl = verified ? object(paper.pnl) : null;
   const equity = verified && paper?.marks_available === true ? amount(pnl?.equity) : 'Unavailable';
   const keylessUsable = archive?.signals_allowed === true && archive.fresh === true && archive.chain_verified === true;
-  const mapStats: [string, string][] = [
-    ['Local connected peers', node?.status === 'observed' ? count(node.connected_peers) : 'Unavailable'],
-    ['Enrolled peers', peers?.status === 'enrolled_registry' ? count(peers.peer_count) : 'Unavailable'],
-    ['Risk flags', data.risk ? count(data.risk.flag_count) : 'Unavailable'],
-    ['Keyless freshness', archive ? textValue(archive.freshness_status) : 'Unavailable'],
-    ['Keyless signals', archive ? (keylessUsable ? 'Allowed (fresh keyless data)' : 'Withheld') : 'Unavailable'],
+  const fills = strictRows(paper?.recent_fills);
+  const mapStats: [string, string, string][] = [
+    ['Local connected peers', node?.status === 'observed' ? count(node.connected_peers) : 'Unavailable', 'this node only'],
+    ['Countries', 'Unavailable', 'no geo source'],
+    ['Paper fills', verified ? count(paper?.fill_count) : 'Unavailable', 'canonical ledger'],
+    ['Uptime', 'Unavailable', 'not measured here'],
   ];
   return <section className="overview-hero" aria-label="Network overview">
     <div className="overview-grid">
       <section className="overview-card overview-map" aria-label="Peer map">
         <div className="overview-card-head"><div><h3>Global P2P Network</h3>
           <p className="overview-sub">Peer location telemetry unavailable — map is decorative, no peer dots or counts without an evidenced geo source; enrollment is not a live peer count.</p></div>
-          <span className="overview-badge">Paper Trading · live execution disabled</span></div>
+          <span className="overview-badge">● PAPER LIVE</span></div>
         <WorldMapArt/>
-        <dl className="overview-map-stats">{mapStats.map(([label, value]) =>
-          <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+        <dl className="overview-map-stats">{mapStats.map(([label, value, note]) =>
+          <div key={label}><dt>{label}</dt><dd>{value}</dd><small>{note}</small></div>)}</dl>
+        <p className="map-legend"><span><i className="dot-cyan"/>Decorative map</span><span><i className="dot-amber"/>No geo source connected</span><span><i className="dot-violet"/>Peer relay not authorized</span></p>
+        <p className="overview-sub">Enrolled peers: {peers?.status === 'enrolled_registry' ? count(peers.peer_count) : 'Unavailable'} · Risk flags: {data.risk ? count(data.risk.flag_count) : 'Unavailable'} · Keyless freshness: {archive ? textValue(archive.freshness_status) : 'Unavailable'} · Keyless signals: {archive ? (keylessUsable ? 'Allowed (fresh keyless data)' : 'Withheld') : 'Unavailable'}</p>
       </section>
       <section className="overview-card overview-portfolio" aria-label="Paper portfolio summary">
-        <h3>Paper Portfolio</h3>
+        <div className="overview-card-head"><h3>Paper Portfolio</h3><span className="virtual-badge">◉ Virtual Account</span></div>
         {equity === 'Unavailable'
-          ? <p role="status">Verified paper equity unavailable. Balances are withheld until the canonical ledger reconciles with fresh marks; no demo balance is shown.</p>
-          : <><p className="overview-sub">Verified paper equity</p>
+          ? <><p className="overview-sub">Total Balance</p><p className="overview-big">Unavailable</p>
+            <p role="status">Verified paper equity unavailable. Balances are withheld until the canonical ledger reconciles with fresh marks; no demo balance is shown.</p></>
+          : <><p className="overview-sub">Total Balance</p>
             <p className="overview-big">{equity}</p>
-            <Metrics values={[['Realized P&L', amount(pnl?.realized)], ['Paper fills', count(paper?.fill_count)]]}/></>}
+            <div className="portfolio-rows">
+              <div><small>Realized P&amp;L</small><b>{amount(pnl?.realized)}</b></div>
+              <div><small>Win Rate</small><b>Unavailable</b></div>
+              <div><small>Trades</small><b>{count(paper?.fill_count)}</b></div>
+            </div></>}
+        <button type="button" className="reset-demo" disabled title="No demo reset endpoint is connected">Reset Demo Funds</button>
         <p className="muted">Simulated ledger only. No real money, no broker account.</p>
       </section>
       <div className="overview-chart-slot">{chart ?? <section className="overview-card" aria-label="Market chart">
         <h3>Market Chart</h3><p role="status">Chart unavailable for this role. Provider candles load only with research access.</p></section>}</div>
       <section className="overview-card overview-trades" aria-label="P2P activity">
-        <h3>Live P2P Trades</h3>
+        <div className="overview-card-head"><h3>Live P2P Trades</h3><span className="view-all">View All</span></div>
         <p role="status">Source not connected. Peer trades are not in the pipeline, so none are displayed.</p>
+        {verified && fills && fills.length > 0 && <>
+          <p className="overview-sub">Recent paper fills (canonical ledger, not peer trades)</p>
+          <ul className="fill-rows">{fills.slice(0, 5).map((fill, i) =>
+            <li key={i}><span>{textValue(fill.symbol)}</span><span>{textValue(fill.side)}</span><span>{amount(fill.quantity)} @ {amount(fill.price)}</span></li>)}</ul>
+        </>}
       </section>
       <section className="overview-card overview-risk" aria-label="Risk overview">
         <h3>Risk Overview</h3>
         {data.risk ? <>
-          <div className="risk-gauge" aria-hidden="true"><span>{count(data.risk.flag_count)}</span></div>
-          <Metrics values={[['Risk flags', count(data.risk.flag_count)], ['Risk gate', textValue(data.risk.risk_gate)]]}/>
+          <div className="risk-gauge-wrap"><div className="risk-gauge" aria-hidden="true"><span>{count(data.risk.flag_count)}</span></div>
+            <p><b>Risk flags</b><small>Not a portfolio health score</small></p></div>
+          <div className="risk-rows">
+            <div><span>Marked exposure</span><b>{verified && paper?.marks_available === true ? amount(data.risk.market_value) : 'Unavailable'}</b></div>
+            <div><span>Cost basis gross</span><b>{verified ? amount(data.risk.cost_basis_gross) : 'Unavailable'}</b></div>
+            <div><span>Risk gate</span><b>{textValue(data.risk.risk_gate)}</b></div>
+            <div><span>Kill switch</span><b>{paper?.kill_switch_active === true ? 'Halted' : paper?.kill_switch_active === false ? 'Paper only' : 'Unavailable'}</b></div>
+          </div>
         </> : <p role="status">Risk data unavailable for this role.</p>}
-        <p className="muted">No portfolio health score is calculated or shown.</p>
+        <p className="muted">No portfolio health score is calculated or shown. Smart risk alerts are not asserted.</p>
       </section>
       <section className="overview-card overview-orderbook" aria-label="P2P order book">
-        <h3>P2P Order Book</h3>
+        <div className="overview-card-head"><h3>P2P Order Book</h3>
+          <span className="book-tabs"><b className="up">Buy</b><b className="down">Sell</b></span></div>
         <p role="status">Source not connected. A P2P order book is not in the pipeline, so no bids or asks are displayed.</p>
+        <p className="overview-sub">Price · Amount · Total rows appear only when an evidenced book source is connected.</p>
       </section>
       <section className="overview-card overview-markets" aria-label="Top markets summary">
-        <h3>Top Peer Markets</h3>
+        <div className="overview-card-head"><h3>Top Peer Markets</h3><span className="view-all">View All</span></div>
         <p className="overview-sub">Configured providers only — no peer volume source is connected, so no volumes or peer counts are shown.</p>
         <ul className="overview-provider-list">{data.providers.slice(0, 5).map(p =>
           <li key={p.provider}><span>{p.provider}</span><span>{p.mode} · {p.available ? 'Configured' : 'Unavailable'}</span></li>)}</ul>
       </section>
       <section className="overview-card overview-trust" aria-label="Network trust">
-        <h3>Network Trust Score</h3>
+        <div className="overview-card-head"><h3>Network Trust Score</h3><span className="view-all">Unavailable</span></div>
+        <p className="trust-big">—<small>/100</small></p>
+        <div className="trust-bar" aria-hidden="true"><i/></div>
         <p role="status">Source not connected. No trust score is calculated; verified-peer and escrow claims are not asserted.</p>
         <Metrics values={[
           ['Registered feed entitlements', count(data.feeds.adapter_count)],
           ['Keyless licensed', 'No (licensed=false)'],
           ['Peer relay', 'Not authorized'],
         ]}/>
+        <p className="muted">⛨ Paper-only · live execution disabled</p>
       </section>
     </div>
   </section>;
+}
+
+// On the Dashboard page the photo grid is the first screen; the full
+// operations panels stay one click below it instead of pushing the
+// overview off-screen. Other pages render their panels directly.
+function DetailWrap({ page, children }: { page: string; children: React.ReactNode }) {
+  return page === 'Dashboard'
+    ? <details className="ops-detail"><summary>Operations detail — account, network, research and route panels</summary>{children}</details>
+    : <>{children}</>;
 }
 
 export function DashboardWorkspace({ page, authorization, onAuthorization }: {
@@ -535,13 +618,11 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
       {!autoTrying && !effectiveAuthorization.trim() && <p>Connect with configured authorization to load backend data.</p>}
       {loading && <p role="status">Loading dashboard…</p>}{error && <p role="alert">{error}</p>}
     </section>}
-    {page === 'Live Markets' && <LiveCryptoTape/>}
     {data && <>
-      {page === 'Dashboard' && <LiveCryptoTape/>}
       {page === 'Dashboard' && <OverviewHero data={data} chart={data.research_access === 'allowed'
-        ? <MarketBars authorization={effectiveAuthorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider}/>
+        ? <MarketBars overview authorization={effectiveAuthorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider}/>
         : undefined}/>}
-      <div className="dashboard-grid">
+      <DetailWrap page={page}><div className="dashboard-grid">
         {['Dashboard', 'Paper Trading'].includes(page) && <PaperAccount data={data}/>}
         {['Dashboard', 'Paper Trading'].includes(page) && <Portfolio data={data}/>}
         {['Dashboard', 'Risk Management'].includes(page) && <Risk data={data}/>}
@@ -585,7 +666,7 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
           ? <RbacGroupPanel group="p2p-audit" authorization={effectiveAuthorization}/>
           : <RbacDeniedPanel group="p2p-audit" requirement="P2P status/nodes require operations scope and durable audit verification requires security scope (operator or security_admin session)."/>)}
         {['Dashboard', 'AI Signals', 'Paper Trading'].includes(page) && <Signals data={data}/>}
-      </div>
+      </div></DetailWrap>
       {page === 'Paper Trading' && data.research_access === 'allowed' &&
         <PaperPipelinePanel authorization={effectiveAuthorization}/>}
       {market && page !== 'Dashboard' && data.research_access === 'allowed' && <MarketBars authorization={effectiveAuthorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider}/>}
