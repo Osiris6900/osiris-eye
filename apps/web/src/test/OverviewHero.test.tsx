@@ -56,7 +56,12 @@ it('overview hero shows only real snapshot values, never photo demo numbers', as
   expect(within(hero).getByText('Local connected peers')).toBeInTheDocument();
   expect(within(hero).getAllByText('1018').length).toBeGreaterThanOrEqual(1);
   expect(within(hero).getByText(/Peer location telemetry unavailable/)).toBeInTheDocument();
-  expect(within(hero).getAllByText(/Source not connected/)).toHaveLength(2);
+  expect(within(hero).getAllByText(/Source not connected/)).toHaveLength(3);
+  // Photo layout slots exist with honest states; ticker strip is real-source component.
+  for (const name of ['Peer map','Paper portfolio summary','Risk overview','P2P activity','P2P order book','Network trust','Data sources summary']) {
+    expect(within(hero).getByRole('region', { name })).toBeInTheDocument();
+  }
+  expect(screen.getByRole('region', { name: 'Live crypto prices' })).toBeInTheDocument();
   for (const fake of ['68,291', '128', '$102,847.32', '98.7', '97,842.16', '1.24M']) {
     expect(within(hero).queryByText(fake)).not.toBeInTheDocument();
   }

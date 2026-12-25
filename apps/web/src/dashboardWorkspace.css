@@ -11,7 +11,10 @@
 .overview-kpi:nth-child(4){border-color:rgba(255,143,214,.4)}.overview-kpi:nth-child(5){border-color:rgba(160,140,255,.45)}
 .overview-kpi:nth-child(6){border-color:rgba(111,217,255,.35)}
 .overview-kpi dt{color:#a8c6e8;font-size:11px}.overview-kpi dd{margin:6px 0 0;font-family:'DM Mono',monospace;font-size:17px;overflow-wrap:anywhere}
-.overview-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.overview-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-areas:"map map portfolio" "trades risk trust" "orderbook sources sources";gap:12px}
+.overview-map{grid-area:map;min-height:220px}.overview-portfolio{grid-area:portfolio}.overview-trades{grid-area:trades}.overview-risk{grid-area:risk}.overview-trust{grid-area:trust}.overview-orderbook{grid-area:orderbook}.overview-sources{grid-area:sources}
+@media(max-width:1000px){.overview-grid{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"map map" "portfolio risk" "trades trust" "orderbook sources"}}
+@media(max-width:600px){.overview-grid{grid-template-columns:1fr;grid-template-areas:"map" "portfolio" "trades" "risk" "orderbook" "trust" "sources"}.overview-map{min-height:160px}}
 .overview-card{background:rgba(7,19,34,.55);border:1px solid #2c4a7a;border-radius:10px;padding:14px}
 .overview-card h3{margin:0 0 10px;font-size:14px;color:#cfe6ff}
 .overview-card p{line-height:1.6;color:#b9cfe8;overflow-wrap:anywhere}

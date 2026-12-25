@@ -384,29 +384,33 @@ function OverviewHero({ data }: { data: Dashboard }) {
         <h3>Peer map</h3>
         <p role="status">Peer location telemetry unavailable. No map dots are drawn without an evidenced geo source; enrollment is not a live peer count.</p>
       </section>
-      <section className="overview-card" aria-label="Paper portfolio summary">
+      <section className="overview-card overview-portfolio" aria-label="Paper portfolio summary">
         <h3>Paper Portfolio</h3>
         {equity === 'Unavailable'
           ? <p role="status">Verified paper equity unavailable. Balances are withheld until the canonical ledger reconciles with fresh marks; no demo balance is shown.</p>
           : <Metrics values={[['Paper equity', equity], ['Realized P&L', amount(pnl?.realized)], ['Paper fills', count(paper?.fill_count)]]}/>}
         <p className="muted">Simulated ledger only. No real money, no broker account.</p>
       </section>
-      <section className="overview-card" aria-label="Risk overview">
+      <section className="overview-card overview-risk" aria-label="Risk overview">
         <h3>Risk Overview</h3>
         {data.risk
           ? <Metrics values={[['Risk flags', count(data.risk.flag_count)], ['Risk gate', textValue(data.risk.risk_gate)]]}/>
           : <p role="status">Risk data unavailable for this role.</p>}
         <p className="muted">No portfolio health score is calculated or shown.</p>
       </section>
-      <section className="overview-card" aria-label="P2P activity">
-        <h3>Live P2P Trades &amp; Order Book</h3>
-        <p role="status">Source not connected. Peer trades and a P2P order book are not in the pipeline, so none are displayed.</p>
+      <section className="overview-card overview-trades" aria-label="P2P activity">
+        <h3>Live P2P Trades</h3>
+        <p role="status">Source not connected. Peer trades are not in the pipeline, so none are displayed.</p>
       </section>
-      <section className="overview-card" aria-label="Network trust">
+      <section className="overview-card overview-orderbook" aria-label="P2P order book">
+        <h3>P2P Order Book</h3>
+        <p role="status">Source not connected. A P2P order book is not in the pipeline, so no bids or asks are displayed.</p>
+      </section>
+      <section className="overview-card overview-trust" aria-label="Network trust">
         <h3>Network Trust Score</h3>
         <p role="status">Source not connected. No trust score is calculated; verified-peer and escrow claims are not asserted.</p>
       </section>
-      <section className="overview-card" aria-label="Data sources summary">
+      <section className="overview-card overview-sources" aria-label="Data sources summary">
         <h3>Data Sources</h3>
         <Metrics values={[
           ['Registered feed entitlements', count(data.feeds.adapter_count)],
@@ -493,7 +497,9 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
     </section>
     {page === 'Live Markets' && <LiveCryptoTape/>}
     {data && <>
+      {page === 'Dashboard' && <LiveCryptoTape/>}
       {page === 'Dashboard' && <OverviewHero data={data}/>}
+      {page === 'Dashboard' && data.research_access === 'allowed' && <MarketBars authorization={effectiveAuthorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider}/>}
       <div className="dashboard-grid">
         {['Dashboard', 'Paper Trading'].includes(page) && <PaperAccount data={data}/>}
         {['Dashboard', 'Paper Trading'].includes(page) && <Portfolio data={data}/>}
@@ -541,7 +547,7 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
       </div>
       {page === 'Paper Trading' && data.research_access === 'allowed' &&
         <PaperPipelinePanel authorization={effectiveAuthorization}/>}
-      {market && data.research_access === 'allowed' && <MarketBars authorization={effectiveAuthorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider}/>}
+      {market && page !== 'Dashboard' && data.research_access === 'allowed' && <MarketBars authorization={effectiveAuthorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider}/>}
       {['Options Chain', 'Market Regime', 'News & Sentiment'].includes(page) && data.research_access !== 'allowed' ? <p>Access denied for this role.</p> : <>
         {page === 'Options Chain' && <SourceViews kind="options" authorization={effectiveAuthorization}/>}
         {page === 'Market Regime' && <MarketBars authorization={effectiveAuthorization} providers={data.providers} defaultProvider={data.connection_options?.preferences.data_provider} diagnostic/>}
