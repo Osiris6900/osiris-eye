@@ -3,7 +3,8 @@
 use futures::StreamExt;
 use serde_json::Value;
 use std::{collections::VecDeque, time::{Duration, Instant}};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use osiris_p2p_node::ws_config::bounded_ws_config;
+use tokio_tungstenite::{connect_async_with_config, tungstenite::Message};
 
 #[derive(Clone, Copy)]
 struct Trade { price: f64, quantity: f64, seen: Instant }
@@ -52,7 +53,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("OSIRIS Divine Arbiter — read-only PEPEUSDT market anomaly observer");
     let mut delay = 2u64;
     loop {
-        match tokio::time::timeout(Duration::from_secs(15), connect_async("wss://stream.binance.com:9443/ws/pepeusdt@trade")).await {
+        match tokio::time::timeout(Duration::from_secs(15), connect_async_with_config("wss://stream.binance.com:9443/ws/pepeusdt@trade", Some(bounded_ws_config()), false)).await {
             Ok(Ok((socket, _))) => {
                 delay = 2;
                 let (_, mut reader) = socket.split();

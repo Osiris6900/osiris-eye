@@ -19,7 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{broadcast, mpsc};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use crate::ws_config::bounded_ws_config;
+use tokio_tungstenite::{connect_async_with_config, tungstenite::Message};
 
 pub const CHANNEL_CAPACITY: usize = 1024;
 pub const SHADOW_CAPACITY: usize = 256;
@@ -94,7 +95,7 @@ pub async fn run_ghost_feed(tx: mpsc::Sender<MarketEvent>) {
     let endpoint = format!("wss://stream.binance.com:9443/stream?streams={streams}");
     let mut retry = 1_u64;
     loop {
-        match tokio::time::timeout(Duration::from_secs(15), connect_async(&endpoint)).await {
+        match tokio::time::timeout(Duration::from_secs(15), connect_async_with_config(&endpoint, Some(bounded_ws_config()), false)).await {
             Ok(Ok((socket, _))) => {
                 retry = 1;
                 let (_, mut incoming) = socket.split();

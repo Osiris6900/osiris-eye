@@ -46,6 +46,7 @@ pub mod receipt_claim;
 pub mod receipt_sync;
 pub mod revocation;
 pub mod wire_decode;
+pub mod ws_config;
 
 #[cfg(target_os = "linux")]
 pub mod verified_receipt_bridge;

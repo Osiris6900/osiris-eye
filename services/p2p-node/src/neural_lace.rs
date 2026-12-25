@@ -89,7 +89,8 @@ mod audio {
         sync::{Arc, Mutex},
         time::Duration,
     };
-    use tokio_tungstenite::{connect_async, tungstenite::Message};
+    use osiris_p2p_node::ws_config::bounded_ws_config;
+    use tokio_tungstenite::{connect_async_with_config, tungstenite::Message};
 
     fn start_audio(pulse: Arc<Mutex<Pulse>>) -> Result<cpal::Stream, Box<dyn Error>> {
         let device = cpal::default_host()
@@ -135,7 +136,11 @@ mod audio {
         loop {
             match tokio::time::timeout(
                 Duration::from_secs(15),
-                connect_async("wss://stream.binance.com:9443/ws/btcusdt@trade"),
+                connect_async_with_config(
+                    "wss://stream.binance.com:9443/ws/btcusdt@trade",
+                    Some(bounded_ws_config()),
+                    false,
+                ),
             )
             .await
             {
