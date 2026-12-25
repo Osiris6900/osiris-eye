@@ -12,6 +12,9 @@
 #      --api-only there is no dashboard, so it is printed once for a
 #      manual Connect instead. A preset value is left untouched, never
 #      printed, and never auto-connects (manual Connect as before).
+#      OSIRIS_CONTROL_DB: if unset/empty (and the API is started),
+#      defaults to <repo>/data/control.sqlite3 so the dashboard route
+#      does not fail closed with 503; a preset value is untouched.
 # Deployment: OSIRIS_RUST_VERIFIERS_ENV_FILE=<pinned env> (or
 #      OSIRIS_DEPLOYMENT_REQUIRE_RUST_VERIFIERS=1) makes startup fail
 #      closed unless every Rust verifier is digest-pinned + REQUIRED=1
@@ -95,6 +98,20 @@ if [ "$MODE" != "--web-only" ] && [ -z "${OSIRIS_ADMIN_TOKENS:-}" ]; then
   fi
 fi
 
+# The dashboard route (/control-plane/dashboard) also needs the
+# control-plane store: without OSIRIS_CONTROL_DB it fails closed with
+# 503 control_plane_not_configured even when the analyst token above is
+# valid, so auto-connect retries forever against a 503. Default it to
+# a repo-local data file (data/ is gitignored; the Database layer
+# creates the parent 0700 and the file 0600, symlink-refused) when the
+# API is started and the variable is unset/empty. A preset value is
+# left untouched. --web-only starts no API, so it sets nothing.
+if [ "$MODE" != "--web-only" ] && [ -z "${OSIRIS_CONTROL_DB:-}" ]; then
+  OSIRIS_CONTROL_DB="$ROOT/data/control.sqlite3"
+  export OSIRIS_CONTROL_DB
+  echo "Control DB: $OSIRIS_CONTROL_DB (local, paper-only)"
+fi
+
 PIDS=()
 cleanup() {
   trap - INT TERM EXIT
@@ -120,7 +137,7 @@ if [ "$MODE" != "--api-only" ]; then
     WEB_ENV+=("OSIRIS_QUICKSTART_AUTO_CONNECT=1"
               "OSIRIS_QUICKSTART_ANALYST_TOKEN=$QUICKSTART_ANALYST_TOKEN")
   fi
-  (cd "$ROOT/apps/web" && exec env -u OSIRIS_ADMIN_TOKENS "${WEB_ENV[@]}" \
+  (cd "$ROOT/apps/web" && exec env -u OSIRIS_ADMIN_TOKENS -u OSIRIS_CONTROL_DB "${WEB_ENV[@]}" \
       npm run dev -- --host 127.0.0.1 --port "$WEB_PORT" --strictPort) &
   PIDS+=($!)
   echo "Dashboard: http://127.0.0.1:$WEB_PORT/"
