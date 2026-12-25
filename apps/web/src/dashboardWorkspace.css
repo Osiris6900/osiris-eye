@@ -127,3 +127,5 @@
 .chart-source summary{cursor:pointer;color:#9fc0e4;font-size:11px}
 @media(max-width:900px){.topbar-ticker{display:none}.photo-search{width:100%}}
 @media(max-width:600px){.chart-actions{grid-template-columns:1fr 1fr}.portfolio-rows{grid-template-columns:1fr 1fr}}
+
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
