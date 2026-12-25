@@ -26,7 +26,13 @@ it('injects only for minted-token loopback dev requests with no manual header', 
   })).toBeNull();
   // Non-loopback target, client, or cross-site origin: no borrowing.
   expect(shouldInjectQuickstartAuth({ ...base, target: 'http://192.168.1.5:8000' })).toBeNull();
-  expect(shouldInjectQuickstartAuth({ ...base, remoteAddress: '192.168.1.5' })).toBeNull();
+  expect(shouldInjectQuickstartAuth({ ...base, remoteAddress: '8.8.8.8' })).toBeNull();
+  // WSL2 NAT gateway client (Windows browser, quickstart in WSL): a
+  // private address is accepted only with a loopback Origin.
+  expect(shouldInjectQuickstartAuth({ ...base, remoteAddress: '172.28.0.1' })).toBe(TOKEN);
+  expect(shouldInjectQuickstartAuth({ ...base, remoteAddress: '172.28.0.1', origin: undefined })).toBeNull();
+  expect(shouldInjectQuickstartAuth({ ...base, remoteAddress: '192.168.1.5', origin: 'https://evil.example' })).toBeNull();
+  expect(shouldInjectQuickstartAuth({ ...base, remoteAddress: '172.32.0.1' })).toBeNull();
   expect(shouldInjectQuickstartAuth({ ...base, origin: 'https://evil.example' })).toBeNull();
   expect(shouldInjectQuickstartAuth({ ...base, origin: 'not a url' })).toBeNull();
 });

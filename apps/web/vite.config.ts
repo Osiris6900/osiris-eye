@@ -1,6 +1,6 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import { shouldInjectQuickstartAuth } from './quickstartProxy';
+import { shouldInjectQuickstartAuth } from './quickstartProxy.ts';
 
 /**
  * Defense in depth for the in-memory role/session credentials: the
