@@ -110,16 +110,44 @@ def _identity_registry() -> dict[str, Any]:
     )
 
 
-def _snapshots() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
-    network = admin_centre.network_status(
+def _network_snapshot() -> dict[str, Any]:
+    return admin_centre.network_status(
         outbox_counts=_outbox_counts(),
         identity_registry=_identity_registry(),
     )
+
+
+def _snapshots() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Full snapshot set for routes that project all of it.
+
+    Monitoring/operations must not use this: they discard the feeds and
+    risk snapshots, and a health-only caller must not trigger the paper
+    ledger replay for a paper view that is withheld anyway.
+    """
+    network = _network_snapshot()
     feeds = admin_centre.feeds_status()
     paper = admin_centre.paper_status()
     risk = admin_centre.risk_status(feeds, network, paper)
     admin_centre.evaluate_alerts(admin_centre.ALERTS, risk)
     return network, feeds, paper, risk
+
+
+def _network_and_maybe_paper(
+    role: str, audit_reason: str,
+) -> tuple[dict[str, Any], dict[str, Any] | None, bool]:
+    """Network snapshot, plus paper only when the role may read it.
+
+    The paper snapshot is never computed for a denied caller, so the
+    withheld view cannot contain balances and does not depend on
+    paper-ledger health. The read_research decision is audited either way.
+    """
+    paper_allowed = admin_centre.authorize(role, "read_research", authenticated=True)
+    admin_centre.AUDIT_LOG.record(
+        role, "read_research", "allow" if paper_allowed else "deny", audit_reason,
+    )
+    network = _network_snapshot()
+    paper = admin_centre.paper_status() if paper_allowed else None
+    return network, paper, paper_allowed
 
 
 @router.get("/overview")
@@ -170,10 +198,7 @@ def overview(request: Request) -> dict[str, Any]:
 @router.get("/network/status")
 def network_status(request: Request) -> dict[str, Any]:
     role, auth = _authorize(request, "read_health")
-    payload = admin_centre.network_status(
-        outbox_counts=_outbox_counts(),
-        identity_registry=_identity_registry(),
-    )
+    payload = _network_snapshot()
     return _respond(payload, auth, role, "read_health")
 
 
@@ -215,13 +240,7 @@ def monitoring(request: Request) -> dict[str, Any]:
     ``read_research``, so a denied response cannot contain balances or symbols.
     """
     role, auth = _authorize(request, "read_health")
-    network, _, paper, _ = _snapshots()
-    paper_allowed = admin_centre.authorize(role, "read_research", authenticated=True)
-    if paper_allowed:
-        admin_centre.AUDIT_LOG.record(role, "read_research", "allow", "monitoring_paper")
-    else:
-        admin_centre.AUDIT_LOG.record(role, "read_research", "deny", "monitoring_paper")
-        paper = None
+    network, paper, paper_allowed = _network_and_maybe_paper(role, "monitoring_paper")
     payload = admin_centre.monitoring_status(network, paper, paper_allowed=paper_allowed)
     return _respond(payload, auth, role, "read_health")
 
@@ -235,13 +254,7 @@ def operations(request: Request) -> dict[str, Any]:
     or any order.
     """
     role, auth = _authorize(request, "read_health")
-    network, _, paper, _ = _snapshots()
-    paper_allowed = admin_centre.authorize(role, "read_research", authenticated=True)
-    if paper_allowed:
-        admin_centre.AUDIT_LOG.record(role, "read_research", "allow", "operations_paper")
-    else:
-        admin_centre.AUDIT_LOG.record(role, "read_research", "deny", "operations_paper")
-        paper = None
+    network, paper, paper_allowed = _network_and_maybe_paper(role, "operations_paper")
     payload = admin_centre.operations_status(network, paper, paper_allowed=paper_allowed)
     return _respond(payload, auth, role, "read_health")
 
