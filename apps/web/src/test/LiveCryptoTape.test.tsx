@@ -24,7 +24,9 @@ const tick = (overrides = {}) => ({ s: 'BTCUSDT', c: '68000.5', P: '2.5', E: Dat
 test('Live Markets opens the public exchange feed without simulated dashboard values', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ status: 503, ok: false, json: async () => ({ detail: 'Offline' }) }));
   await act(async () => { render(<App />); });
-  expect(Socket.instances).toHaveLength(0);
+  // Photo topbar ticker is always mounted: one socket, no duplicate
+  // when navigating to Live Markets.
+  expect(Socket.instances).toHaveLength(1);
   fireEvent.click(screen.getByRole('button', { name: 'Live Markets' }));
   expect(screen.getByRole('region', { name: 'Live crypto prices' })).toBeInTheDocument();
   expect(Socket.instances).toHaveLength(1);

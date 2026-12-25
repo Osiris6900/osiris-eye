@@ -61,7 +61,13 @@ it('overview hero shows only real snapshot values, never photo demo numbers', as
   for (const name of ['Peer map','Paper portfolio summary','Risk overview','P2P activity','P2P order book','Network trust','Top markets summary']) {
     expect(within(hero).getByRole('region', { name })).toBeInTheDocument();
   }
-  expect(screen.getByRole('region', { name: 'Live crypto prices' })).toBeInTheDocument();
+  // Photo-layout slots with honest states: countries/uptime/win-rate
+  // have no source, trust score is a dash, reset has no endpoint.
+  expect(within(hero).getByText('Countries')).toBeInTheDocument();
+  expect(within(hero).getByText('Win Rate')).toBeInTheDocument();
+  expect(within(hero).getByRole('button', { name: 'Reset Demo Funds' })).toBeDisabled();
+  expect(within(hero).getAllByText(/—/)[0]).toBeInTheDocument();
+  expect(within(hero).getByRole('region', { name: 'Market chart' })).toBeInTheDocument();
   // Photo layout: region labels on the decorative map, no peer counts;
   // slim connect bar when connected, manual token still reachable.
   for (const region of ['North America', 'Europe', 'Asia', 'Oceania']) {
