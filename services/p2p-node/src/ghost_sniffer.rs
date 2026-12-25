@@ -3,7 +3,8 @@
 use futures::StreamExt;
 use serde_json::Value;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use osiris_p2p_node::ws_config::bounded_ws_config;
+use tokio_tungstenite::{connect_async_with_config, tungstenite::Message};
 
 const STREAMS: &[&str] = &["btcusdt", "ethusdt", "solusdt", "bnbusdt"];
 /// Uppercase symbols the subscribed streams may legitimately report.
@@ -45,7 +46,7 @@ async fn main() {
     loop {
         // Bounded connect/read like every sibling observer: a hung
         // socket previously looked alive forever on stale data.
-        match tokio::time::timeout(Duration::from_secs(15), connect_async(&endpoint)).await {
+        match tokio::time::timeout(Duration::from_secs(15), connect_async_with_config(&endpoint, Some(bounded_ws_config()), false)).await {
             Ok(Ok((socket, _))) => {
                 eprintln!("Connected to public Binance trade stream");
                 retry = 1;

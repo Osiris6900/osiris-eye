@@ -5,7 +5,8 @@ mod desktop {
     use futures::StreamExt;
     use serde_json::Value;
     use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
-    use tokio_tungstenite::{connect_async, tungstenite::Message};
+    use osiris_p2p_node::ws_config::bounded_ws_config;
+    use tokio_tungstenite::{connect_async_with_config, tungstenite::Message};
 
     #[derive(Clone)]
     struct MarketState {
@@ -59,7 +60,7 @@ mod desktop {
     async fn stream(state: Arc<Mutex<MarketState>>) {
         let mut backoff = 2_u64;
         loop {
-            match tokio::time::timeout(Duration::from_secs(15), connect_async("wss://stream.binance.com:9443/ws/btcusdt@trade")).await {
+            match tokio::time::timeout(Duration::from_secs(15), connect_async_with_config("wss://stream.binance.com:9443/ws/btcusdt@trade", Some(bounded_ws_config()), false)).await {
                 Ok(Ok((socket, _))) => {
                     backoff = 2;
                     if let Ok(mut s) = state.lock() { s.connected = true; }

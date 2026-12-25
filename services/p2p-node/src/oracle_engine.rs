@@ -3,7 +3,8 @@ use futures::StreamExt;
 use serde_json::Value;
 use std::{collections::HashMap, time::{Duration, Instant}};
 use tokio::{sync::mpsc, time::timeout};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use osiris_p2p_node::ws_config::bounded_ws_config;
+use tokio_tungstenite::{connect_async_with_config, tungstenite::Message};
 
 const THRESHOLD_PCT: f64 = 0.05;
 const MAX_AGE: Duration = Duration::from_secs(3);
@@ -49,7 +50,7 @@ fn discrepancy(state: &HashMap<Venue, Tick>, now: Instant) -> Option<f64> {
 async fn listen(venue: Venue, tx: mpsc::Sender<Tick>) {
     let mut retry = 2_u64;
     loop {
-        match timeout(Duration::from_secs(15), connect_async(venue.endpoint())).await {
+        match timeout(Duration::from_secs(15), connect_async_with_config(venue.endpoint(), Some(bounded_ws_config()), false)).await {
             Ok(Ok((socket, _))) => {
                 retry = 2;
                 let (_, mut reader) = socket.split();

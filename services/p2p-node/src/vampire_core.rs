@@ -2,7 +2,8 @@
 use futures::StreamExt;
 use serde_json::Value;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use osiris_p2p_node::ws_config::bounded_ws_config;
+use tokio_tungstenite::{connect_async_with_config, tungstenite::Message};
 
 /// Hard cap on one websocket text frame, checked before JSON parsing
 /// so a hostile/broken feed cannot force unbounded allocation (the
@@ -31,7 +32,7 @@ async fn crypto_depth() {
     const ENDPOINT: &str = "wss://stream.binance.com:9443/stream?streams=btcusdt@depth20@100ms";
     let mut delay = 2_u64;
     loop {
-        match tokio::time::timeout(Duration::from_secs(15), connect_async(ENDPOINT)).await {
+        match tokio::time::timeout(Duration::from_secs(15), connect_async_with_config(ENDPOINT, Some(bounded_ws_config()), false)).await {
             Ok(Ok((stream, _))) => {
                 delay = 2;
                 let (_, mut reader) = stream.split();

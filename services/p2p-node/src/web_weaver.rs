@@ -2,7 +2,8 @@
 use futures::StreamExt;
 use serde_json::Value;
 use std::{collections::HashMap, time::{Duration, Instant}};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use osiris_p2p_node::ws_config::bounded_ws_config;
+use tokio_tungstenite::{connect_async_with_config, tungstenite::Message};
 
 const LARGE_QTY: f64 = 50.0;
 const FAST_DISAPPEAR: Duration = Duration::from_millis(500);
@@ -72,7 +73,7 @@ async fn main() {
     const ENDPOINT: &str = "wss://stream.binance.com:9443/stream?streams=btcusdt@depth20@100ms";
     let mut retry = 2_u64;
     loop {
-        match tokio::time::timeout(Duration::from_secs(15), connect_async(ENDPOINT)).await {
+        match tokio::time::timeout(Duration::from_secs(15), connect_async_with_config(ENDPOINT, Some(bounded_ws_config()), false)).await {
             Ok(Ok((socket, _))) => {
                 retry = 2;
                 // Reset tracking on reconnect: snapshots across a disconnect are not comparable.
