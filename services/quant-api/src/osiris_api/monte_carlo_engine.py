@@ -148,30 +148,44 @@ def evaluate_monte_carlo(payload: Any) -> dict[str, Any]:
         return out
 
     def bootstrap_returns() -> list[float]:
+        # Circular blocks: start anywhere and wrap.  The old
+        # non-circular start range [0, n-block] put the first/last
+        # observations in far fewer blocks than interior ones,
+        # silently down-weighting exactly the most recent data.
         out: list[float] = []
-        max_start = len(history) - block_length
+        n_hist = len(history)
         while len(out) < periods:
-            start = rng.randint(0, max_start)
-            out.extend(history[start:start + block_length])
+            start = rng.randint(0, n_hist - 1)
+            out.extend(history[(start + j) % n_hist]
+                       for j in range(block_length))
         return out[:periods]
 
     terminal: list[float] = []
     drawdowns: list[float] = []
-    ruined = 0
+    ruined_flags: list[float] = []
+    floored_paths = 0
 
     def run_path(returns: list[float]) -> None:
-        nonlocal ruined
+        nonlocal floored_paths
         wealth = peak = 1.0
         max_dd = 0.0
+        floored = False
         for r in returns:
+            if r < -1.0:
+                # Wealth is floored at 0 below; a parametric return
+                # under -100% is truncated, which breaks antithetic
+                # symmetry and biases the mean up.  Count it so the
+                # truncation is reported, not hidden.
+                floored = True
             wealth *= max(0.0, 1.0 + r)
             if wealth == 0.0:
                 max_dd = 1.0
                 break
             peak = max(peak, wealth)
             max_dd = max(max_dd, 1.0 - wealth / peak)
-        if wealth == 0.0:
-            ruined += 1
+        if floored:
+            floored_paths += 1
+        ruined_flags.append(1.0 if wealth == 0.0 else 0.0)
         terminal.append(wealth - 1.0)
         drawdowns.append(max_dd)
 
@@ -197,14 +211,58 @@ def evaluate_monte_carlo(payload: Any) -> dict[str, Any]:
     terminal_sorted = sorted(terminal)
     losses_sorted = sorted(-r for r in terminal)
     drawdowns_sorted = sorted(drawdowns)
-    mean_terminal = mean(terminal)
-    variance = sum((r - mean_terminal) ** 2 for r in terminal) / (paths - 1)
+    mean_terminal = math.fsum(terminal) / paths
+    variance = (math.fsum((r - mean_terminal) ** 2 for r in terminal)
+                / (paths - 1))
+
+    def mean_se(values: list[float]) -> float:
+        """Standard error of the mean, antithetic-pair aware.
+
+        Antithetic paths come in negatively correlated consecutive
+        pairs; sqrt(var/paths) treats them as independent and
+        overstates the error (one-period antithetic mean is exactly
+        mu, yet the old formula reported SE > 0).  Pair means are
+        independent, so their spread is the honest basis.
+        """
+        if antithetic:
+            pair_means = [(values[i] + values[i + 1]) / 2.0
+                          for i in range(0, paths, 2)]
+            pair_mean = math.fsum(pair_means) / len(pair_means)
+            pair_var = (math.fsum((v - pair_mean) ** 2
+                                  for v in pair_means)
+                        / (len(pair_means) - 1))
+            return math.sqrt(pair_var / len(pair_means))
+        m = math.fsum(values) / paths
+        var = math.fsum((v - m) ** 2 for v in values) / (paths - 1)
+        return math.sqrt(var / paths)
 
     def var_es(confidence: float) -> dict[str, float]:
         var = _quantile(losses_sorted, confidence)
-        tail = [x for x in losses_sorted if x >= var]
-        return {"var": var,
-                "expected_shortfall": max(mean(tail) if tail else var, var)}
+        # Fractional tail (worst (1-confidence) mass, boundary split)
+        # so ties at VaR -- e.g. a mass of ruined paths at loss 1.0 --
+        # cannot inflate the ES tail beyond its stated probability.
+        tail_mass = (1.0 - confidence) * paths
+        weighted_sum = 0.0
+        remaining = tail_mass
+        for loss in reversed(losses_sorted):
+            if remaining <= 0.0:
+                break
+            take = min(1.0, remaining)
+            weighted_sum += take * loss
+            remaining -= take
+        es = weighted_sum / tail_mass if tail_mass > 0 else var
+        return {"var": var, "expected_shortfall": max(es, var)}
+
+    loss_flags = [1.0 if r < 0 else 0.0 for r in terminal]
+    exceed_flags = [1.0 if d > threshold else 0.0 for d in drawdowns]
+    warnings: list[str] = []
+    if variance == 0.0:
+        warnings.append("degenerate_zero_variance_terminal_return")
+    if floored_paths:
+        warnings.append("returns_below_minus_100pct_floored_at_ruin")
+    if mode == "student_t" and df <= 4.0:
+        warnings.append("student_t_df_le_4_infinite_kurtosis_"
+                        "variance_estimate_unreliable")
 
     result = {
         "system": 22, **PAPER_ONLY,
@@ -216,9 +274,16 @@ def evaluate_monte_carlo(payload: Any) -> dict[str, Any]:
         "block_length": block_length if mode == "block_bootstrap" else None,
         "history_observations": (len(history)
                                  if mode == "block_bootstrap" else None),
+        "bootstrap_method": ("circular_block_bootstrap"
+                             if mode == "block_bootstrap" else None),
+        "floored_path_fraction": floored_paths / paths,
+        "simulation_warnings": warnings,
         "terminal_return": {
             "mean": mean_terminal,
-            "mean_standard_error": math.sqrt(variance / paths),
+            "mean_standard_error": mean_se(terminal),
+            "mean_standard_error_method": (
+                "antithetic_pair_means" if antithetic
+                else "independent_paths"),
             "stdev": math.sqrt(variance),
             "p01": _quantile(terminal_sorted, 0.01),
             "p05": _quantile(terminal_sorted, 0.05),
@@ -229,6 +294,7 @@ def evaluate_monte_carlo(payload: Any) -> dict[str, Any]:
             "p99": _quantile(terminal_sorted, 0.99),
             "probability_of_loss": (
                 sum(1 for r in terminal if r < 0) / paths),
+            "probability_of_loss_standard_error": mean_se(loss_flags),
         },
         "terminal_loss_var_es": {"0.9500": var_es(0.95),
                                  "0.9900": var_es(0.99)},
@@ -239,8 +305,11 @@ def evaluate_monte_carlo(payload: Any) -> dict[str, Any]:
             "threshold": threshold,
             "probability_exceeding_threshold": (
                 sum(1 for d in drawdowns if d > threshold) / paths),
+            "probability_exceeding_threshold_standard_error": (
+                mean_se(exceed_flags)),
         },
-        "ruin_probability": ruined / paths,
+        "ruin_probability": math.fsum(ruined_flags) / paths,
+        "ruin_probability_standard_error": mean_se(ruined_flags),
         "assumption": {
             "block_bootstrap": "future blocks resemble supplied history",
             "gaussian": "iid_normal_returns",

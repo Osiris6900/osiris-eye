@@ -95,11 +95,23 @@ def evaluate_regime(payload: Any) -> dict[str, Any]:
     unknown = set(payload) - {"returns", "window"}
     if unknown:
         raise ValueError(f"unknown fields: {sorted(unknown)}")
-    values = series(payload.get("returns"), "returns", min_len=60)
-    n = len(values)
+    raw_values = series(payload.get("returns"), "returns", min_len=60)
+    n = len(raw_values)
+    # Rescale extreme magnitudes before any squaring: a finite return
+    # of 1e308 overflowed fsum((v-mu)**2) into an OverflowError crash
+    # (not a fail-closed ValueError), and 1e-200-scale returns
+    # underflowed to a fake constant series.  Labels, trend t and the
+    # CUSUM statistic are scale-invariant; reported means/vols are
+    # multiplied back by `scale` below.
+    scale = max(abs(v) for v in raw_values)
+    if scale == 0.0 or 1e-50 <= scale <= 1e50:
+        scale = 1.0
+        values = raw_values
+    else:
+        values = [v / scale for v in raw_values]
     if n > _MAX_OBSERVATIONS:
         raise ValueError(f"at most {_MAX_OBSERVATIONS} observations")
-    if any(r < -1.0 for r in values):
+    if any(r < -1.0 for r in raw_values):
         raise ValueError("returns has a return < -100%")
     window = integer(payload.get("window", 20), "window", minimum=5)
     if window > n // 3:
@@ -119,19 +131,41 @@ def evaluate_regime(payload: Any) -> dict[str, Any]:
     vol_p75 = _quantile(vols_sorted, 0.75)
     vol_median = _quantile(vols_sorted, 0.5)
 
-    labels: list[str] = []
-    for stats in block_stats:
-        if vol_p75 > 0 and stats["volatility"] >= vol_p75 and stats["mean"] < 0:
-            label = "stress"
-        elif vol_p75 > 0 and stats["volatility"] >= vol_p75:
-            label = "high_vol"
-        elif stats["trend_t"] >= 1.0:
-            label = "trending_up"
-        elif stats["trend_t"] <= -1.0:
-            label = "trending_down"
+    def label_for(stats: dict[str, float], vol_threshold: float) -> str:
+        # Strictly above p75: with >=, a series whose blocks all have
+        # identical volatility labelled every block high_vol/stress
+        # (vol == p75 everywhere) and never calm.
+        if vol_threshold > 0 and stats["volatility"] > vol_threshold:
+            return "stress" if stats["mean"] < 0 else "high_vol"
+        if stats["trend_t"] >= 1.0:
+            return "trending_up"
+        if stats["trend_t"] <= -1.0:
+            return "trending_down"
+        return "calm"
+
+    labels = [label_for(stats, vol_p75) for stats in block_stats]
+    # Causal labels: block i judged against the p75 of blocks before
+    # it only (needs >= 3 prior blocks, else None).  The headline
+    # block_labels use the full-series p75, so a past label can change
+    # when future data arrives -- descriptive, not usable live; the
+    # causal series is the no-lookahead counterpart.
+    causal_labels: list[str | None] = []
+    for i, stats in enumerate(block_stats):
+        if i < 3:
+            causal_labels.append(None)
         else:
-            label = "calm"
-        labels.append(label)
+            prior_p75 = _quantile(
+                sorted(s["volatility"] for s in block_stats[:i]), 0.75)
+            causal_labels.append(label_for(stats, prior_p75))
+    label_changes = sum(1 for a, b in zip(labels, labels[1:]) if a != b)
+    runs: list[int] = []
+    previous: str | None = None
+    for label in labels:
+        if runs and label == previous:
+            runs[-1] += 1
+        else:
+            runs.append(1)
+        previous = label
 
     counts = {label: labels.count(label) for label in _LABELS}
     transitions = {a: {b: 0 for b in _LABELS} for a in _LABELS}
@@ -151,17 +185,31 @@ def evaluate_regime(payload: Any) -> dict[str, Any]:
         expected_duration[a] = (1.0 / (1.0 - stay)) if stay < 1.0 else None
 
     stationary = None
+    stationary_converged: bool | None = None
+    stationary_iterations = 0
     if all(transition_matrix[a] is not None for a in _LABELS):
-        # Power iteration on the empirical chain.
+        # Power iteration on the empirical chain.  A periodic chain
+        # never converges; publishing the last iterate as "the"
+        # stationary distribution would be a fabricated equilibrium,
+        # so non-convergence reports None plus the flag.
         dist = {label: 1.0 / len(_LABELS) for label in _LABELS}
-        for _ in range(10_000):
+        stationary_converged = False
+        for stationary_iterations in range(1, 10_001):
             nxt = {b: math.fsum(dist[a] * transition_matrix[a][b]
                           for a in _LABELS) for b in _LABELS}
             delta = max(abs(nxt[b] - dist[b]) for b in _LABELS)
             dist = nxt
             if delta < 1e-12:
+                stationary_converged = True
                 break
-        stationary = dist
+        stationary = dist if stationary_converged else None
+
+    cusum = _cusum(values)
+    if scale != 1.0:
+        for key in ("mean_before", "mean_after", "volatility_before",
+                    "volatility_after", "signed_cusum_at_change_point"):
+            if isinstance(cusum.get(key), float):
+                cusum[key] = cusum[key] * scale
 
     return {
         "system": 21, **PAPER_ONLY,
@@ -170,19 +218,34 @@ def evaluate_regime(payload: Any) -> dict[str, Any]:
         "blocks": len(blocks),
         "trailing_observations_unused": n - len(blocks) * window,
         "block_labels": labels,
+        "block_labels_scope": "full_series_volatility_p75_lookahead_"
+                              "descriptive_only",
+        "causal_block_labels": causal_labels,
+        "causal_current_regime": causal_labels[-1],
+        "causal_label_rule": "same rule, volatility p75 from prior "
+                             "blocks only; null until 3 prior blocks",
         "current_regime": labels[-1],
+        # current_regime describes the last *complete* block; up to
+        # window-1 newer observations may already exist beyond it.
+        "observations_after_current_block": n - len(blocks) * window,
+        "label_changes": label_changes,
+        "longest_label_run_blocks": max(runs) if runs else 0,
+        "mean_label_run_blocks": (len(labels) / len(runs)
+                                  if runs else 0.0),
         "regime_shares": {label: counts[label] / len(labels)
                           for label in _LABELS},
-        "volatility_median_block": vol_median,
-        "volatility_p75_block": vol_p75,
-        "label_rule": "stress/high_vol if block vol >= series p75 "
+        "volatility_median_block": vol_median * scale,
+        "volatility_p75_block": vol_p75 * scale,
+        "label_rule": "stress/high_vol if block vol > series p75 "
                       "(stress when block mean < 0); else trending "
                       "if |trend t| >= 1; else calm (heuristic)",
         "transition_counts": transitions,
         "transition_matrix": transition_matrix,
         "expected_duration_blocks": expected_duration,
         "stationary_distribution": stationary,
-        "cusum": _cusum(values),
+        "stationary_converged": stationary_converged,
+        "stationary_iterations": stationary_iterations,
+        "cusum": cusum,
         "calibrated_regime_model": False,
         "validated_forecast": False,
     }
