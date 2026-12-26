@@ -180,3 +180,55 @@
 .ops-detail{padding:8px 10px;background:#050c18;border-color:#16283f}
 @media(max-width:1200px){.app-shell{grid-template-columns:176px minmax(0,1fr)}}
 @media(max-width:760px){.app-shell{grid-template-columns:1fr}.connection-meta{display:none}}
+
+
+/* Reference dashboard visual pass — presentation only.
+   Keep all metrics and activity bound to verified backend sources. */
+.overview-hero{color:#eaf2ff}
+.overview-grid{align-items:stretch;gap:10px}
+.overview-card{position:relative;min-width:0;background:linear-gradient(155deg,rgba(9,20,38,.98),rgba(4,10,22,.98));border:1px solid #203956;box-shadow:0 8px 24px rgba(0,0,0,.24),inset 0 1px rgba(145,190,255,.035)}
+.overview-card:focus-within{border-color:#2776a8}
+.overview-map{background:radial-gradient(ellipse at 48% 36%,rgba(21,104,159,.17),transparent 52%),linear-gradient(155deg,#07162a,#040b17)}
+.overview-card h3{letter-spacing:.01em}
+.overview-card-head{align-items:center}
+.overview-badge,.virtual-badge{white-space:nowrap}
+.overview-map .world-map-art{box-shadow:inset 0 0 34px rgba(14,165,233,.08)}
+.overview-map .world-map-art img{filter:saturate(1.12) contrast(1.04)}
+.overview-map-stats>div{padding:7px 8px;border:1px solid rgba(58,104,145,.32);border-radius:7px;background:rgba(2,10,22,.5)}
+.overview-map-stats dd{font-size:clamp(14px,1.25vw,18px);letter-spacing:-.025em}
+.overview-portfolio .overview-big{font-size:clamp(25px,2.1vw,34px);letter-spacing:-.04em}
+.overview-chart-slot,.overview-chart-slot>.overview-card{min-width:0}
+.overview-chart-slot .dashboard-chart{max-height:260px}
+.overview-trades,.overview-orderbook,.overview-markets,.overview-trust,.overview-risk{overflow:hidden}
+.overview-provider-list li{align-items:center;min-width:0}
+.overview-provider-list li span{overflow-wrap:anywhere}
+.overview-trades [role=status],.overview-orderbook [role=status],.overview-trust [role=status]{padding:9px;border:1px dashed #29415c;border-radius:7px;background:rgba(3,11,23,.55);color:#91a8c4}
+.overview-risk .dashboard-metrics{gap:9px}
+.overview-risk .dashboard-metrics>div{padding:8px;border-radius:7px;background:rgba(3,11,23,.55);border:1px solid #1b3049}
+.overview-trust .trust-bar{height:9px;border:1px solid #29415c;opacity:.7}
+.overview-hero .dashboard-table{max-width:100%}
+.overview-hero button{transition:background .15s ease,border-color .15s ease,transform .15s ease}
+.overview-hero button:hover:not(:disabled){border-color:#3d91cb;transform:translateY(-1px)}
+.overview-hero :is(button,input,select):focus-visible{outline:2px solid #5bdcff;outline-offset:3px}
+@media(min-width:1400px){
+ .overview-grid{gap:11px}
+ .overview-card{padding:13px 14px}
+ .overview-map{min-height:340px}
+ .overview-portfolio{min-height:340px}
+}
+@media(max-width:1100px){
+ .overview-map-stats{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .overview-card{min-width:0}
+}
+@media(max-width:600px){
+ .overview-grid{gap:9px}
+ .overview-card{padding:11px}
+ .overview-map-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .overview-map .world-map-art img{min-height:130px;object-fit:cover}
+ .overview-card-head{align-items:flex-start}
+ .overview-portfolio .overview-big{font-size:25px}
+}
+@media(prefers-reduced-motion:reduce){
+ .overview-hero button{transition:none}
+ .overview-hero button:hover:not(:disabled){transform:none}
+}
