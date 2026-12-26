@@ -49,15 +49,20 @@ def check_trace(events, max_exposure) -> Dict:
     """
     def result(violations, checked):
         return {"pass": not violations, "violations": violations,
-                "events_checked": checked, "live_execution": False,
+                "events_checked": checked,
+                # An empty trace passes vacuously; label it so the pass
+                # is never read as evidence about a real trace.
+                "vacuous": checked == 0,
+                "live_execution": False,
                 "live_trading_authorized": False}
 
     if not _finite(max_exposure) or max_exposure < 0:
         return result([{"index": -1, "invariant": "parameters",
                         "detail": "max_exposure must be finite and >= 0"}], 0)
-    if not isinstance(events, (list, tuple)):
+    if not isinstance(events, (list, tuple)) or len(events) > 100_000:
         return result([{"index": -1, "invariant": "parameters",
-                        "detail": "events must be a sequence"}], 0)
+                        "detail": "events must be a sequence of at most "
+                                  "100000"}], 0)
 
     violations: List[Dict] = []
 
@@ -68,6 +73,7 @@ def check_trace(events, max_exposure) -> Dict:
     orders: Dict[str, Dict] = {}
     filled_qty: Dict[str, float] = {}
     position_notional: Dict[str, float] = {}
+    ledger_txns: set = set()
     kill_engaged = False
 
     for index, event in enumerate(events):
@@ -86,9 +92,11 @@ def check_trace(events, max_exposure) -> Dict:
 
         elif kind == "order":
             order_id = event.get("id")
-            if not isinstance(order_id, str) or not order_id.strip():
+            if not isinstance(order_id, str) or not order_id.strip() \
+                    or len(order_id) > 128:
                 violate(index, "well_formed", "order.id required")
                 continue
+            order_id = order_id.strip()
             if order_id in orders:
                 violate(index, "idempotency",
                         f"duplicate order id {order_id!r}")
@@ -109,14 +117,18 @@ def check_trace(events, max_exposure) -> Dict:
                 violate(index, "well_formed",
                         "order needs symbol, qty > 0 and price > 0")
                 continue
-            orders[order_id] = {"symbol": symbol, "qty": float(qty),
-                                "price": float(price)}
+            # "AAA" / " aaa " are one exposure bucket; splitting them
+            # would let each bucket pass under the limit separately.
+            orders[order_id] = {"symbol": symbol.strip().upper(),
+                                "qty": float(qty), "price": float(price)}
             filled_qty[order_id] = 0.0
 
         elif kind == "fill":
             order_id = event.get("order_id")
             qty, price, side = event.get("qty"), event.get("price"), \
                 event.get("side")
+            if isinstance(order_id, str):
+                order_id = order_id.strip()
             if not isinstance(order_id, str) or order_id not in orders:
                 violate(index, "known_order",
                         "fill references unknown or future order")
@@ -134,32 +146,55 @@ def check_trace(events, max_exposure) -> Dict:
             signed = float(qty) * float(price) * (1 if side == "buy" else -1)
             position_notional[symbol] = \
                 position_notional.get(symbol, 0.0) + signed
-            exposure = sum(abs(v) for v in position_notional.values())
+            try:
+                exposure = math.fsum(
+                    abs(v) for v in position_notional.values())
+            except OverflowError:
+                exposure = math.inf
             if exposure > max_exposure + _TOL:
                 violate(index, "exposure_limit",
                         f"exposure {exposure} exceeds {max_exposure}")
 
         elif kind == "ledger":
-            entries = event.get("entries")
-            if not isinstance(entries, (list, tuple)) or not entries:
-                violate(index, "ledger_conservation",
-                        "ledger transaction needs entries")
+            txn_id = event.get("txn_id")
+            if not isinstance(txn_id, str) or not txn_id.strip() or len(txn_id) > 128:
+                violate(index, "well_formed", "ledger.txn_id required")
                 continue
-            total, malformed = 0.0, False
+            txn_id = txn_id.strip()
+            if txn_id in ledger_txns:
+                # Replaying a balanced transaction double-counts it
+                # while still summing to zero per copy.
+                violate(index, "idempotency",
+                        f"duplicate ledger txn id {txn_id!r}")
+                continue
+            ledger_txns.add(txn_id)
+            entries = event.get("entries")
+            if not isinstance(entries, (list, tuple)) or not entries or len(entries) > 10_000:
+                violate(index, "ledger_conservation",
+                        "ledger transaction needs 1..10000 entries")
+                continue
+            amounts, malformed = [], False
             for entry in entries:
-                if not isinstance(entry, dict) \
-                        or not isinstance(entry.get("account"), str) \
-                        or not entry["account"].strip() \
-                        or not _finite(entry.get("amount")):
+                if not isinstance(entry, dict) or not isinstance(entry.get("account"), str) or not entry["account"].strip() or len(entry["account"]) > 128 or not _finite(entry.get("amount")):
                     malformed = True
                     break
-                total += float(entry["amount"])
+                amounts.append(float(entry["amount"]))
             if malformed:
                 violate(index, "well_formed",
                         "ledger entries need account and finite amount")
-            elif abs(total) > 1e-6:
-                violate(index, "ledger_conservation",
-                        f"transaction sums to {total}, not zero")
+            else:
+                # fsum is exact under cancellation (1e308 + 1e308 -
+                # 1e308 - 1e308), where naive summation overflowed to
+                # inf and flagged a balanced transaction; tolerance
+                # scales with magnitude for the same reason.
+                try:
+                    total = math.fsum(amounts)
+                    scale = math.fsum(abs(a) for a in amounts)
+                except OverflowError:
+                    total, scale = math.inf, math.inf
+                if abs(total) > 1e-6 + 1e-9 * scale:
+                    violate(index, "ledger_conservation",
+                            f"transaction sums to {total}, not zero")
 
         else:
             violate(index, "well_formed", f"unknown event type {kind!r}")
@@ -171,7 +206,8 @@ def verify_transition_system(initial: Hashable,
                              actions: Sequence[str],
                              step: Callable[[Hashable, str], Hashable],
                              invariant: Callable[[Hashable], bool],
-                             max_depth: int) -> Dict:
+                             max_depth: int,
+                             max_states: int = 100_000) -> Dict:
     """Bounded model checking by BFS over all action sequences.
 
     ``step(state, action)`` returns the next state (return ``state`` itself
@@ -180,20 +216,29 @@ def verify_transition_system(initial: Hashable,
     violation is returned with its full action path as a counterexample.
     Deterministic: actions are explored in the given order.
     """
-    if isinstance(max_depth, bool) or not isinstance(max_depth, int) \
-            or max_depth < 0:
-        raise ValueError("max_depth must be an integer >= 0")
-    if not actions or any(not isinstance(a, str) or not a for a in actions):
-        raise ValueError("actions must be non-empty strings")
+    if isinstance(max_depth, bool) or not isinstance(max_depth, int) or not 0 <= max_depth <= 64:
+        raise ValueError("max_depth must be an integer in [0, 64]")
+    if isinstance(max_states, bool) or not isinstance(max_states, int) or not 1 <= max_states <= 1_000_000:
+        raise ValueError("max_states must be an integer in [1, 1000000]")
+    # A bare string is a sequence of one-letter "actions"; refuse it.
+    if not isinstance(actions, (list, tuple)) or not actions or len(actions) > 64 or any(not isinstance(a, str) or not a or len(a) > 128 for a in actions):
+        raise ValueError("actions must be 1..64 non-empty strings")
     if len(set(actions)) != len(actions):
         raise ValueError("actions must be unique")
+    try:
+        hash(initial)
+    except TypeError:
+        raise ValueError("initial state must be hashable") from None
 
     seen = {initial}
     queue = deque([(initial, ())])
     transitions = 0
     while queue:
         state, path = queue.popleft()
-        if not invariant(state):
+        verdict = invariant(state)
+        if not isinstance(verdict, bool):
+            raise ValueError("invariant must return a bool")
+        if not verdict:
             return {"pass": False, "states_checked": len(seen),
                     "transitions": transitions,
                     "counterexample": list(path),
@@ -205,12 +250,24 @@ def verify_transition_system(initial: Hashable,
         for action in actions:
             nxt = step(state, action)
             transitions += 1
-            if nxt not in seen:
+            try:
+                known = nxt in seen
+            except TypeError:
+                raise ValueError(
+                    "step must return a hashable state") from None
+            if not known:
+                if len(seen) >= max_states:
+                    # Budget exhausted is inconclusive, never a pass:
+                    # unexplored states could hold the counterexample.
+                    raise ValueError(
+                        "state_space_budget_exceeded: exploration "
+                        "incomplete, no verdict")
                 seen.add(nxt)
                 queue.append((nxt, path + (action,)))
     return {"pass": True, "states_checked": len(seen),
             "transitions": transitions, "counterexample": None,
-            "max_depth": max_depth, "live_execution": False,
+            "max_depth": max_depth, "vacuous": max_depth == 0,
+            "live_execution": False,
             "live_trading_authorized": False}
 
 
@@ -222,10 +279,8 @@ def paper_order_system(max_exposure_units: int):
     attempt is always blocked (``live`` can never become True).  Returns
     ``(initial, actions, step, invariant)`` for ``verify_transition_system``.
     """
-    if isinstance(max_exposure_units, bool) \
-            or not isinstance(max_exposure_units, int) \
-            or max_exposure_units < 0:
-        raise ValueError("max_exposure_units must be an integer >= 0")
+    if isinstance(max_exposure_units, bool) or not isinstance(max_exposure_units, int) or not 0 <= max_exposure_units <= 1000:
+        raise ValueError("max_exposure_units must be an integer in [0, 1000]")
     initial: Tuple[int, bool, bool] = (0, False, False)
     actions = ("buy", "sell", "engage_kill", "disengage_kill",
                "attempt_live_order")

@@ -24,9 +24,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._systems_f_common import PAPER_ONLY, finite, integer, name, strict
+from ._systems_f_common import PAPER_ONLY, integer, name, strict
+from ._systems_f_common import finite as _finite_raw
 
 SYSTEM_ID = 58
+
+
+def finite(value, field):
+    try:
+        return _finite_raw(value, field)
+    except OverflowError:  # huge int is invalid input, never a crash
+        raise ValueError(f"{field} must be a finite number") from None
 _OPERATORS = ("eq", "ne", "lt", "le", "gt", "ge")
 _KINDS = ("always", "never", "eventually_within", "response_within",
           "monotonic")
@@ -65,7 +73,10 @@ def _holds(state: dict, predicate: tuple[str, str, Any]) -> bool | None:
         return (actual == value) if operator == "eq" else (actual != value)
     if isinstance(actual, bool) or not isinstance(actual, (int, float)):
         return None
-    actual = float(actual)
+    try:
+        actual = float(actual)
+    except OverflowError:
+        return None
     return {"eq": actual == value, "ne": actual != value,
             "lt": actual < value, "le": actual <= value,
             "gt": actual > value, "ge": actual >= value}[operator]
@@ -86,7 +97,8 @@ def _check(trace: list[dict], spec: dict) -> dict[str, Any]:
             bad = [i for i, j in enumerate(judgements) if j is not False]
             return {**base, "pass": not bad,
                     "first_counterexample_index": bad[0] if bad else None}
-        steps = integer(spec["steps"], "property.steps", minimum=0)
+        steps = integer(spec["steps"], "property.steps", minimum=0,
+                        maximum=10_000)
         hits = [i for i, j in enumerate(judgements) if j is True]
         passed = bool(hits) and hits[0] <= steps
         return {**base, "pass": passed, "steps": steps,
@@ -96,7 +108,8 @@ def _check(trace: list[dict], spec: dict) -> dict[str, Any]:
     if kind == "response_within":
         trigger = _predicate(spec["trigger"], "property.trigger")
         response = _predicate(spec["response"], "property.response")
-        steps = integer(spec["steps"], "property.steps", minimum=1)
+        steps = integer(spec["steps"], "property.steps", minimum=1,
+                        maximum=10_000)
         triggers = [i for i, s in enumerate(trace)
                     if _holds(s, trigger) is True]
         unjudgeable = [i for i, s in enumerate(trace)
@@ -122,6 +135,11 @@ def _check(trace: list[dict], spec: dict) -> dict[str, Any]:
     if direction not in ("nondecreasing", "nonincreasing"):
         raise ValueError(
             "property.direction must be nondecreasing/nonincreasing")
+    if len(trace) < 2:
+        # One state cannot evidence monotonicity: vacuous, not a pass
+        # (same honesty rule as a response trigger that never fires).
+        return {**base, "pass": False, "vacuous": True,
+                "direction": direction}
     values: list[float] = []
     for i, state in enumerate(trace):
         raw = state.get(state_field)
@@ -155,11 +173,15 @@ def evaluate_invariant_spec(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(trace, list) or not 1 <= len(trace) <= 10_000:
         raise ValueError("trace must be a list of 1..10000 states")
     for i, state in enumerate(trace):
-        if not isinstance(state, dict) or not state:
-            raise ValueError(f"trace[{i}] must be a non-empty object")
+        if not isinstance(state, dict) or not state or len(state) > 128:
+            raise ValueError(
+                f"trace[{i}] must be a non-empty object of at most 128 fields")
         for key, value in state.items():
             name(key, f"trace[{i}] key")
-            if not isinstance(value, (bool, str)):
+            if isinstance(value, str):
+                if len(value) > 512:
+                    raise ValueError(f"trace[{i}].{key} string too long")
+            elif not isinstance(value, bool):
                 finite(value, f"trace[{i}].{key}")
     properties = payload["properties"]
     if not isinstance(properties, list) \
@@ -177,9 +199,9 @@ def evaluate_invariant_spec(payload: dict[str, Any]) -> dict[str, Any]:
         required, optional = _SPEC_KEYS[kind]
         strict(spec, required, optional)
         spec_id = name(spec["id"], f"properties[{i}].id")
-        if spec_id in seen:
+        if spec_id.casefold() in seen:
             raise ValueError(f"duplicate property id {spec_id!r}")
-        seen.add(spec_id)
+        seen.add(spec_id.casefold())
         results.append(_check(trace, {**spec, "id": spec_id}))
 
     violated = [r for r in results if not r["pass"] and not r["vacuous"]]

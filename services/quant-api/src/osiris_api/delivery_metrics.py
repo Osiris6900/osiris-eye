@@ -84,6 +84,13 @@ def _ledger_section(ledger: Any, now: int) -> dict[str, Any]:
         ages.append(max(0, now - created))
     section["outstanding_examined"] = len(rows)
     section["oldest_outstanding_age_seconds"] = max(ages) if ages else None
+    # Clock-skewed future rows clamp to age 0 above; count them so the
+    # clamp is visible instead of silently reading as "just created".
+    section["future_dated_outstanding"] = sum(
+        1 for row in rows if row["created_at"] > now)
+    # The examined set is capped; at the cap the oldest age is a lower
+    # bound over an unknown remainder, and must be labelled as such.
+    section["outstanding_examined_limit_reached"] = len(rows) >= 1000
     return section
 
 
@@ -150,8 +157,41 @@ def evaluate_operational_alerts(
     _require_threshold(dead_letter_threshold, "dead_letter")
     _require_threshold(quarantine_threshold, "quarantine")
     _require_threshold(outbox_pending_threshold, "outbox_pending")
+    # A hand-assembled or corrupted report must fail closed: missing
+    # sections raised KeyError, and NaN/negative/string metrics compared
+    # False against every threshold, reporting "no alerts" (fail-open).
+    def _section(key):
+        section = report.get(key)
+        if not isinstance(section, dict) \
+                or not isinstance(section.get("configured"), bool):
+            raise ValueError("invalid_metrics_report")
+        return section
+
+    def _metric(section, key):
+        value = section.get(key)
+        if type(value) is not int or value < 0:
+            raise ValueError("invalid_metrics_report")
+        return value
+
     alerts = []
-    outbox = report["outbox"]
+    outbox = _section("outbox")
+    if outbox.get("configured"):
+        _metric(outbox, "pending")
+        _metric(outbox, "quarantined")
+    ledger_check = _section("receipt_ledger")
+    if ledger_check.get("configured"):
+        _metric(ledger_check, "unconfirmed")
+        age_check = ledger_check.get("oldest_outstanding_age_seconds")
+        if age_check is not None and (type(age_check) is not int
+                                      or age_check < 0):
+            raise ValueError("invalid_metrics_report")
+    scheduler_check = _section("retry_scheduler")
+    if scheduler_check.get("configured") \
+            and scheduler_check.get("enabled") is True:
+        _metric(scheduler_check, "dead_letter")
+    elif scheduler_check.get("configured") \
+            and scheduler_check.get("enabled") is not False:
+        raise ValueError("invalid_metrics_report")
     if outbox.get("configured"):
         if outbox["pending"] > outbox_pending_threshold:
             alerts.append({
@@ -171,7 +211,7 @@ def evaluate_operational_alerts(
                 "detail": "quarantined rows are terminal until an operator "
                           "reviews the recorded rejection reasons",
             })
-    ledger = report["receipt_ledger"]
+    ledger = ledger_check
     if ledger.get("configured"):
         age = ledger.get("oldest_outstanding_age_seconds")
         if age is not None and age > pending_receipt_age_seconds:
@@ -193,7 +233,7 @@ def evaluate_operational_alerts(
                 "detail": "receipt wait expired; the outcome is unknown, not "
                           "lost, and never a reason to mint a new envelope",
             })
-    scheduler = report["retry_scheduler"]
+    scheduler = scheduler_check
     if scheduler.get("configured") and scheduler.get("enabled"):
         if scheduler["dead_letter"] > dead_letter_threshold:
             alerts.append({

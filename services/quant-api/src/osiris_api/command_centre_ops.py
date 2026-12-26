@@ -76,10 +76,12 @@ def evaluate_command_centre_ops(payload: dict[str, Any]) -> dict[str, Any]:
     triaged: list[dict[str, Any]] = []
     groups: dict[tuple[str, str], int] = {}
     resolved = 0
+    resolved_sla_breaches = 0
+    resolved_without_timestamp = 0
     for i, raw in enumerate(raw_incidents):
         strict(raw, {"id", "component", "severity", "status",
                      "opened_at_epoch_s"},
-               {"acknowledged_at_epoch_s"})
+               {"acknowledged_at_epoch_s", "resolved_at_epoch_s"})
         incident_id = name(raw["id"], f"incidents[{i}].id")
         # "INC-1"/"inc-1" are one incident record.
         if incident_id.casefold() in seen_ids:
@@ -113,9 +115,25 @@ def evaluate_command_centre_ops(payload: dict[str, Any]) -> dict[str, Any]:
         if status == "open" and acked_at is not None:
             raise ValueError(
                 f"incidents[{i}] open but carries an acknowledgement")
+        resolved_raw = raw.get("resolved_at_epoch_s")
         if status == "resolved":
             resolved += 1
+            if resolved_raw is None:
+                # No resolution instant: resolution SLA is unknown, and
+                # is counted as such rather than assumed met.
+                resolved_without_timestamp += 1
+            else:
+                resolved_at = finite(
+                    resolved_raw, f"incidents[{i}].resolved_at_epoch_s")
+                if not opened <= resolved_at <= now:
+                    raise ValueError(
+                        f"incidents[{i}] resolution outside [opened_at, now]")
+                if resolved_at - opened > sla[severity]:
+                    resolved_sla_breaches += 1
             continue
+        if resolved_raw is not None:
+            raise ValueError(
+                f"incidents[{i}] not resolved but carries a resolution time")
         age = now - opened
         ratio = age / sla[severity]
         if ratio != ratio or ratio in (float("inf"), float("-inf")):
@@ -181,6 +199,13 @@ def evaluate_command_centre_ops(payload: dict[str, Any]) -> dict[str, Any]:
         "sla_breach_count": sum(r["sla_breached"] for r in triaged),
         "ack_breach_count": sum(r["ack_breached"] and not r["acknowledged"]
                                 for r in triaged),
+        # Acknowledged-but-late is a distinct fact from still-unacked:
+        # it must not vanish from the report just because someone
+        # eventually acknowledged.
+        "ack_late_count": sum(r["ack_breached"] and r["acknowledged"]
+                              for r in triaged),
+        "resolved_sla_breach_count": resolved_sla_breaches,
+        "resolved_without_timestamp_count": resolved_without_timestamp,
         "max_escalation_level": max(
             (r["escalation_level"] for r in triaged), default=0),
         "total_triage_score": sum(r["triage_score"] for r in triaged),

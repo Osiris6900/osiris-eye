@@ -36,8 +36,9 @@ def generate(scenario: str, *, seed: int = 7, ticks: int = 40,
         raise ValueError(f"scenario must be one of {SCENARIOS}")
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise ValueError("seed must be an integer")
-    if isinstance(ticks, bool) or not isinstance(ticks, int) or ticks < 4:
-        raise ValueError("ticks must be an integer >= 4")
+    if isinstance(ticks, bool) or not isinstance(ticks, int) \
+            or not 4 <= ticks <= 100_000:
+        raise ValueError("ticks must be an integer in [4, 100000]")
     if isinstance(base_price, bool) \
             or not isinstance(base_price, (int, float)) \
             or not _finite(base_price) or base_price <= 0:
@@ -76,6 +77,9 @@ def generate(scenario: str, *, seed: int = 7, ticks: int = 40,
             elif scenario == "flash_spike" and seq == half:
                 shown = price * 1.20
                 bid, ask = shown * 0.9995, shown * 1.0005
+        if not all(_finite(v) and v > 0 for v in (bid, ask, shown)):
+            raise ValueError(
+                "base_price leads to non-finite synthetic prices")
         out.append({"seq": seq, "t": t, "arrival_t": arrival_t,
                     "bid": bid, "ask": ask,
                     "last": shown, "source": "synthetic",
@@ -96,17 +100,20 @@ def evaluate_gate(ticks, *, max_age_seconds=5.0, max_spread_bps=100.0,
     frozen feed ages out even though its event time never moves; event
     times ahead of arrival beyond the same allowance are rejected too.
     """
-    for name, value in (("max_age_seconds", max_age_seconds),
-                        ("max_spread_bps", max_spread_bps),
-                        ("max_jump_fraction", max_jump_fraction)):
+    # Thresholds are policy, but an astronomically large finite value
+    # silently disables the gate exactly like inf would; cap each at a
+    # bound beyond any legitimate calibration.
+    for name, value, cap in (("max_age_seconds", max_age_seconds, 604_800.0),
+                             ("max_spread_bps", max_spread_bps, 100_000.0),
+                             ("max_jump_fraction", max_jump_fraction, 100.0)):
         if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                or not _finite(value) or value < 0:
-            raise ValueError(f"{name} must be finite and >= 0")
-    if not isinstance(ticks, (list, tuple)):
-        raise ValueError("ticks must be a sequence")
+                or not _finite(value) or not 0 <= value <= cap:
+            raise ValueError(f"{name} must be finite and in [0, {cap:g}]")
+    if not isinstance(ticks, (list, tuple)) or len(ticks) > 100_000:
+        raise ValueError("ticks must be a sequence of at most 100000")
 
     verdicts, reasons = [], {}
-    last_accepted_price, last_seq = None, None
+    last_accepted_price, last_seq, last_t = None, None, None
     accepted = 0
     for tick in ticks:
         reason = None
@@ -121,13 +128,22 @@ def evaluate_gate(ticks, *, max_age_seconds=5.0, max_spread_bps=100.0,
                           and not isinstance(v, bool) and _finite(v)
                           for v in (bid, ask, last, t, arrival))
             if not numeric or bid <= 0 or ask <= 0 or last <= 0 \
-                    or not isinstance(seq, int) or isinstance(seq, bool):
+                    or t < 0 or arrival < 0 \
+                    or not isinstance(seq, int) or isinstance(seq, bool) \
+                    or seq < 0:
                 reason = "malformed"
             elif last_seq is not None and seq <= last_seq:
                 reason = "out_of_order"
+            elif last_t is not None and t < last_t:
+                # Event time running backwards with a fresh seq is a
+                # replay/reordering artifact, not a live tick.
+                reason = "out_of_order_time"
             elif bid > ask:
                 reason = "crossed_book"
-            elif (ask - bid) / ((ask + bid) / 2.0) * 10_000 > max_spread_bps:
+            elif 20_000.0 * (1.0 - bid / ask) / (1.0 + bid / ask) \
+                    > max_spread_bps:
+                # Ratio form: (ask-bid)/mid overflows to NaN for huge
+                # finite quotes and NaN comparisons accepted the tick.
                 reason = "spread_too_wide"
             elif arrival - t > max_age_seconds:
                 reason = "stale"
@@ -138,6 +154,10 @@ def evaluate_gate(ticks, *, max_age_seconds=5.0, max_spread_bps=100.0,
                 reason = "price_jump"
             if isinstance(seq, int) and not isinstance(seq, bool):
                 last_seq = seq if last_seq is None else max(last_seq, seq)
+            if reason is None:
+                # Only accepted ticks move the event-time reference, so
+                # a rejected artifact cannot poison later verdicts.
+                last_t = t if last_t is None else max(last_t, t)
             if reason is None:
                 accepted += 1
                 last_accepted_price = float(last)

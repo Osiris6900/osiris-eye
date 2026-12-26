@@ -279,6 +279,8 @@ class AuditLog:
     compliance store."""
 
     def __init__(self, maxlen: int = 1000) -> None:
+        if type(maxlen) is not int or not 1 <= maxlen <= 100_000:
+            raise ValueError("audit_maxlen_invalid")
         self._entries: deque[dict[str, Any]] = deque(maxlen=maxlen)
 
     def record(
@@ -292,22 +294,32 @@ class AuditLog:
     ) -> dict[str, Any]:
         if decision not in {"allow", "deny"}:
             raise ValueError("audit_decision_invalid")
+        for field, value in (("role", role), ("action", action)):
+            if not isinstance(value, str) or not value.strip() \
+                    or len(value) > 128:
+                raise ValueError(f"audit_{field}_invalid")
         stamp = now or datetime.now(timezone.utc)
+        if not isinstance(stamp, datetime) or stamp.tzinfo is None:
+            # A naive stamp would be read as server-local time and the
+            # audit trail would silently record the wrong instant.
+            raise ValueError("audit_timestamp_invalid")
         entry = {
             "schema": AUDIT_SCHEMA,
             "recorded_at": stamp.astimezone(timezone.utc).isoformat(),
-            "role": str(role),
-            "action": str(action),
+            "role": role.strip(),
+            "action": action.strip(),
             "decision": decision,
             "detail": str(detail)[:200],
         }
         self._entries.append(entry)
-        return entry
+        # Copy on the way out: a caller mutating the returned dict must
+        # not rewrite the stored audit record (erase_audit by alias).
+        return dict(entry)
 
     def recent(self, limit: int = 100) -> list[dict[str, Any]]:
         if type(limit) is not int or not 1 <= limit <= 1000:
             raise ValueError("audit_limit_invalid")
-        return list(self._entries)[-limit:]
+        return [dict(entry) for entry in list(self._entries)[-limit:]]
 
     def clear(self) -> None:
         self._entries.clear()
@@ -343,20 +355,34 @@ def scan_payload(
     payload is safe to return."""
     secrets = [s for s in secret_values if isinstance(s, str) and len(s) >= _MIN_REDACTION_LENGTH]
     violations: list[str] = []
-    if isinstance(payload, Mapping):
-        for key, value in payload.items():
-            key_text = str(key)
-            lowered = key_text.lower()
-            child = f"{_path}.{key_text}"
-            if any(marker in lowered for marker in SECRET_KEY_MARKERS):
-                violations.append(child)
-            violations.extend(scan_payload(value, secrets, _path=child))
-    elif isinstance(payload, (list, tuple)):
-        for index, value in enumerate(payload):
-            violations.extend(scan_payload(value, secrets, _path=f"{_path}[{index}]"))
-    elif isinstance(payload, str):
-        if any(secret in payload for secret in secrets):
-            violations.append(_path)
+    # Iterative walk with a depth cap: a deeply nested payload must fail
+    # closed (reported as a violation), never crash the admin response
+    # path with RecursionError or slip past unscanned.
+    stack: list[tuple[Any, str, int]] = [(payload, _path, 0)]
+    while stack:
+        node, path, depth = stack.pop()
+        if depth > 100:
+            violations.append(f"{path}.__depth_exceeded__")
+            continue
+        if isinstance(node, Mapping):
+            for key, value in node.items():
+                key_text = str(key)
+                lowered = key_text.lower()
+                child = f"{path}.{key_text}"
+                if any(marker in lowered for marker in SECRET_KEY_MARKERS) \
+                        or any(secret in key_text for secret in secrets):
+                    violations.append(child)
+                stack.append((value, child, depth + 1))
+        elif isinstance(node, (list, tuple, set, frozenset)):
+            for index, value in enumerate(node):
+                stack.append((value, f"{path}[{index}]", depth + 1))
+        elif isinstance(node, (bytes, bytearray)):
+            text = bytes(node).decode("utf-8", errors="ignore")
+            if any(secret in text for secret in secrets):
+                violations.append(path)
+        elif isinstance(node, str):
+            if any(secret in node for secret in secrets):
+                violations.append(path)
     return violations
 
 
@@ -366,8 +392,14 @@ def scan_payload(
 ALERT_SCHEMA = "osiris.admin_alert.v1"
 
 
+_SEVERITY_RANK = {"info": 0, "warning": 1, "critical": 2}
+
+
 class AlertsRegistry:
-    def __init__(self) -> None:
+    def __init__(self, max_alerts: int = 1000) -> None:
+        if type(max_alerts) is not int or not 1 <= max_alerts <= 100_000:
+            raise ValueError("alert_registry_capacity_invalid")
+        self._max_alerts = max_alerts
         self._alerts: dict[str, dict[str, Any]] = {}
 
     def raise_alert(
@@ -381,19 +413,51 @@ class AlertsRegistry:
     ) -> dict[str, Any]:
         if severity not in {"info", "warning", "critical"}:
             raise ValueError("alert_severity_invalid")
+        for field, value in (("kind", kind), ("key", key)):
+            if not isinstance(value, str) or not value.strip() \
+                    or len(value) > 128:
+                raise ValueError(f"alert_{field}_invalid")
+        kind, key = kind.strip(), key.strip()
+        stamp_dt = now or datetime.now(timezone.utc)
+        if not isinstance(stamp_dt, datetime) or stamp_dt.tzinfo is None:
+            raise ValueError("alert_timestamp_invalid")
+        stamp = stamp_dt.astimezone(timezone.utc).isoformat()
         alert_id = f"{kind}:{key}"
         existing = self._alerts.get(alert_id)
+        if existing is not None and (existing["kind"] != kind
+                                     or existing.get("key") != key):
+            # ("a:b", "c") and ("a", "b:c") mint the same id; the second
+            # alert must not silently alias (and be swallowed by) the first.
+            raise ValueError("alert_id_collision")
         if existing is not None and existing["status"] == "active":
+            if _SEVERITY_RANK[severity] > _SEVERITY_RANK[existing["severity"]]:
+                # Idempotent re-raise must not suppress escalation: a
+                # critical re-raise of a warning alert upgrades it.
+                existing["severity"] = severity
+                existing["message"] = str(message)[:300]
+                existing["escalated_at"] = stamp
+                existing["escalation_count"] = \
+                    existing.get("escalation_count", 0) + 1
             return existing
-        stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+        if existing is None and len(self._alerts) >= self._max_alerts:
+            # Bounded registry: evict the oldest acknowledged alert; if
+            # every slot is active, fail closed instead of dropping one.
+            acked = [aid for aid, a in self._alerts.items()
+                     if a["status"] != "active"]
+            if not acked:
+                raise ValueError("alert_registry_full")
+            del self._alerts[acked[0]]
         alert = {
             "schema": ALERT_SCHEMA,
             "alert_id": alert_id,
-            "kind": str(kind),
+            "kind": kind,
+            "key": key,
             "severity": severity,
             "message": str(message)[:300],
             "status": "active",
             "raised_at": stamp,
+            "escalated_at": None,
+            "escalation_count": 0,
             "acknowledged_at": None,
             "acknowledged_by": None,
         }
@@ -401,21 +465,25 @@ class AlertsRegistry:
         return alert
 
     def ack(self, alert_id: str, role: str, *, now: datetime | None = None) -> dict[str, Any] | None:
+        if not isinstance(role, str) or not role.strip() or len(role) > 128:
+            raise ValueError("alert_ack_role_invalid")
+        stamp = now or datetime.now(timezone.utc)
+        if not isinstance(stamp, datetime) or stamp.tzinfo is None:
+            raise ValueError("alert_timestamp_invalid")
         alert = self._alerts.get(str(alert_id))
         if alert is None or alert["status"] != "active":
             return None
         alert["status"] = "acknowledged"
-        alert["acknowledged_at"] = (now or datetime.now(timezone.utc)).astimezone(
-            timezone.utc
-        ).isoformat()
-        alert["acknowledged_by"] = str(role)
-        return alert
+        alert["acknowledged_at"] = stamp.astimezone(timezone.utc).isoformat()
+        alert["acknowledged_by"] = role.strip()
+        return dict(alert)
 
     def active(self) -> list[dict[str, Any]]:
-        return [a for a in self._alerts.values() if a["status"] == "active"]
+        return [dict(a) for a in self._alerts.values()
+                if a["status"] == "active"]
 
     def all(self) -> list[dict[str, Any]]:
-        return list(self._alerts.values())
+        return [dict(a) for a in self._alerts.values()]
 
     def clear(self) -> None:
         self._alerts.clear()

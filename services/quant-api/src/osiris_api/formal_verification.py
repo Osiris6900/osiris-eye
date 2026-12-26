@@ -145,7 +145,8 @@ def _model_result(passed, invariant, counterexample, state, states,
             "counterexample": counterexample,
             "violating_state": list(state) if state is not None else None,
             "states_checked": states, "transitions_checked": transitions,
-            "max_depth": max_depth, "unbounded_proof": False,
+            "max_depth": max_depth, "vacuous": max_depth == 0,
+            "unbounded_proof": False,
             "paper_only": True, "live_trading_authorized": False}
 
 
