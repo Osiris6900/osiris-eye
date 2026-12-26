@@ -12,6 +12,7 @@ and verdict thresholds are uncalibrated heuristics.  Paper/research
 only; nothing here routes or simulates a live order.
 """
 import math
+from fractions import Fraction
 from typing import Dict, List
 
 MAX_LEVELS = 500
@@ -64,25 +65,50 @@ def _imbalance(bid_depth, ask_depth):
     return (bid - ask) / (bid + ask)
 
 
+def _concentration(levels):
+    """Depth shares/HHI, scaled so huge quantities cannot overflow.
+
+    Total-depth imbalance can be gamed by one enormous far-away level;
+    concentration says how much of the displayed depth sits at the top
+    of the book versus spread across levels.
+    """
+    scale = max(q for _, q in levels)
+    scaled = [q / scale for _, q in levels]
+    total = sum(scaled)
+    shares = [q / total for q in scaled]
+    return {
+        "top_level_share": shares[0],
+        "top_3_levels_share": sum(shares[:3]),
+        "depth_hhi": sum(s * s for s in shares),
+    }
+
+
 def _walk(levels, quantity):
-    """VWAP to take ``quantity`` from ``levels``; None fields if short."""
-    remaining, cost, filled = quantity, 0.0, 0.0
+    """VWAP to take ``quantity`` from ``levels``; None fields if short.
+
+    Exact rational accumulation: float cost/filled rounding made the
+    VWAP of a large walk drift outside the [best, worst] price range
+    it must lie in, and filled/unfilled could disagree with the
+    requested quantity by rounding.
+    """
+    remaining = Fraction(quantity)
+    cost, filled = Fraction(0), Fraction(0)
     levels_used = 0
     for price, available in levels:
         if remaining <= 0:
             break
-        take = min(available, remaining)
-        cost += take * price
+        take = min(Fraction(available), remaining)
+        cost += take * Fraction(price)
         filled += take
         remaining -= take
         levels_used += 1
     return {
         "requested_quantity": quantity,
-        "filled_quantity": filled,
-        "unfilled_quantity": quantity - filled,
+        "filled_quantity": float(filled),
+        "unfilled_quantity": float(remaining),
         "fully_filled": remaining == 0,
         "levels_used": levels_used,
-        "vwap": cost / filled if filled else None,
+        "vwap": float(cost / filled) if filled else None,
         "worst_price": levels[levels_used - 1][0] if levels_used else None,
     }
 
@@ -143,6 +169,16 @@ def evaluate_order_book(bids, asks, *, trade_quantity=None) -> Dict:
         "bid_depth_value": bid_depth_value,
         "ask_depth_value": ask_depth_value,
         "depth_bands": bands,
+        # Imbalance inside the widest near-touch band, beside the
+        # whole-book figure: far-away depth must not mask a thin touch.
+        "near_touch_band_bps": _BANDS_BPS[-1],
+        "near_touch_depth_imbalance": (
+            _imbalance(bands[-1]["bid_quantity"],
+                       bands[-1]["ask_quantity"])
+            if bands[-1]["bid_quantity"] or bands[-1]["ask_quantity"]
+            else None),
+        "bid_depth_concentration": _concentration(bid_levels),
+        "ask_depth_concentration": _concentration(ask_levels),
         "displayed_depth_only": True,
         "licensed_l2_l3_book": False,
         "thresholds_calibrated": False,

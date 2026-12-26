@@ -19,6 +19,8 @@ modelled, and completion of a POV schedule in reality depends on
 realised volume.  Paper/research only.
 """
 import math
+from decimal import Decimal
+from fractions import Fraction
 from typing import Dict, List
 
 MAX_INTERVALS = 10_000
@@ -46,16 +48,37 @@ def _rate(value, label):
     return number
 
 
-def _largest_remainder(total: int, weights: List[float]) -> List[int]:
+def _largest_remainder(total: int, weights: List[int]) -> List[int]:
+    """Exact integer largest-remainder allocation.
+
+    Float shares lose the fractional ordering once total/weights reach
+    ~1e15 (float spacing there exceeds the remainder gaps), so slices
+    could land a unit away from the schedule's own definition.
+    Remainders share one denominator, so comparing integer remainders
+    compares the exact fractions.
+    """
     weight_sum = sum(weights)
-    exact = [total * w / weight_sum for w in weights]
-    slices = [math.floor(x) for x in exact]
+    slices, remainders = [], []
+    for weight in weights:
+        share, remainder = divmod(total * weight, weight_sum)
+        slices.append(share)
+        remainders.append(remainder)
     leftover = total - sum(slices)
     order = sorted(range(len(weights)),
-                   key=lambda i: (-(exact[i] - slices[i]), i))
+                   key=lambda i: (-remainders[i], i))
     for i in order[:leftover]:
         slices[i] += 1
     return slices
+
+
+def _rate_fraction(rate: float) -> Fraction:
+    """Participation rate as the decimal the caller wrote.
+
+    ``0.29 * 100`` is 28.999... in binary float, so a POV slice capped
+    at 29% of 100 units silently took 28; the JSON number 0.29 means
+    29/100 to every caller who typed it.
+    """
+    return Fraction(Decimal(str(rate)))
 
 
 def plan_execution_schedule(total_quantity, interval_volumes, *,
@@ -82,16 +105,17 @@ def plan_execution_schedule(total_quantity, interval_volumes, *,
     if strategy == "vwap" and sum(volumes) == 0:
         raise ValueError("vwap needs at least one positive interval volume")
 
+    rate_fraction = (_rate_fraction(max_participation_rate)
+                     if max_participation_rate is not None else None)
     if strategy == "twap":
-        quantities = _largest_remainder(total, [1.0] * len(volumes))
+        quantities = _largest_remainder(total, [1] * len(volumes))
     elif strategy == "vwap":
-        quantities = _largest_remainder(
-            total, [float(v) for v in volumes])
+        quantities = _largest_remainder(total, volumes)
     else:  # pov: fixed participation, may not complete
         quantities, remaining = [], total
         for volume in volumes:
-            take = min(remaining,
-                       math.floor(max_participation_rate * volume))
+            cap = rate_fraction * volume
+            take = min(remaining, cap.numerator // cap.denominator)
             quantities.append(take)
             remaining -= take
 
@@ -101,10 +125,9 @@ def plan_execution_schedule(total_quantity, interval_volumes, *,
         cumulative += quantity
         participation = quantity / volume if volume else None
         breach = bool(
-            max_participation_rate is not None
-            and (participation is None and quantity > 0
-                 or participation is not None
-                 and participation > max_participation_rate))
+            rate_fraction is not None and quantity > 0
+            and (not volume
+                 or Fraction(quantity, volume) > rate_fraction))
         breaches += breach
         slices.append({
             "interval": i,
@@ -116,6 +139,8 @@ def plan_execution_schedule(total_quantity, interval_volumes, *,
             "cumulative_fraction": cumulative / total,
         })
     scheduled = sum(quantities)
+    observed = [s["participation_rate"] for s in slices
+                if s["participation_rate"] is not None]
     return {
         "system": 10,
         "strategy": strategy,
@@ -127,6 +152,18 @@ def plan_execution_schedule(total_quantity, interval_volumes, *,
         "active_intervals": sum(1 for q in quantities if q > 0),
         "participation_cap_breaches": breaches,
         "max_participation_rate": max_participation_rate,
+        # Schedule-shape diagnostics: a TWAP slice landing in a
+        # zero-expected-volume interval, or one interval carrying the
+        # whole parent, is visible without scanning every slice.
+        "max_observed_participation_rate": max(observed, default=None),
+        "slices_in_zero_volume_intervals": sum(
+            1 for q, v in zip(quantities, volumes) if q > 0 and not v),
+        "schedule_concentration_hhi": (
+            sum((q / scheduled) ** 2 for q in quantities)
+            if scheduled else None),
+        "completion_interval": next(
+            (s["interval"] for s in slices
+             if s["cumulative_quantity"] == total), None),
         "slices": slices,
         "expected_volumes_are_caller_assertions": True,
         "market_impact_modelled": False,

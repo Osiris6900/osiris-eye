@@ -111,16 +111,25 @@ def run_portfolio_backtest(
     previous = {asset: 0.0 for asset in assets}
     for t in range(1, len(clean_returns)):
         weights = clean_weights[t - 1]
+        # Turnover is measured against the drifted holdings, not the
+        # previous target: after asset A doubles, a constant 50/50
+        # target still trades a third of the book to rebalance, and
+        # charging zero for that understated costs.
         turnover = sum(abs(weights[a] - previous[a]) for a in assets)
         cost = turnover * all_in_bps / 10_000.0
         gross_return = sum(weights[a] * clean_returns[t][a] for a in assets)
         net_return = gross_return - cost
-        if not isfinite(net_return) or net_return <= -1:
+        if not isfinite(net_return) or net_return <= -1 \
+                or not isfinite(turnover) or not isfinite(cost):
             raise ValueError("net portfolio return must be finite and greater than -100%")
         portfolio_returns.append(net_return)
         turnovers.append(turnover)
         costs.append(cost)
-        previous = weights
+        growth = 1.0 + net_return
+        previous = {a: weights[a] * (1.0 + clean_returns[t][a]) / growth
+                    for a in assets}
+        if not all(isfinite(v) for v in previous.values()):
+            raise ValueError("drifted portfolio weights overflowed finite range")
 
     equity_curve = [initial_capital]
     peak = initial_capital
@@ -147,6 +156,12 @@ def run_portfolio_backtest(
                (total_return, cagr, volatility, sharpe, max_drawdown,
                 sum(turnovers), sum(costs))):
         raise ValueError("backtest metrics overflowed finite range")
+    # Holdings are still open at the end; closing the drifted book
+    # costs turnover the headline return never charged.
+    liquidation_turnover = sum(abs(v) for v in previous.values())
+    liquidation_cost = liquidation_turnover * all_in_bps / 10_000.0
+    if not isfinite(liquidation_turnover) or not isfinite(liquidation_cost):
+        raise ValueError("backtest metrics overflowed finite range")
     return {
         "periods": len(portfolio_returns),
         "assets": sorted(assets),
@@ -162,7 +177,17 @@ def run_portfolio_backtest(
         "max_drawdown": max_drawdown,
         "total_turnover": sum(turnovers),
         "average_turnover": mean(turnovers),
+        "turnover_basis": "target_vs_drifted_holdings",
         "total_cost_return_fraction": sum(costs),
+        "open_gross_exposure_at_end": liquidation_turnover,
+        "final_liquidation_cost_fraction": liquidation_cost,
+        "final_liquidation_cost_included_in_total_return": False,
+        "ending_equity_after_liquidation_cost":
+            equity_curve[-1] * (1.0 - liquidation_cost),
+        "total_return_after_liquidation_cost":
+            (1.0 + total_return) * (1.0 - liquidation_cost) - 1.0,
+        "live_trading_authorized": False,
+        "paper_only": True,
         "cost_assumptions_bps": {
             "commission": commission_bps, "spread": spread_bps,
             "slippage": slippage_bps, "impact": impact_bps, "all_in": all_in_bps,

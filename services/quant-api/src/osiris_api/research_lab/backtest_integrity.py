@@ -124,14 +124,28 @@ def audit(universe, trades, features=(), *, config=None,
     are required and the reproducibility fingerprint is included.
     """
     violations: List[Dict] = []
+    violation_count = [0]
 
     def violate(kind, detail):
-        violations.append({"kind": kind, "detail": detail})
+        # Bounded report: a hostile/huge input must not produce an
+        # unbounded violations list; the count stays exact.
+        violation_count[0] += 1
+        if len(violations) < 1000:
+            violations.append({"kind": kind, "detail": detail})
+
+    def _symbol_key(symbol):
+        # "AAPL", "aapl" and " AAPL " are one asset; treating them as
+        # distinct let a trade dodge its membership interval (or a
+        # padded universe row never match any trade).
+        return symbol.strip().casefold()
 
     intervals: Dict[str, list] = {}
     if not isinstance(universe, (list, tuple)) or not universe:
         violate("universe", "point-in-time universe is required")
         universe = []
+    if len(universe) > 100_000:
+        violate("universe", "universe exceeds 100000 membership rows")
+        universe = universe[:100_000]
     for row in universe:
         if not isinstance(row, dict) \
                 or not isinstance(row.get("symbol"), str) \
@@ -150,12 +164,17 @@ def audit(universe, trades, features=(), *, config=None,
             violate("universe",
                     f"invalid membership interval for {row['symbol']}")
             continue
-        intervals.setdefault(row["symbol"], []).append((start, end))
+        intervals.setdefault(_symbol_key(row["symbol"]), []).append((start, end))
 
+    trades_total = len(trades) if isinstance(trades, (list, tuple)) else 0
     if not isinstance(trades, (list, tuple)):
         violate("trades", "trades must be a sequence")
         trades = []
+    if len(trades) > 100_000:
+        violate("trades", "trades exceed 100000 rows")
+        trades = trades[:100_000]
     total_fees = total_slippage = 0.0
+    zero_cost_trades = 0
     for i, trade in enumerate(trades):
         if not isinstance(trade, dict) \
                 or not isinstance(trade.get("symbol"), str):
@@ -165,11 +184,11 @@ def audit(universe, trades, features=(), *, config=None,
         if when is None:
             violate("trade_time", f"trade {i} ({symbol}) has no valid "
                                   "timezone-aware time")
-        elif symbol not in intervals:
+        elif _symbol_key(symbol) not in intervals:
             violate("survivorship",
                     f"trade {i} in {symbol}: not in point-in-time universe")
         elif not any(start <= when and (end is None or when <= end)
-                     for start, end in intervals[symbol]):
+                     for start, end in intervals[_symbol_key(symbol)]):
             violate("survivorship",
                     f"trade {i} in {symbol} at {trade['time']} outside "
                     "membership interval")
@@ -194,13 +213,22 @@ def audit(universe, trades, features=(), *, config=None,
                     total_fees = updated
                 else:
                     total_slippage = updated
+        if _finite_nonnegative(trade.get("fee")) \
+                and _finite_nonnegative(trade.get("slippage")) \
+                and trade["fee"] == 0 and trade["slippage"] == 0:
+            zero_cost_trades += 1
 
+    features_total = len(features) if isinstance(features, (list, tuple)) else 0
     if not isinstance(features, (list, tuple)):
         violate("features", "features must be a sequence")
         features = []
+    if len(features) > 100_000:
+        violate("features", "features exceed 100000 rows")
+        features = features[:100_000]
     for feature in features:
         if not isinstance(feature, dict) \
-                or not isinstance(feature.get("name"), str):
+                or not isinstance(feature.get("name"), str) \
+                or not feature["name"].strip():
             violate("feature", "feature row needs a name")
             continue
         available = _parse(feature.get("available_at"))
@@ -222,9 +250,23 @@ def audit(universe, trades, features=(), *, config=None,
         except ValueError as exc:
             violate("reproducibility", str(exc))
 
-    return {"pass": not violations, "violations": violations,
+    warnings = []
+    if zero_cost_trades:
+        # Zero fee AND zero slippage may be genuine on some venues,
+        # but a cost-free backtest must say so, not pass silently as
+        # cost-complete.
+        warnings.append(
+            f"{zero_cost_trades} trade(s) carry zero fee and zero "
+            "slippage (cost-free assumption)")
+    return {"pass": violation_count[0] == 0, "violations": violations,
+            "violation_count": violation_count[0],
+            "violations_truncated": violation_count[0] > len(violations),
+            "warnings": warnings,
+            "zero_cost_trades": zero_cost_trades,
             "trades_checked": len(trades),
+            "trades_submitted": trades_total,
             "features_checked": len(features),
+            "features_submitted": features_total,
             "symbols_in_universe": len(intervals),
             "total_fees": total_fees, "total_slippage": total_slippage,
             "fingerprint": fingerprint, "live_execution": False,

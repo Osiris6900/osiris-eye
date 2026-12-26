@@ -40,7 +40,8 @@ def _integer(value, label, *, minimum, maximum=MAX_OBSERVATIONS):
 
 def plan_walk_forward(n_observations, *, train_size, test_size,
                       purge=0, embargo=0, mode="expanding",
-                      step: Optional[int] = None) -> Dict:
+                      step: Optional[int] = None,
+                      label_horizon=0) -> Dict:
     """Produce purged walk-forward folds as [start, end) index ranges.
 
     Raises ValueError on malformed geometry (fail-closed).  A plan with
@@ -52,6 +53,14 @@ def plan_walk_forward(n_observations, *, train_size, test_size,
     test = _integer(test_size, "test_size", minimum=1)
     purge = _integer(purge, "purge", minimum=0)
     embargo = _integer(embargo, "embargo", minimum=0)
+    label_horizon = _integer(label_horizon, "label_horizon", minimum=0)
+    if purge < label_horizon:
+        # A label looking `label_horizon` ahead from the last train
+        # row reads into the test window unless purge covers it;
+        # reporting leakage-free geometry then would be false.
+        raise ValueError(
+            "purge must be at least label_horizon so train labels "
+            "cannot read into the test window")
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
     if embargo > 0 and mode == "expanding":
@@ -126,6 +135,8 @@ def plan_walk_forward(n_observations, *, train_size, test_size,
         "n_observations": n,
         "train_size": train, "test_size": test,
         "purge": purge, "embargo": embargo, "step": step,
+        "label_horizon": label_horizon,
+        "label_horizon_evaluated": label_horizon > 0,
         "folds": folds,
         "fold_count": len(folds),
         "tested_observations": tested,

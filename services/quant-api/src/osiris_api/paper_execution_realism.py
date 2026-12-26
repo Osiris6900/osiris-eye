@@ -142,6 +142,11 @@ def evaluate_scenario(
         "broker_order_submitted": False,
         "book_age_ms": book_age,
         "latency_ms": latency,
+        # Freshness is only gated when the caller supplies both ages;
+        # say so instead of implying a checked book.
+        "freshness_evaluated": book_age is not None and latency is not None,
+        "available_cash_before": format(cash.normalize(), "f"),
+        "held_quantity_before": format(held.normalize(), "f"),
         "max_book_age_ms": profile["max_book_age_ms"],
         "min_latency_ms": profile["min_latency_ms"],
     }
@@ -335,6 +340,27 @@ def scenario_order_terms(scenario: Any) -> dict[str, Any]:
     # evaluate_scenario floors its sqrt at 1e-9, so allow that slack only.
     if Fraction(adverse_bps) < max_adverse - Fraction(1, 10**6):
         raise ValueError("scenario_adverse_bps_below_profile_impact")
+    # Cash/position-after must follow from the stated starting balances
+    # and the bound notional/fee: without this, a tampered cash_after
+    # rode through as the ledger's expected outcome.
+    cash_before = _decimal(scenario.get("available_cash_before"),
+                           "available_cash_before")
+    held_before = _decimal(scenario.get("held_quantity_before"),
+                           "held_quantity_before")
+    if side == "BUY":
+        expected_cash = cash_before - notional - fee
+        expected_position = held_before + filled
+    else:
+        expected_cash = cash_before + notional - fee
+        expected_position = held_before - filled
+    for label, actual, expected in (
+            ("cash_after", cash_after, expected_cash),
+            ("position_after", position_after, expected_position)):
+        if abs(actual - expected) > max(
+                Decimal("0.00000001"), abs(expected) * Decimal("1e-9")):
+            raise ValueError(f"scenario_{label}_inconsistent")
+    if expected_cash < 0 or expected_position < 0:
+        raise ValueError("scenario_negative_balance")
     floor = assumption_floor_check(
         asset_class=scenario.get("asset_class"), fee=format(fee, "f"),
         notional=format(filled * execution, "f"),
@@ -353,6 +379,7 @@ def scenario_order_terms(scenario: Any) -> dict[str, Any]:
         "unfilled_quantity": format(unfilled.normalize(), "f"),
         "expected_cash_after": format(cash_after.normalize(), "f"),
         "expected_position_after": format(position_after.normalize(), "f"),
+        "freshness_evaluated": book_age is not None and latency is not None,
         "calibration_status": CALIBRATION_STATUS,
         "live_execution": False,
         "live_trading_authorized": False,

@@ -77,7 +77,10 @@ def amihud_with_cache(returns, volumes, ttl: float = 60.0) -> dict:
     # Zero-volume days are excluded from Amihud by definition, but never
     # silently: a mostly-zero-volume series must not read as full coverage.
     vals = [abs(r) / v for r, v in pairs if v > 0]
-    result = sum(vals) / len(vals)
+    # Scaled mean, as in research_lab.liquidity: the plain sum
+    # overflows although the mean of finite ratios is finite.
+    scale = max(vals)
+    result = scale * (sum(v / scale for v in vals) / len(vals)) if scale else 0.0
     if not math.isfinite(result):
         raise ValueError("amihud result is not finite")
     with _cache_lock:
