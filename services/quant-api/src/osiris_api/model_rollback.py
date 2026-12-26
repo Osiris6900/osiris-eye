@@ -22,6 +22,7 @@ no version here is ever deployed to production.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -45,18 +46,32 @@ def _label(value: object, field: str, *, limit: int = 128) -> str:
     return value.strip()
 
 
-def _rate(value: object, field: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) \
-            or not math.isfinite(value) or not 0 <= value <= 1:
+def _finite_float(value: object, field: str) -> float:
+    # math.isfinite(huge_int) raises OverflowError; malformed input must
+    # surface as RollbackRejected, never as an uncaught crash.
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise RollbackRejected(f"invalid_{field}")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        raise RollbackRejected(f"invalid_{field}") from None
+    if not math.isfinite(number):
+        raise RollbackRejected(f"invalid_{field}")
+    return number
+
+
+def _rate(value: object, field: str) -> float:
+    number = _finite_float(value, field)
+    if not 0 <= number <= 1:
+        raise RollbackRejected(f"invalid_{field}")
+    return number
 
 
 def _nonnegative(value: object, field: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) \
-            or not math.isfinite(value) or value < 0:
+    number = _finite_float(value, field)
+    if number < 0:
         raise RollbackRejected(f"invalid_{field}")
-    return float(value)
+    return number
 
 
 class ModelDeploymentController:
@@ -143,6 +158,10 @@ class ModelDeploymentController:
                                 "candidate_latency_p95_ms")
         inc_lat = _nonnegative(incumbent_latency_p95_ms,
                                "incumbent_latency_p95_ms")
+        # Normalise before comparing: " v2" vs "v2 " is the same version,
+        # and comparing a candidate against itself must not pass shadow.
+        candidate = _label(candidate, "version")
+        incumbent = _label(incumbent, "version")
         with self._lock:
             cand = self._require(candidate)
             self._require(incumbent)
@@ -166,13 +185,20 @@ class ModelDeploymentController:
                         "incumbent_latency_p95_ms": inc_lat,
                         "passed": passed, "reasons": reasons}
             cand["shadow"] = evidence
-            if passed and cand["state"] == "registered":
+            if passed and cand["state"] in ("registered", "rolled_back"):
+                # A rolled-back version may earn a fresh shadow pass;
+                # retired/paper-active versions are never resurrected here.
                 cand["state"] = "shadow_passed"
+            elif not passed and cand["state"] == "shadow_passed":
+                # Latest evidence wins: a failed re-compare revokes the
+                # earlier pass instead of leaving a stale gate open.
+                cand["state"] = "registered"
             self._log("shadow_compare", candidate, evidence)
             return self._status(shadow=evidence)
 
     def activate_paper(self, version: str) -> dict[str, Any]:
         """Make a shadow-passed version paper-active (never production)."""
+        version = _label(version, "version")
         with self._lock:
             entry = self._require(version)
             if self._active == version:
@@ -192,10 +218,24 @@ class ModelDeploymentController:
             return self._status(activated=version)
 
     def observe_health(self, version: str, *, error_rate: float,
-                       latency_p95_ms: float) -> dict[str, Any]:
-        """One health window; sustained breach auto-rolls-back."""
+                       latency_p95_ms: float,
+                       samples: int | None = None) -> dict[str, Any]:
+        """One health window; sustained breach auto-rolls-back.
+
+        When ``samples`` is supplied and below the shadow sample floor,
+        the window is inconclusive: it neither counts as a breach nor
+        resets the consecutive-breach streak, so alternating tiny
+        healthy windows cannot flap the auto-rollback trigger off.
+        """
+        version = _label(version, "version")
         err = _rate(error_rate, "error_rate")
         lat = _nonnegative(latency_p95_ms, "latency_p95_ms")
+        if samples is not None and (isinstance(samples, bool)
+                                    or not isinstance(samples, int)
+                                    or samples < 0):
+            raise RollbackRejected("invalid_samples")
+        inconclusive = samples is not None \
+            and samples < self._min_shadow_samples
         with self._lock:
             entry = self._require(version)
             if self._active != version:
@@ -207,20 +247,24 @@ class ModelDeploymentController:
                 breaches.append("degradation_vs_baseline")
             if lat > self._max_latency:
                 breaches.append("latency_above_ceiling")
-            if breaches:
+            if inconclusive:
+                pass  # streak unchanged: see docstring
+            elif breaches:
                 self._consecutive_breaches += 1
             else:
                 self._consecutive_breaches = 0
             self._log("health_window", version,
                       {"error_rate": err, "latency_p95_ms": lat,
+                       "samples": samples, "inconclusive": inconclusive,
                        "breaches": breaches,
                        "consecutive_breaches": self._consecutive_breaches})
             rolled_back_to = None
-            if breaches and \
+            if breaches and not inconclusive and \
                     self._consecutive_breaches >= self._breach_windows:
                 rolled_back_to = self._do_rollback(
                     version, reason="auto_rollback:" + ",".join(breaches))
             return self._status(
+                inconclusive=inconclusive,
                 breaches=breaches,
                 consecutive_breaches=self._consecutive_breaches,
                 auto_rolled_back=rolled_back_to is not None,
@@ -255,7 +299,7 @@ class ModelDeploymentController:
 
     def audit_log(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [dict(e) for e in self._audit]
+            return copy.deepcopy(self._audit)
 
     def verify_audit_chain(self) -> bool:
         prev = "0" * 64
@@ -284,6 +328,11 @@ def evaluate_model_rollback(scenario: Mapping[str, Any]) -> dict[str, Any]:
         raise RollbackRejected("invalid_scenario")
     config = scenario.get("config") or {}
     if not isinstance(config, Mapping):
+        raise RollbackRejected("invalid_config")
+    _config_keys = {"max_error_rate", "max_degradation",
+                    "max_latency_p95_ms", "breach_windows",
+                    "min_shadow_samples"}
+    if set(config) - _config_keys:
         raise RollbackRejected("invalid_config")
     controller = ModelDeploymentController(**dict(config))
     versions = scenario.get("versions")

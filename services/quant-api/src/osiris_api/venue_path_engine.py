@@ -50,19 +50,31 @@ def _label(value: object, field: str, *, limit: int = 64) -> str:
     return value.strip()
 
 
+_MAX_LATENCY_MS = 600_000.0
+_MAX_COST_BPS = 100_000.0
+_MAX_QUANTITY = 1e15
+_MIN_PATH_RELIABILITY = 0.90
+_MIN_HISTORY_AVAILABILITY = 0.80
+
+
 def _num(value: object, field: str, *, minimum: float = 0.0,
          maximum: float | None = None, exclusive_min: bool = False) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) \
-            or not math.isfinite(value) or value < minimum \
-            or (exclusive_min and value == minimum) \
-            or (maximum is not None and value > maximum):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise VenuePathRejected(f"invalid_{field}")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # huge int: fail closed, never crash
+        raise VenuePathRejected(f"invalid_{field}") from None
+    if not math.isfinite(number) or number < minimum \
+            or (exclusive_min and number == minimum) \
+            or (maximum is not None and number > maximum):
+        raise VenuePathRejected(f"invalid_{field}")
+    return number
 
 
 def _int(value: object, field: str, *, minimum: int = 0) -> int:
     if isinstance(value, bool) or not isinstance(value, int) \
-            or value < minimum:
+            or value < minimum or value > 10**12:
         raise VenuePathRejected(f"invalid_{field}")
     return value
 
@@ -92,14 +104,17 @@ def _parse_edges(raw: Any) -> list[dict[str, Any]]:
         if (src, dst) in seen:
             raise VenuePathRejected(f"duplicate_edge:{src}->{dst}")
         seen.add((src, dst))
-        p50 = _num(row["latency_p50_ms"], "latency_p50_ms")
-        p95 = _num(row["latency_p95_ms"], "latency_p95_ms")
+        p50 = _num(row["latency_p50_ms"], "latency_p50_ms",
+                   maximum=_MAX_LATENCY_MS)
+        p95 = _num(row["latency_p95_ms"], "latency_p95_ms",
+                   maximum=_MAX_LATENCY_MS)
         if p95 < p50:
             raise VenuePathRejected("latency_percentiles_inconsistent")
         edges.append({
             "from": src, "to": dst, "latency_p50_ms": p50,
             "latency_p95_ms": p95,
-            "jitter_ms": _num(row["jitter_ms"], "jitter_ms"),
+            "jitter_ms": _num(row["jitter_ms"], "jitter_ms",
+                              maximum=_MAX_LATENCY_MS),
             "packet_loss_ratio": _num(row["packet_loss_ratio"],
                                       "packet_loss_ratio", maximum=1.0),
             "uptime_ratio": _num(row["uptime_ratio"], "uptime_ratio",
@@ -128,37 +143,57 @@ def best_network_path(edges: Any, *, source: str,
     target = _label(target, "target")
     adjacency: dict[str, list[tuple[str, float, dict]]] = {}
     saturated = 0
+    unusable = 0
     for edge in parsed:
+        # A link with zero uptime or total packet loss is not a path,
+        # however cheap its nominal latency looks.
+        if edge["uptime_ratio"] <= 0 or edge["packet_loss_ratio"] >= 1:
+            unusable += 1
+            continue
         cost = _edge_cost_ms(edge)
         if cost is None:
             saturated += 1
             continue
         adjacency.setdefault(edge["from"], []).append(
             (edge["to"], cost, edge))
+    for links in adjacency.values():
+        links.sort(key=lambda item: (item[1], item[0]))
     if source == target:
         return {"source": source, "target": target, "reachable": True,
                 "path": [source], "hops": 0, "effective_latency_ms": 0.0,
-                "reliability": 1.0, "saturated_edges_excluded": saturated}
-    dist: dict[str, float] = {source: 0.0}
+                "reliability": 1.0, "saturated_edges_excluded": saturated,
+                "unusable_edges_excluded": unusable}
+    # Lexicographic (cost, hops, path) keys: equal-cost routes resolve
+    # deterministically instead of flapping with input edge order.
+    best: dict[str, tuple[float, int, tuple[str, ...]]] = {
+        source: (0.0, 0, (source,))}
     prev: dict[str, tuple[str, dict]] = {}
-    heap: list[tuple[float, str]] = [(0.0, source)]
+    heap: list[tuple[float, int, tuple[str, ...], str]] = [
+        (0.0, 0, (source,), source)]
     while heap:
-        cost, node = heapq.heappop(heap)
-        if cost > dist.get(node, math.inf):
+        cost, hops, path_key, node = heapq.heappop(heap)
+        if (cost, hops, path_key) != best.get(node):
             continue
         if node == target:
             break
         for nxt, edge_cost, edge in adjacency.get(node, []):
-            new = cost + edge_cost
-            if new < dist.get(nxt, math.inf) - 1e-12:
-                dist[nxt] = new
+            if nxt in path_key:
+                continue  # simple paths only; zero-cost cycles add hops
+            candidate = (cost + edge_cost, hops + 1, path_key + (nxt,))
+            current = best.get(nxt)
+            if current is None or candidate[0] < current[0] - 1e-12 \
+                    or (abs(candidate[0] - current[0]) <= 1e-12
+                        and candidate[1:] < current[1:]):
+                best[nxt] = candidate
                 prev[nxt] = (node, edge)
-                heapq.heappush(heap, (new, nxt))
+                heapq.heappush(heap, (*candidate, nxt))
+    dist = {node: key[0] for node, key in best.items()}
     if target not in dist:
         return {"source": source, "target": target, "reachable": False,
                 "path": [], "hops": None, "effective_latency_ms": None,
                 "reliability": None,
                 "saturated_edges_excluded": saturated,
+                "unusable_edges_excluded": unusable,
                 "reason": "no_unsaturated_path"}
     path, reliability, node = [target], 1.0, target
     while node != source:
@@ -170,7 +205,8 @@ def best_network_path(edges: Any, *, source: str,
             "path": path, "hops": len(path) - 1,
             "effective_latency_ms": dist[target],
             "reliability": reliability,
-            "saturated_edges_excluded": saturated}
+            "saturated_edges_excluded": saturated,
+            "unusable_edges_excluded": unusable}
 
 
 def venue_history_stats(observations: Any, *, alpha: float = 0.5
@@ -188,7 +224,7 @@ def venue_history_stats(observations: Any, *, alpha: float = 0.5
         _exact_keys(row, {"timestamp_epoch_seconds", "latency_p95_ms",
                           "cost_bps", "success"}, "history_row")
         ts = _num(row["timestamp_epoch_seconds"],
-                  "timestamp_epoch_seconds")
+                  "timestamp_epoch_seconds", maximum=253_402_300_799.0)
         if prev_ts is not None and ts <= prev_ts:
             raise VenuePathRejected("history_timestamps_not_increasing")
         prev_ts = ts
@@ -196,8 +232,10 @@ def venue_history_stats(observations: Any, *, alpha: float = 0.5
             raise VenuePathRejected("invalid_success")
         rows.append({"ts": ts,
                      "latency": _num(row["latency_p95_ms"],
-                                     "latency_p95_ms"),
-                     "cost": _num(row["cost_bps"], "cost_bps"),
+                                     "latency_p95_ms",
+                                     maximum=_MAX_LATENCY_MS),
+                     "cost": _num(row["cost_bps"], "cost_bps",
+                                  maximum=_MAX_COST_BPS),
                      "success": row["success"]})
     ewma_cost = rows[0]["cost"]
     ewma_latency = rows[0]["latency"]
@@ -205,11 +243,15 @@ def venue_history_stats(observations: Any, *, alpha: float = 0.5
         ewma_cost = alpha * row["cost"] + (1 - alpha) * ewma_cost
         ewma_latency = alpha * row["latency"] + (1 - alpha) * ewma_latency
     n = len(rows)
-    mean_ts = statistics.fmean(r["ts"] for r in rows)
+    # Regress on hours since the first observation: raw epoch seconds
+    # squared overflow to inf for far-future timestamps, yielding NaN.
+    hours = [(r["ts"] - rows[0]["ts"]) / 3600.0 for r in rows]
+    mean_hours = statistics.fmean(hours)
     mean_cost = statistics.fmean(r["cost"] for r in rows)
-    denom = sum((r["ts"] - mean_ts) ** 2 for r in rows)
-    slope_per_second = (sum((r["ts"] - mean_ts) * (r["cost"] - mean_cost)
-                            for r in rows) / denom) if denom else 0.0
+    denom = sum((h - mean_hours) ** 2 for h in hours)
+    slope_per_hour = (sum((h - mean_hours) * (r["cost"] - mean_cost)
+                          for h, r in zip(hours, rows)) / denom) \
+        if denom else 0.0
     latencies = [r["latency"] for r in rows]
     mean_latency = statistics.fmean(latencies)
     cv = (statistics.pstdev(latencies) / mean_latency
@@ -219,7 +261,7 @@ def venue_history_stats(observations: Any, *, alpha: float = 0.5
         "observations": n,
         "availability_ratio": sum(r["success"] for r in rows) / n,
         "ewma_cost_bps": ewma_cost, "ewma_latency_p95_ms": ewma_latency,
-        "cost_trend_bps_per_hour": slope_per_second * 3600.0,
+        "cost_trend_bps_per_hour": slope_per_hour,
         "latency_cv": cv, "max_gap_seconds": max(gaps) if gaps else 0.0,
         "last_timestamp_epoch_seconds": rows[-1]["ts"],
     }
@@ -228,7 +270,8 @@ def venue_history_stats(observations: Any, *, alpha: float = 0.5
 def allocate_paper_order(venues: Any, *, order_size: float,
                          max_venue_share: float) -> dict[str, Any]:
     """Greedy cheapest-first paper split under depth/share caps."""
-    order_size = _num(order_size, "order_size", exclusive_min=True)
+    order_size = _num(order_size, "order_size", exclusive_min=True,
+                      maximum=_MAX_QUANTITY)
     max_share = _num(max_venue_share, "max_venue_share",
                      exclusive_min=True, maximum=1.0)
     if not isinstance(venues, list) or not venues \
@@ -246,9 +289,11 @@ def allocate_paper_order(venues: Any, *, order_size: float,
         seen.add(name)
         rows.append({
             "venue": name,
-            "cost_bps": _num(row["cost_bps"], "cost_bps"),
+            "cost_bps": _num(row["cost_bps"], "cost_bps",
+                             maximum=_MAX_COST_BPS),
             "depth_quantity": _num(row["depth_quantity"],
-                                   "depth_quantity"),
+                                   "depth_quantity",
+                                   maximum=_MAX_QUANTITY),
             "cap_multiplier": _num(row["cap_multiplier"],
                                    "cap_multiplier", exclusive_min=True,
                                    maximum=1.0),
@@ -264,6 +309,8 @@ def allocate_paper_order(venues: Any, *, order_size: float,
                             "allocated_quantity": qty,
                             "share_of_order": qty / order_size,
                             "routed": False})
+    if 0 < remaining <= 1e-9 * order_size:
+        remaining = 0.0  # float dust is not an unfilled remainder
     filled = order_size - remaining
     weighted = (sum(a["allocated_quantity"] * a["cost_bps"]
                     for a in allocations) / filled) if filled > 0 else None
@@ -289,13 +336,14 @@ def evaluate_venue_path_intelligence(payload: Any) -> dict[str, Any]:
                           "max_history_age_seconds"}, "payload")
     source = _label(payload["source"], "source")
     order_size = _num(payload["order_size"], "order_size",
-                      exclusive_min=True)
+                      exclusive_min=True, maximum=_MAX_QUANTITY)
     max_share = _num(payload["max_venue_share"], "max_venue_share",
                      exclusive_min=True, maximum=1.0)
     min_history = _int(payload["min_history_observations"],
                        "min_history_observations", minimum=1)
     max_age = _num(payload["max_history_age_seconds"],
-                   "max_history_age_seconds", exclusive_min=True)
+                   "max_history_age_seconds", exclusive_min=True,
+                   maximum=31_536_000.0)
     circuit = payload["circuit"]
     if not isinstance(circuit, Mapping):
         raise VenuePathRejected("invalid_circuit")
@@ -304,7 +352,8 @@ def evaluate_venue_path_intelligence(payload: Any) -> dict[str, Any]:
     threshold = _int(circuit["failure_threshold"], "failure_threshold",
                      minimum=1)
     cooldown = _num(circuit["cooldown_seconds"], "cooldown_seconds")
-    now = _num(circuit["now_epoch_seconds"], "now_epoch_seconds")
+    now = _num(circuit["now_epoch_seconds"], "now_epoch_seconds",
+               maximum=253_402_300_799.0)
     _parse_edges(payload["edges"])  # validate once up front
 
     venues = payload["venues"]
@@ -323,8 +372,9 @@ def evaluate_venue_path_intelligence(payload: Any) -> dict[str, Any]:
         if name in seen:
             raise VenuePathRejected(f"duplicate_venue:{name}")
         seen.add(name)
-        cost = _num(row["cost_bps"], "cost_bps")
-        depth = _num(row["depth_quantity"], "depth_quantity")
+        cost = _num(row["cost_bps"], "cost_bps", maximum=_MAX_COST_BPS)
+        depth = _num(row["depth_quantity"], "depth_quantity",
+                     maximum=_MAX_QUANTITY)
         failures = _int(row["consecutive_failures"],
                         "consecutive_failures")
         last_failure = row["last_failure_epoch_seconds"]
@@ -348,6 +398,9 @@ def evaluate_venue_path_intelligence(payload: Any) -> dict[str, Any]:
                                  target=name)
         if not path["reachable"]:
             reasons.append("venue_unreachable")
+        elif path["reliability"] is not None \
+                and path["reliability"] < _MIN_PATH_RELIABILITY:
+            reasons.append("path_reliability_below_floor")
         history = row["history"]
         stats = None
         if history is None:
@@ -356,6 +409,8 @@ def evaluate_venue_path_intelligence(payload: Any) -> dict[str, Any]:
             stats = venue_history_stats(history)
             if stats["observations"] < min_history:
                 reasons.append("insufficient_history")
+            if stats["availability_ratio"] < _MIN_HISTORY_AVAILABILITY:
+                reasons.append("history_availability_below_floor")
             if now - stats["last_timestamp_epoch_seconds"] > max_age:
                 reasons.append("history_stale")
             if stats["last_timestamp_epoch_seconds"] > now:
@@ -363,13 +418,19 @@ def evaluate_venue_path_intelligence(payload: Any) -> dict[str, Any]:
         if depth <= 0:
             reasons.append("no_displayed_depth")
         eligible = not reasons
+        # Rank on max(claimed, EWMA history) cost: a stale cheap quote
+        # must not win the split against its own recent history.
+        effective_cost = max(
+            cost, stats["ewma_cost_bps"]) if stats else cost
         rows.append({"venue": name, "eligible": eligible,
                      "reasons": reasons, "circuit_state": circuit_state,
                      "cap_multiplier": cap_multiplier, "path": path,
                      "history_stats": stats, "cost_bps": cost,
+                     "effective_cost_bps": effective_cost,
                      "depth_quantity": depth, "routed": False})
         if eligible:
-            alloc_input.append({"venue": name, "cost_bps": cost,
+            alloc_input.append({"venue": name,
+                                "cost_bps": effective_cost,
                                 "depth_quantity": depth,
                                 "cap_multiplier": cap_multiplier})
     split = (allocate_paper_order(alloc_input, order_size=order_size,

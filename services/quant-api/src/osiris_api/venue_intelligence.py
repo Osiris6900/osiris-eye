@@ -38,13 +38,27 @@ class VenueRejected(ValueError):
     """Venue comparison input cannot be admitted."""
 
 
+_MAX_PRICE = 1e15
+_MAX_BPS = 100_000.0
+_MAX_LATENCY_MS = 600_000.0
+_MAX_QUANTITY = 1e15
+# A caller-supplied staleness budget above one hour defeats the stale
+# check entirely; the pipeline's own budget is exactly this cap.
+_MAX_QUOTE_AGE_BUDGET_SECONDS = 3600.0
+
+
 def _number(value: object, field: str, *, minimum: float = 0.0,
             maximum: float | None = None) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) \
-            or not math.isfinite(value) or value < minimum \
-            or (maximum is not None and value > maximum):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise VenueRejected(f"invalid_{field}")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # huge int: fail closed, never crash
+        raise VenueRejected(f"invalid_{field}") from None
+    if not math.isfinite(number) or number < minimum \
+            or (maximum is not None and number > maximum):
+        raise VenueRejected(f"invalid_{field}")
+    return number
 
 
 def _optional_number(row: Mapping[str, Any], field: str, *,
@@ -63,10 +77,11 @@ def compare_venues(venues: Any, *, order_size: float = 1.0,
     adverse_selection_bps, quote_age_seconds, uptime_ratio?}.
     Missing quality fields make the venue ineligible, not average.
     """
-    order_size = _number(order_size, "order_size")
+    order_size = _number(order_size, "order_size", maximum=_MAX_QUANTITY)
     if order_size <= 0:
         raise VenueRejected("invalid_order_size")
-    max_age = _number(max_quote_age_seconds, "max_quote_age_seconds")
+    max_age = _number(max_quote_age_seconds, "max_quote_age_seconds",
+                      maximum=_MAX_QUOTE_AGE_BUDGET_SECONDS)
     if not isinstance(venues, list) or not venues \
             or len(venues) > _MAX_VENUES:
         raise VenueRejected("venues_required")
@@ -77,22 +92,29 @@ def compare_venues(venues: Any, *, order_size: float = 1.0,
         if not isinstance(row, Mapping):
             raise VenueRejected("venue_must_be_object")
         name = row.get("venue")
-        if not isinstance(name, str) or not name.strip() or len(name) > 64:
+        if not isinstance(name, str) or not name.strip() or len(name) > 64 \
+                or any(ord(c) < 32 or ord(c) == 127 for c in name):
             raise VenueRejected("invalid_venue_name")
         name = name.strip()
         if name in seen:
             raise VenueRejected(f"duplicate_venue:{name}")
         seen.add(name)
-        bid = _number(row.get("bid"), "bid")
-        ask = _number(row.get("ask"), "ask")
-        taker_fee = _number(row.get("taker_fee_bps"), "taker_fee_bps")
-        maker_fee = _optional_number(row, "maker_fee_bps")
-        p50 = _optional_number(row, "latency_p50_ms")
-        p95 = _optional_number(row, "latency_p95_ms")
-        depth = _number(row.get("depth_quantity"), "depth_quantity")
+        bid = _number(row.get("bid"), "bid", maximum=_MAX_PRICE)
+        ask = _number(row.get("ask"), "ask", maximum=_MAX_PRICE)
+        taker_fee = _number(row.get("taker_fee_bps"), "taker_fee_bps",
+                            maximum=_MAX_BPS)
+        maker_fee = _optional_number(row, "maker_fee_bps", maximum=_MAX_BPS)
+        p50 = _optional_number(row, "latency_p50_ms",
+                               maximum=_MAX_LATENCY_MS)
+        p95 = _optional_number(row, "latency_p95_ms",
+                               maximum=_MAX_LATENCY_MS)
+        depth = _number(row.get("depth_quantity"), "depth_quantity",
+                        maximum=_MAX_QUANTITY)
         fill_ratio = _optional_number(row, "fill_ratio", maximum=1.0)
-        adverse = _optional_number(row, "adverse_selection_bps")
-        age = _number(row.get("quote_age_seconds"), "quote_age_seconds")
+        adverse = _optional_number(row, "adverse_selection_bps",
+                                   maximum=_MAX_BPS)
+        age = _number(row.get("quote_age_seconds"), "quote_age_seconds",
+                      maximum=31_536_000.0)
         uptime = _optional_number(row, "uptime_ratio", maximum=1.0)
 
         reasons: list[str] = []
@@ -142,7 +164,16 @@ def compare_venues(venues: Any, *, order_size: float = 1.0,
                 "unfilled_penalty": (1.0 - fill_ratio) * spread_bps,
             }
             entry["cost_breakdown_bps"] = breakdown
-            entry["effective_cost_bps"] = sum(breakdown.values())
+            effective = sum(breakdown.values())
+            if not math.isfinite(effective):
+                # Never emit inf/NaN cost: it would corrupt ranking and
+                # JSON serialisation downstream.
+                entry["eligible"] = False
+                entry["reasons"] = [*reasons, "effective_cost_not_finite"]
+                entry["cost_breakdown_bps"] = None
+                rows.append(entry)
+                continue
+            entry["effective_cost_bps"] = effective
             entry["liquidity_score"] = depth / (depth + order_size)
             entry["fill_quality_score"] = fill_ratio * (
                 1.0 / (1.0 + adverse / 10.0))
