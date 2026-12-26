@@ -148,11 +148,14 @@ _GOOD = {"train_end": 100, "test_start": 101, "observations": 150,
 
 
 def test_release_gate_huge_and_unbounded_bps_fail_closed():
+    # Magnitude overflow raises ValueError (route maps it to 422),
+    # never an uncaught OverflowError crash.
     for override in ({"gross_edge_bps": HUGE},
                      {"estimated_cost_bps": HUGE},
-                     {"gross_edge_bps": 1e12},
-                     {"train_end": -5},
-                     {"observations": HUGE}):
+                     {"gross_edge_bps": 1e12}):
+        with pytest.raises(ValueError, match="invalid_cost_or_edge"):
+            evaluate_model(**{**_GOOD, **override})
+    for override in ({"train_end": -5}, {"observations": HUGE}):
         out = evaluate_model(**{**_GOOD, **override})
         assert out["paper_research_eligible"] is False
         assert out["live_execution_enabled"] is False

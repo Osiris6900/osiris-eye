@@ -18,10 +18,14 @@ def _finite_bps(value: object) -> float | None:
         return None
     try:
         number = float(value)
-    except OverflowError:  # huge int must fail closed, not crash
+    except OverflowError:
+        # Huge ints are malformed input (the route maps ValueError to
+        # 422), not merely ineligible; never an uncaught OverflowError.
+        raise ValueError("invalid_cost_or_edge") from None
+    if not math.isfinite(number):
         return None
-    if not math.isfinite(number) or abs(number) > _MAX_BPS:
-        return None
+    if abs(number) > _MAX_BPS:
+        raise ValueError("invalid_cost_or_edge")
     return number
 
 
