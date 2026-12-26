@@ -72,16 +72,21 @@ def evaluate_feed_latency(samples: Any, *, slo_p99_ms: Any = 10.0,
                 f"samples[{i}] must have exactly {sorted(_FIELDS)}")
         symbol = raw["symbol"]
         if not isinstance(symbol, str) or not symbol.strip() \
-                or len(symbol.strip()) > 64:
+                or len(symbol.strip()) > 64 \
+                or any(ord(c) < 32 or ord(c) == 127 for c in symbol):
             raise ValueError(f"samples[{i}].symbol must be a string")
         for field in ("sequence", "event_time_ns", "receive_time_ns"):
             value = raw[field]
             if isinstance(value, bool) or not isinstance(value, int):
                 raise ValueError(f"samples[{i}].{field} must be an integer")
-        if raw["sequence"] < 0:
-            raise ValueError(f"samples[{i}].sequence must be >= 0")
-        if raw["event_time_ns"] <= 0 or raw["receive_time_ns"] <= 0:
-            raise ValueError(f"samples[{i}] timestamps must be positive")
+        # Bound ints to int64: unbounded values (e.g. 10**400 from
+        # JSON) crashed latency conversion with OverflowError instead
+        # of failing closed, and produced absurd missing-count output.
+        if not 0 <= raw["sequence"] <= 2 ** 63 - 1:
+            raise ValueError(f"samples[{i}].sequence out of range")
+        if not 0 < raw["event_time_ns"] <= 2 ** 63 - 1 \
+                or not 0 < raw["receive_time_ns"] <= 2 ** 63 - 1:
+            raise ValueError(f"samples[{i}] timestamps out of range")
         sequences.setdefault(symbol.strip(), []).append(raw["sequence"])
         receive = raw["receive_time_ns"]
         if previous_receive is not None and receive < previous_receive:
@@ -121,10 +126,12 @@ def evaluate_feed_latency(samples: Any, *, slo_p99_ms: Any = 10.0,
             "out_of_order_arrivals": sym_out_of_order,
         }
 
+    # Signed gaps: dropping receive-clock regressions biased jitter
+    # toward calm exactly when the clock misbehaved.
     gaps_ms = [(b - a) / 1e6 for a, b in
-               zip(receive_times, receive_times[1:]) if b >= a]
+               zip(receive_times, receive_times[1:])]
     if gaps_ms:
-        mean_gap = sum(gaps_ms) / len(gaps_ms)
+        mean_gap = math.fsum(gaps_ms) / len(gaps_ms)
         jitter = math.sqrt(
             sum((g - mean_gap) ** 2 for g in gaps_ms) / len(gaps_ms))
     else:
@@ -134,7 +141,7 @@ def evaluate_feed_latency(samples: Any, *, slo_p99_ms: Any = 10.0,
         ordered = sorted(latencies_ms)
         latency = {
             "count": len(ordered),
-            "mean_ms": sum(ordered) / len(ordered),
+            "mean_ms": math.fsum(ordered) / len(ordered),
             "p50_ms": _percentile(ordered, 50),
             "p95_ms": _percentile(ordered, 95),
             "p99_ms": _percentile(ordered, 99),
@@ -147,13 +154,20 @@ def evaluate_feed_latency(samples: Any, *, slo_p99_ms: Any = 10.0,
                    "p95_ms": None, "p99_ms": None, "max_ms": None,
                    "stale_share": None}
 
+    # Out-of-order arrivals are an integrity violation too: sequence
+    # 1,3,2 with no gap/dup previously still reported the SLO met.
     integrity_clean = (clock_skew == 0 and missing == 0
-                       and duplicates == 0 and receive_regressions == 0)
+                       and duplicates == 0 and out_of_order == 0
+                       and receive_regressions == 0)
+    stale_share = latency["stale_share"]
     if len(samples) < 20:
         verdict, slo_met = "insufficient_data", False
     elif not integrity_clean:
         verdict, slo_met = "integrity_violations", False
-    elif latency["p99_ms"] is not None and latency["p99_ms"] <= slo:
+    elif latency["p99_ms"] is not None and latency["p99_ms"] <= slo \
+            and stale_share == 0:
+        # max_stale_ms is a budget, not decoration: a loose p99 SLO
+        # must not mask samples beyond the staleness budget.
         verdict, slo_met = "slo_met_on_caller_samples", True
     else:
         verdict, slo_met = "slo_breached", False

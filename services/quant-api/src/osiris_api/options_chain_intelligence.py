@@ -99,6 +99,91 @@ def _max_pain(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "holder_payout_at_max_pain": best_payout}
 
 
+def _arbitrage_violations(rows: list[dict[str, Any]], spot: float,
+                          rate: float, dividend_yield: float
+                          ) -> tuple[list[dict[str, Any]], int]:
+    """Static-arbitrage checks on BS prices implied by the caller IVs.
+
+    A chain whose IVs imply prices violating vertical-spread bounds,
+    butterfly convexity, calendar total-variance monotonicity, or
+    put-call parity is internally inconsistent (stale/mismatched IVs);
+    diagnostics over it must say so instead of presenting clean GEX /
+    skew numbers. Violations are reported, never silently repaired.
+    """
+    tol = 1e-9 * max(1.0, spot)
+    violations: list[dict[str, Any]] = []
+
+    def add(kind: str, **fields: Any) -> None:
+        if len(violations) < 20:  # examples capped; count stays exact
+            violations.append({"kind": kind, **fields})
+        add.count += 1  # type: ignore[attr-defined]
+    add.count = 0  # type: ignore[attr-defined]
+
+    by_expiry_kind: dict[tuple[int, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        by_expiry_kind.setdefault(
+            (row["expiry_days"], row["kind"]), []).append(row)
+    for (days, kind), group in sorted(by_expiry_kind.items()):
+        ordered = sorted(group, key=lambda r: r["strike"])
+        disc_r = math.exp(-rate * days / 365.0)
+        slopes = []
+        for left, right in zip(ordered, ordered[1:]):
+            width = right["strike"] - left["strike"]
+            slope = (right["price"] - left["price"]) / width
+            slopes.append(slope)
+            # Call: -disc_r <= dC/dK <= 0. Put: 0 <= dP/dK <= disc_r.
+            lo, hi = (-disc_r, 0.0) if kind == "call" else (0.0, disc_r)
+            if slope < lo - tol / width or slope > hi + tol / width:
+                add("vertical_spread_bound", expiry_days=days,
+                    option_kind=kind, strike_low=left["strike"],
+                    strike_high=right["strike"], slope=slope,
+                    bound=[lo, hi])
+        for i, (s1, s2) in enumerate(zip(slopes, slopes[1:])):
+            if s2 < s1 - tol:  # butterfly: price convex in strike
+                add("butterfly_convexity", expiry_days=days,
+                    option_kind=kind,
+                    strikes=[ordered[i]["strike"],
+                             ordered[i + 1]["strike"],
+                             ordered[i + 2]["strike"]],
+                    slope_low=s1, slope_high=s2)
+    # Calendar: total variance iv^2*T must not fall with expiry for the
+    # same strike/kind, else a calendar spread is an arbitrage.
+    by_strike_kind: dict[tuple[float, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        by_strike_kind.setdefault((row["strike"], row["kind"]), []).append(row)
+    for (strike, kind), group in sorted(by_strike_kind.items()):
+        ordered = sorted(group, key=lambda r: r["expiry_days"])
+        for left, right in zip(ordered, ordered[1:]):
+            w_left = left["implied_vol"] ** 2 * left["expiry_days"] / 365.0
+            w_right = right["implied_vol"] ** 2 * right["expiry_days"] / 365.0
+            if w_right < w_left - 1e-12:
+                add("calendar_total_variance", strike=strike,
+                    option_kind=kind,
+                    expiry_days_low=left["expiry_days"],
+                    expiry_days_high=right["expiry_days"],
+                    total_variance_low=w_left,
+                    total_variance_high=w_right)
+    # Parity: same strike/expiry call+put IVs must imply one parity
+    # residual ~0; a material residual means the pair is inconsistent.
+    by_strike_expiry: dict[tuple[float, int], dict[str, dict[str, Any]]] = {}
+    for row in rows:
+        by_strike_expiry.setdefault(
+            (row["strike"], row["expiry_days"]), {})[row["kind"]] = row
+    for (strike, days), pair in sorted(by_strike_expiry.items()):
+        if set(pair) != {"call", "put"}:
+            continue
+        years = days / 365.0
+        residual = (pair["call"]["price"] - pair["put"]["price"]
+                    - (spot * math.exp(-dividend_yield * years)
+                       - strike * math.exp(-rate * years)))
+        if abs(residual) > max(tol, 1e-6 * max(spot, strike)):
+            add("put_call_parity", strike=strike, expiry_days=days,
+                parity_residual=residual,
+                call_implied_vol=pair["call"]["implied_vol"],
+                put_implied_vol=pair["put"]["implied_vol"])
+    return violations, add.count  # type: ignore[attr-defined]
+
+
 def _skew_slope(rows: list[dict[str, Any]], spot: float) -> float | None:
     """OLS slope of implied vol on log-moneyness; None if unidentified."""
     points = [(math.log(r["strike"] / spot), r["implied_vol"])
@@ -147,6 +232,7 @@ def evaluate_options_chain(contracts: Any, *, spot: Any, rate: Any = 0.0,
         greeks = price_and_greeks(
             spot, row["strike"], row["expiry_days"] / 365.0, rate,
             row["implied_vol"], dividend_yield, row["kind"])
+        row["price"] = greeks["price"]
         # GEX per 1% underlying move under the assumed convention.
         gex = (greeks["gamma"] * row["open_interest"]
                * _CONTRACT_MULTIPLIER * spot * spot * 0.01)
@@ -203,18 +289,32 @@ def evaluate_options_chain(contracts: Any, *, spot: Any, rate: Any = 0.0,
     else:
         top_share = hhi = None
 
+    arbitrage_examples, arbitrage_count = _arbitrage_violations(
+        rows, spot, rate, dividend_yield)
+
     current_iv = per_expiry[0]["atm_implied_vol"]
-    iv_rank = iv_percentile = None
+    iv_rank = iv_rank_unclamped = iv_percentile = None
+    current_iv_outside_history = None
     if history is not None:
         lo, hi = min(history), max(history)
-        iv_rank = (current_iv - lo) / (hi - lo) if hi > lo else None
+        # IV rank is defined on [0, 1]; a current IV outside the
+        # supplied history previously reported e.g. 4.5 as a "rank".
+        # Clamp the rank and expose the unclamped value + flag.
+        iv_rank_unclamped = ((current_iv - lo) / (hi - lo)
+                             if hi > lo else None)
+        iv_rank = (min(1.0, max(0.0, iv_rank_unclamped))
+                   if iv_rank_unclamped is not None else None)
+        current_iv_outside_history = current_iv < lo or current_iv > hi
         iv_percentile = (sum(1 for v in history if v <= current_iv)
                          / len(history))
 
     strikes = {r["strike"] for r in rows}
-    verdict = ("insufficient_chain"
-               if len(rows) < 6 or len(strikes) < 3
-               else "diagnostics_computed")
+    if len(rows) < 6 or len(strikes) < 3:
+        verdict = "insufficient_chain"
+    elif arbitrage_count:
+        verdict = "arbitrage_violations_found"
+    else:
+        verdict = "diagnostics_computed"
     return {
         "system": SYSTEM_ID,
         "primitive": "options_chain_intelligence",
@@ -242,7 +342,12 @@ def evaluate_options_chain(contracts: Any, *, spot: Any, rate: Any = 0.0,
         "iv_term_structure_inverted": term_inverted,
         "current_atm_implied_vol": current_iv,
         "iv_rank": iv_rank,
+        "iv_rank_unclamped": iv_rank_unclamped,
+        "current_iv_outside_history": current_iv_outside_history,
         "iv_percentile": iv_percentile,
+        "arbitrage_violation_count": arbitrage_count,
+        "arbitrage_violations": arbitrage_examples,
+        "arbitrage_free": arbitrage_count == 0,
         "verdict": verdict,
         "thresholds_calibrated": False,
         "options_chain_feed_connected": False,

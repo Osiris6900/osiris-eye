@@ -139,10 +139,15 @@ def evaluate_temporal_event_graph(
         if observed > now_dt:
             raise ValueError(f"edges[{i}] observed in the future")
         age_hours = (now_dt - observed).total_seconds() / 3600.0
-        effective = weight * 0.5 ** (age_hours / half_life)
+        try:
+            exponent = age_hours / half_life
+        except OverflowError:
+            exponent = math.inf
+        effective = 0.0 if exponent > 1074 else weight * 0.5 ** exponent
         rows.append({
             "src": src, "dst": dst, "rel": raw["rel"],
             "weight": weight, "provenance": provenance,
+            "observed_at": observed,
             "age_hours": age_hours, "effective_weight": effective,
         })
 
@@ -152,6 +157,62 @@ def evaluate_temporal_event_graph(
     } for r in rows if r["rel"] == "causes"
         and nodes[r["src"]]["occurred_at"]
         > nodes[r["dst"]]["occurred_at"]]
+    # An edge observed before either endpoint occurred is impossible
+    # provenance (backdated/forecast dressed as observation).
+    violations += [{
+        "src": r["src"], "dst": r["dst"], "rel": r["rel"],
+        "reason": "edge_observed_before_event",
+    } for r in rows
+        if r["observed_at"] < nodes[r["src"]]["occurred_at"]
+        or r["observed_at"] < nodes[r["dst"]]["occurred_at"]]
+    violations.sort(key=lambda v: (v["src"], v["dst"], v["rel"],
+                                   v["reason"]))
+
+    # Causal cycles: A causes B causes A with equal timestamps passed
+    # the pairwise time check. Strongly connected components (size>1)
+    # of the causes digraph are cycles however they are timestamped.
+    causes_adj: dict[str, set[str]] = {e: set() for e in nodes}
+    causes_rev: dict[str, set[str]] = {e: set() for e in nodes}
+    for r in rows:
+        if r["rel"] == "causes":
+            causes_adj[r["src"]].add(r["dst"])
+            causes_rev[r["dst"]].add(r["src"])
+    finish_order: list[str] = []
+    visited: set[str] = set()
+    for start in sorted(nodes):
+        if start in visited:
+            continue
+        stack = [(start, iter(sorted(causes_adj[start])))]
+        visited.add(start)
+        while stack:
+            node, neighbours = stack[-1]
+            advanced = False
+            for nxt in neighbours:
+                if nxt not in visited:
+                    visited.add(nxt)
+                    stack.append((nxt, iter(sorted(causes_adj[nxt]))))
+                    advanced = True
+                    break
+            if not advanced:
+                finish_order.append(node)
+                stack.pop()
+    causal_cycles: list[list[str]] = []
+    assigned: set[str] = set()
+    for start in reversed(finish_order):
+        if start in assigned:
+            continue
+        component, queue = [], deque([start])
+        assigned.add(start)
+        while queue:
+            node = queue.popleft()
+            component.append(node)
+            for nxt in sorted(causes_rev[node]):
+                if nxt not in assigned:
+                    assigned.add(nxt)
+                    queue.append(nxt)
+        if len(component) > 1:
+            causal_cycles.append(sorted(component))
+    causal_cycles.sort()
 
     conflicts: list[dict[str, Any]] = []
     by_pair: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -163,6 +224,26 @@ def evaluate_temporal_event_graph(
             conflicts.append({
                 "src": src, "dst": dst,
                 "kind": "support_and_contradiction",
+                "relations": sorted(rels),
+                "provenances": sorted({r["provenance"] for r in group}),
+            })
+    # Reverse-direction contradiction (A supports B while B
+    # contradicts A) is the same dispute seen from the other end; the
+    # ordered-pair scan above missed it entirely.
+    ordered_conflict_pairs = {(c["src"], c["dst"]) for c in conflicts}
+    by_unordered: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        key = tuple(sorted((row["src"], row["dst"])))
+        by_unordered.setdefault(key, []).append(row)  # type: ignore[arg-type]
+    for (left, right), group in sorted(by_unordered.items()):
+        if (left, right) in ordered_conflict_pairs \
+                or (right, left) in ordered_conflict_pairs:
+            continue
+        rels = {r["rel"] for r in group}
+        if rels & _POSITIVE and "contradicts" in rels:
+            conflicts.append({
+                "src": left, "dst": right,
+                "kind": "support_and_contradiction_reverse_direction",
                 "relations": sorted(rels),
                 "provenances": sorted({r["provenance"] for r in group}),
             })
@@ -186,11 +267,22 @@ def evaluate_temporal_event_graph(
     weighted_degree = {event_id: 0.0 for event_id in nodes}
     supporters: dict[str, set[str]] = {e: set() for e in nodes}
     adjacency: dict[str, set[str]] = {e: set() for e in nodes}
+    # Duplicate assertions of one (src,dst,rel) by several provenances
+    # are corroboration (counted below), not extra degree: summing
+    # every assertion let repetition inflate weighted degree. Degree
+    # and components use the strongest assertion per triple.
+    strongest_by_triple: dict[tuple[str, str, str], dict[str, Any]] = {}
     for row in rows:
-        weighted_degree[row["src"]] += row["effective_weight"]
-        weighted_degree[row["dst"]] += row["effective_weight"]
+        key = (row["src"], row["dst"], row["rel"])
+        if key not in strongest_by_triple or row["effective_weight"] \
+                > strongest_by_triple[key]["effective_weight"]:
+            strongest_by_triple[key] = row
         if row["rel"] in _POSITIVE:
             supporters[row["dst"]].add(row["provenance"])
+    duplicate_assertions = len(rows) - len(strongest_by_triple)
+    for row in strongest_by_triple.values():
+        weighted_degree[row["src"]] += row["effective_weight"]
+        weighted_degree[row["dst"]] += row["effective_weight"]
         if row["effective_weight"] >= threshold:
             adjacency[row["src"]].add(row["dst"])
             adjacency[row["dst"]].add(row["src"])
@@ -211,7 +303,7 @@ def evaluate_temporal_event_graph(
     strongest = sorted(
         rows, key=lambda r: (-r["effective_weight"], r["src"],
                              r["dst"], r["rel"]))[:10]
-    if violations:
+    if violations or causal_cycles:
         verdict = "temporal_violations_found"
     elif conflicts:
         verdict = "conflicts_require_review"
@@ -234,6 +326,8 @@ def evaluate_temporal_event_graph(
         } for r in strongest],
         "conflicts": conflicts,
         "temporal_violations": violations,
+        "causal_cycles": causal_cycles,
+        "duplicate_assertions": duplicate_assertions,
         "corroboration": {event_id: len(supporters[event_id])
                           for event_id in sorted(nodes)},
         "decayed_weighted_degree": {
