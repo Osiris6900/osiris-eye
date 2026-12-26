@@ -51,8 +51,13 @@ def validate_spec(spec) -> Dict:
     for field in ("treatment", "outcome", "dataset_ref",
                   "falsification_plan"):
         if not isinstance(spec.get(field), str) \
-                or not spec[field].strip():
+                or not spec[field].strip() or len(spec[field]) > 512:
             problems.append(f"{field} required")
+    def _norm(value):
+        return value.strip().casefold() if isinstance(value, str) else None
+    if _norm(spec.get("treatment")) is not None \
+            and _norm(spec.get("treatment")) == _norm(spec.get("outcome")):
+        problems.append("treatment and outcome must differ")
     if spec.get("expected_direction") not in ("positive", "negative",
                                               "two_sided"):
         problems.append("expected_direction must be positive/negative/"
@@ -65,6 +70,9 @@ def validate_spec(spec) -> Dict:
         problems.append("confounders must be a list (possibly empty only "
                         "with justification)")
         confounders = []
+    elif len(confounders) > 100:
+        problems.append("confounders must be at most 100")
+        confounders = confounders[:100]
     elif not confounders and not (
             isinstance(spec.get("no_confounders_justification"), str)
             and spec["no_confounders_justification"].strip()):
@@ -74,14 +82,19 @@ def validate_spec(spec) -> Dict:
     for confounder in confounders:
         if not isinstance(confounder, dict) \
                 or not isinstance(confounder.get("name"), str) \
-                or not confounder["name"].strip():
+                or not confounder["name"].strip() \
+                or len(confounder["name"]) > 128:
             problems.append("each confounder needs a name")
             continue
-        name = confounder["name"]
-        if name in seen:
+        # " Age " / "age" / "Dose" vs treatment "dose" are the same
+        # variable: casing/whitespace must not launder a duplicate or
+        # a treatment-as-confounder past the spec check.
+        name = confounder["name"].strip()
+        if name.casefold() in seen:
             problems.append(f"duplicate confounder {name}")
-        seen.add(name)
-        if name in (spec.get("treatment"), spec.get("outcome")):
+        seen.add(name.casefold())
+        if name.casefold() in (_norm(spec.get("treatment")),
+                               _norm(spec.get("outcome"))):
             problems.append(f"confounder {name} is treatment/outcome")
         measured = _parse(confounder.get("measured_at"))
         if measured is None:
