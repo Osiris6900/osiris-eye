@@ -79,6 +79,11 @@ def simulate_signals(
             raise ValueError("strategy equity overflowed finite range")
         peak = max(peak, equity)
         max_drawdown = max(max_drawdown, (peak - equity) / peak)
+    # The final applied exposure is still open at the end: closing it
+    # costs one more unit of turnover that total_return does not
+    # charge. Report it instead of letting the open position flatter
+    # the result.
+    liquidation_cost = abs(previous_exposure) * cost_bps / 10000.0
     return {
         "periods": len(strategy_returns),
         "strategy_returns": strategy_returns,
@@ -86,6 +91,13 @@ def simulate_signals(
         "max_drawdown": max_drawdown,
         "total_turnover": sum(turnovers),
         "cost_bps_per_unit_turnover": cost_bps,
+        "open_exposure_at_end": previous_exposure,
+        "final_liquidation_cost_fraction": liquidation_cost,
+        "final_liquidation_cost_included_in_total_return": False,
+        "total_return_after_liquidation_cost":
+            equity * (1.0 - liquidation_cost) - 1.0,
         "signal_alignment": "signal[t-1]_applied_to_return[t]",
         "execution": "not_simulated",
+        "live_trading_authorized": False,
+        "paper_only": True,
     }

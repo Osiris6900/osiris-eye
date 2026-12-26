@@ -149,6 +149,16 @@ def evaluate_liquidity(observations, *, order_value,
         "liquidation_horizon": horizon_score,
     }
     composite = 100.0 * sum(components.values()) / len(components)
+    # Tail guard: medians alone let a minority of catastrophic days
+    # (40% of the sample at a 5000 bps spread and zero depth) hide
+    # behind a "liquid" verdict. An observation is stressed when its
+    # own spread/depth/horizon leg is at the illiquid end; more than
+    # a quarter stressed downgrades the verdict one step.
+    stressed = sum(
+        1 for spread, depth, value in zip(spreads, depths, traded)
+        if spread > 100.0 or depth < order
+        or participation * value < order / 20.0)
+    stressed_fraction = stressed / len(observations)
     if len(observations) < 5:
         verdict = "insufficient_data"
     elif composite >= 70.0:
@@ -157,6 +167,14 @@ def evaluate_liquidity(observations, *, order_value,
         verdict = "marginal_for_order_size"
     else:
         verdict = "illiquid_for_order_size"
+    tail_guard_applied = False
+    if stressed_fraction > 0.25 and verdict == "liquid_for_order_size":
+        verdict, tail_guard_applied = "marginal_for_order_size", True
+    elif stressed_fraction > 0.25 and verdict == "marginal_for_order_size":
+        verdict, tail_guard_applied = "illiquid_for_order_size", True
+    implied_move_bps = median_amihud * order * 10_000.0
+    if not math.isfinite(implied_move_bps):
+        raise ValueError("liquidity result is not finite")
     return {
         "system": 16,
         "observations": len(observations),
@@ -172,6 +190,14 @@ def evaluate_liquidity(observations, *, order_value,
         "component_scores": components,
         "composite_score": composite,
         "verdict": verdict,
+        "stressed_observations": stressed,
+        "stressed_observation_fraction": stressed_fraction,
+        "tail_guard_applied": tail_guard_applied,
+        # Amihud-implied price move for trading the whole order value
+        # at the median impact ratio (heuristic, uncalibrated).
+        "amihud_implied_move_bps_for_order": implied_move_bps,
+        "distinct_observation_timestamps": (
+            len(set(observed)) if observed else None),
         "thresholds_calibrated": False,
         "licensed_depth_feed": False,
         "licensed": False,

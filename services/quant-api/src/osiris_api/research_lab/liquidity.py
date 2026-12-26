@@ -43,7 +43,10 @@ def amihud(returns: List[float], volumes: List[float]) -> float:
             vals.append(abs(r) / v)
     if not vals:
         raise ValueError("at least one positive volume required (no-data fails closed)")
-    result = sum(vals) / len(vals)
+    # Scaled mean: sum(vals) overflows for individually-finite ratios
+    # (1e308 + 1e308) although their mean is finite and well defined.
+    scale = max(vals)
+    result = scale * (sum(v / scale for v in vals) / len(vals)) if scale else 0.0
     if not math.isfinite(result):
         raise ValueError("amihud result is not finite")
     return result
