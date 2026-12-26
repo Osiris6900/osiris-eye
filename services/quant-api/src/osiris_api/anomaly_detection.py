@@ -61,18 +61,56 @@ def _robust_z(values: list[float]) -> tuple[list[float], str]:
     return [(v - median) / scale for v in values], method
 
 
-def _ewma_residual_z(values: list[float], alpha: float) -> list[float]:
-    """Causal: point t is scored against EWMA of points before t."""
+def _ewma_residual_z(values: list[float],
+                     alpha: float) -> tuple[list[float], int]:
+    """Causal: point t is scored against EWMA of points before t.
+
+    Returns (scores, warmup_points): points scored while the EWMA
+    variance was still 0 get z=0 by construction -- an early spike
+    there is invisible to this half of the ensemble, and the count
+    is reported instead of letting 0.0 read as "normal".
+    """
     scores = [0.0]
+    warmup = 1
     level = values[0]
     var = 0.0
     for t in range(1, len(values)):
         residual = values[t] - level
         scale = math.sqrt(var) if var > 0 else 0.0
-        scores.append(residual / scale if scale > 0 else 0.0)
+        if scale > 0:
+            scores.append(residual / scale)
+        else:
+            scores.append(0.0)
+            warmup += 1
         var = (1 - alpha) * var + alpha * residual ** 2
         level = (1 - alpha) * level + alpha * values[t]
-    return scores
+    return scores, warmup
+
+
+def _rescale_extreme(values: list[float]) -> list[float]:
+    """Scale-invariant scores must not overflow/underflow on units.
+
+    Values around 1e308 crashed residual**2 with OverflowError (not
+    a fail-closed ValueError); values around 1e-200 underflowed the
+    scale to a fake constant series.  Robust/EWMA z-scores are
+    unchanged by a positive rescale.
+    """
+    scale = max(abs(v) for v in values)
+    if scale == 0.0 or 1e-50 <= scale <= 1e50:
+        return values
+    return [v / scale for v in values]
+
+
+def _require_finite_result(value: Any) -> None:
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("anomaly result is not finite")
+    elif isinstance(value, dict):
+        for item in value.values():
+            _require_finite_result(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _require_finite_result(item)
 
 
 def _invert(matrix: list[list[float]]) -> list[list[float]]:
@@ -101,6 +139,16 @@ def _mahalanobis(features: dict[str, list[float]],
     names = sorted(features)
     k = len(names)
     n = len(features[names[0]])
+    # Per-feature rescale by max |value|: Mahalanobis distance (and
+    # diagonal shrinkage) is invariant under it, but the inverse's
+    # absolute 1e-12 pivot floor is not -- features in 1e-100 units
+    # were declared singular and 1e200 units overflowed covariance.
+    scaled: dict[str, list[float]] = {}
+    for name in names:
+        peak = max(abs(x) for x in features[name])
+        scaled[name] = ([v / peak for v in features[name]]
+                        if peak > 0 else list(features[name]))
+    features = scaled
     means = {name: mean(features[name]) for name in names}
     cov = [[sum((features[a][t] - means[a]) * (features[b][t] - means[b])
                  for t in range(n)) / (n - 1) for b in names]
@@ -129,7 +177,9 @@ def _mahalanobis(features: dict[str, list[float]],
         "distance_threshold": threshold,
         "threshold_method": "wilson_hilferty_chi2_99pct_approximation",
         "flagged_count": len(flagged),
+        "flagged_fraction": len(flagged) / n,
         "flagged_indexes": flagged[:_MAX_FLAGGED_REPORTED],
+        "distance_scope": "in_sample_mean_covariance_masking_possible",
         "max_distance": max(distances),
         "max_distance_index": distances.index(max(distances)),
     }
@@ -153,9 +203,14 @@ def evaluate_anomaly(payload: Any) -> dict[str, Any]:
     alpha = finite(payload.get("ewma_alpha", 0.1), "ewma_alpha")
     if not 0.0 < alpha < 1.0:
         raise ValueError("ewma_alpha must be in (0, 1)")
+    if payload.get("features") is None and payload.get("shrinkage") is not None:
+        # Silently ignoring a supplied shrinkage would let a caller
+        # believe a Mahalanobis run happened when none did.
+        raise ValueError("shrinkage requires features")
 
-    robust, robust_method = _robust_z(values)
-    ewma = _ewma_residual_z(values, alpha)
+    scaled_values = _rescale_extreme(values)
+    robust, robust_method = _robust_z(scaled_values)
+    ewma, ewma_warmup = _ewma_residual_z(scaled_values, alpha)
     scores = [(abs(r) + abs(e)) / 2.0 for r, e in zip(robust, ewma)]
     flagged = [t for t, s in enumerate(scores) if s >= threshold]
     top = sorted(range(n), key=lambda t: scores[t], reverse=True)[:10]
@@ -165,9 +220,16 @@ def evaluate_anomaly(payload: Any) -> dict[str, Any]:
         "observations": n,
         "threshold": threshold,
         "ensemble": "mean(|robust_z|, |causal_ewma_residual_z|)",
+        # The robust half uses the full series (future included), so
+        # ensemble flags are not causal even though the EWMA half is.
+        "score_causality": "robust_z_full_series_lookahead_"
+                           "ewma_z_causal_ensemble_not_causal",
         "robust_method": robust_method,
         "ewma_alpha": alpha,
+        "ewma_warmup_points_scored_zero": ewma_warmup,
+        "threshold_scope": "caller_chosen_in_sample_not_calibrated",
         "flagged_count": len(flagged),
+        "flagged_fraction": len(flagged) / n,
         "flagged_indexes": flagged[:_MAX_FLAGGED_REPORTED],
         "flagged_truncated": len(flagged) > _MAX_FLAGGED_REPORTED,
         "top_scores": [{"index": t, "score": scores[t],
@@ -191,13 +253,22 @@ def evaluate_anomaly(payload: Any) -> dict[str, Any]:
         tn = n - tp - fp - fn
         precision = tp / (tp + fp) if tp + fp else None
         recall = tp / (tp + fn) if tp + fn else None
-        f1 = (2 * precision * recall / (precision + recall)
-              if precision and recall else None)
+        # tp=0 with both fp and fn present is F1 = 0, not undefined:
+        # the old `if precision and recall` reported None for a
+        # detector that flagged only wrong points and missed every
+        # labelled event -- the worst outcome read as "no score".
+        if precision is None or recall is None:
+            f1 = None
+        elif precision + recall == 0:
+            f1 = 0.0
+        else:
+            f1 = 2 * precision * recall / (precision + recall)
         result["label_evaluation"] = {
             "true_positives": tp, "false_positives": fp,
             "false_negatives": fn, "true_negatives": tn,
             "precision": precision, "recall": recall, "f1": f1,
             "false_positive_rate": fp / (fp + tn) if fp + tn else None,
+            "true_negative_rate": tn / (fp + tn) if fp + tn else None,
             "scope": "in_sample_on_supplied_labels_only",
         }
     else:
@@ -206,6 +277,11 @@ def evaluate_anomaly(payload: Any) -> dict[str, Any]:
     if payload.get("features") is not None:
         features = aligned_series(payload["features"], "features",
                                   min_len=30)
+        if len({name.casefold() for name in features}) != len(features):
+            # {"X": .., "x": ..} would double-count one feature in
+            # the Mahalanobis distance under two names.
+            raise ValueError(
+                "features must be unique ignoring case")
         if len(features) > _MAX_FEATURES:
             raise ValueError(f"at most {_MAX_FEATURES} features")
         if len(next(iter(features.values()))) != n:
@@ -216,4 +292,5 @@ def evaluate_anomaly(payload: Any) -> dict[str, Any]:
         result["mahalanobis"] = _mahalanobis(features, shrinkage)
     else:
         result["mahalanobis"] = None
+    _require_finite_result(result)
     return result

@@ -70,8 +70,22 @@ def _quantile(sorted_values: list[float], q: float) -> float:
 def _historical_var_es(losses_sorted: list[float],
                        confidence: float) -> tuple[float, float]:
     var = _quantile(losses_sorted, confidence)
-    tail = [x for x in losses_sorted if x >= var]
-    es = mean(tail) if tail else var
+    # Fractional-tail ES: average exactly the worst (1-confidence)
+    # probability mass, splitting the boundary observation.  Averaging
+    # every loss >= VaR instead lets ties at VaR inflate the tail mass
+    # (e.g. 80x0, 15x0.05, 5x0.20 at 85% gave ES 0.0875 over a 20%
+    # tail where the worst-15% mean is 0.10), understating ES exactly
+    # when losses cluster at the quantile.
+    tail_mass = (1.0 - confidence) * len(losses_sorted)
+    weighted_sum = 0.0
+    remaining = tail_mass
+    for loss in reversed(losses_sorted):
+        if remaining <= 0.0:
+            break
+        take = min(1.0, remaining)
+        weighted_sum += take * loss
+        remaining -= take
+    es = weighted_sum / tail_mass if tail_mass > 0 else var
     return var, max(es, var)
 
 
@@ -91,11 +105,33 @@ def _ewma_var_es(losses: list[float], confidence: float,
         if cumulative >= target:
             var = loss
             break
-    tail = [(loss, w) for loss, w in weighted if loss >= var]
-    tail_weight = sum(w for _, w in tail)
-    es = (sum(loss * w for loss, w in tail) / tail_weight
-          if tail_weight > 0 else var)
+    # Same fractional-tail rule as the historical estimator, in
+    # weight space: exactly the worst (1-confidence) of total weight,
+    # splitting the boundary observation's weight.
+    tail_mass = (1.0 - confidence) * total
+    weighted_sum = 0.0
+    remaining = tail_mass
+    for loss, weight in reversed(weighted):
+        if remaining <= 0.0:
+            break
+        take = min(weight, remaining)
+        weighted_sum += take * loss
+        remaining -= take
+    es = weighted_sum / tail_mass if tail_mass > 0 else var
     return var, max(es, var)
+
+
+def _ewma_effective_sample_size(n: int, lam: float) -> float:
+    """(sum w)^2 / sum w^2 for decay weights; ~1 when lam -> 0.
+
+    A tiny lambda makes the EWMA tail estimate rest on effectively
+    the newest observation alone, which the plain observation count
+    (and its tail_reliable flag) would never reveal.
+    """
+    weights = [lam ** (n - 1 - i) for i in range(n)]
+    total = math.fsum(weights)
+    squares = math.fsum(w * w for w in weights)
+    return (total * total / squares) if squares > 0 else 0.0
 
 
 def _kupiec(exceptions: int, observations: int,
@@ -119,6 +155,59 @@ def _kupiec(exceptions: int, observations: int,
     return {"exceptions": x, "observations": n, "expected_rate": p,
             "observed_rate": rate, "lr_statistic": lr,
             "p_value": math.erfc(math.sqrt(lr / 2.0))}
+
+
+def _christoffersen(exception_flags: list[bool],
+                    kupiec_lr: float | None) -> dict[str, Any]:
+    """Christoffersen independence + conditional-coverage LR tests.
+
+    Kupiec alone passes a VaR whose exceptions arrive in one cluster
+    (the failure mode that matters in a crisis) as long as the total
+    count is right.  LR_ind tests exception-to-exception transitions
+    against a single pooled rate; LR_cc = LR_uc + LR_ind is
+    chi-square(2), whose survival function is exp(-lr/2) exactly.
+    With no exceptions (or no non-exceptions) independence is
+    untestable and reported as None, never as a pass.
+    """
+    n00 = n01 = n10 = n11 = 0
+    for current, nxt in zip(exception_flags, exception_flags[1:]):
+        if current and nxt:
+            n11 += 1
+        elif current:
+            n10 += 1
+        elif nxt:
+            n01 += 1
+        else:
+            n00 += 1
+    counts = {"no_exception_to_no_exception": n00,
+              "no_exception_to_exception": n01,
+              "exception_to_no_exception": n10,
+              "exception_to_exception": n11}
+    if n10 + n11 == 0 or n00 + n01 == 0 or kupiec_lr is None:
+        return {"transition_counts": counts,
+                "independence_lr_statistic": None,
+                "independence_p_value": None,
+                "conditional_coverage_lr_statistic": None,
+                "conditional_coverage_p_value": None,
+                "independence_note": "untestable_without_both_states"}
+    pi01 = n01 / (n00 + n01)
+    pi11 = n11 / (n10 + n11)
+    pi = (n01 + n11) / (n00 + n01 + n10 + n11)
+
+    def term(count: int, prob: float) -> float:
+        return count * math.log(prob) if count else 0.0
+
+    ll_null = term(n00 + n10, 1 - pi) + term(n01 + n11, pi)
+    ll_alt = (term(n00, 1 - pi01) + term(n01, pi01)
+              + term(n10, 1 - pi11) + term(n11, pi11))
+    lr_ind = max(0.0, -2.0 * (ll_null - ll_alt))
+    lr_cc = kupiec_lr + lr_ind
+    return {"transition_counts": counts,
+            "independence_lr_statistic": lr_ind,
+            "independence_p_value": math.erfc(math.sqrt(lr_ind / 2.0)),
+            "conditional_coverage_lr_statistic": lr_cc,
+            "conditional_coverage_p_value": math.exp(-lr_cc / 2.0),
+            "independence_note": "christoffersen_markov_independence"}
 
 
 def evaluate_portfolio_var(payload: Any) -> dict[str, Any]:
@@ -200,6 +289,7 @@ def evaluate_portfolio_var(payload: Any) -> dict[str, Any]:
     sigma_p = math.sqrt(max(variance_p, 0.0))
 
     sqrt_h = math.sqrt(horizon)
+    ewma_ess = _ewma_effective_sample_size(n, lam)
     by_confidence: dict[str, Any] = {}
     for confidence in confidences:
         z = _NORM.inv_cdf(confidence)
@@ -217,7 +307,12 @@ def evaluate_portfolio_var(payload: Any) -> dict[str, Any]:
                            "expected_shortfall": hist_es * sqrt_h},
             "ewma_weighted": {"var": ewma_var * sqrt_h,
                               "expected_shortfall": ewma_es * sqrt_h,
-                              "lambda": lam},
+                              "lambda": lam,
+                              "effective_sample_size": ewma_ess,
+                              "effective_tail_observations": (
+                                  (1.0 - confidence) * ewma_ess),
+                              "tail_reliable": (
+                                  (1.0 - confidence) * ewma_ess >= 5)},
             "parametric_normal": {
                 "var": param_var,
                 "expected_shortfall": max(param_es, param_var)},
@@ -257,16 +352,28 @@ def evaluate_portfolio_var(payload: Any) -> dict[str, Any]:
     backtest: dict[str, Any] = {}
     for confidence in confidences:
         train_var, _ = _historical_var_es(train_sorted, confidence)
-        exceptions = sum(1 for loss in losses[half:] if loss > train_var)
+        flags = [loss > train_var for loss in losses[half:]]
+        kupiec = _kupiec(sum(flags), n - half, confidence)
         backtest[f"{confidence:.4f}"] = {
             "train_var": train_var,
-            **_kupiec(exceptions, n - half, confidence),
+            **kupiec,
+            **_christoffersen(flags, kupiec["lr_statistic"]),
+            # The backtest is always 1-period; when the caller asked
+            # for a longer horizon it does not validate that horizon.
+            "backtest_horizon_days": 1,
+            "backtest_matches_requested_horizon": horizon == 1,
         }
 
     top = confidences[-1]
     standalone = {}
     for a in assets:
-        asset_losses = sorted(-r for r in history[a])
+        # Signed position: a short's standalone loss is the asset's
+        # upside.  Using the long-side VaR for a short (the old code)
+        # reported 0 standalone risk for a short into a jump-prone
+        # asset and a diversification benefit of minus the whole
+        # portfolio VaR.
+        sign = 1.0 if weights[a] > 0 else (-1.0 if weights[a] < 0 else 0.0)
+        asset_losses = sorted(-sign * r for r in history[a])
         standalone[a], _ = _historical_var_es(asset_losses, top)
     weighted_standalone = sum(abs(weights[a]) * standalone[a]
                               for a in assets)
@@ -293,8 +400,13 @@ def evaluate_portfolio_var(payload: Any) -> dict[str, Any]:
             "portfolio_historical_var": portfolio_hist_var,
             "diversification_benefit": (
                 weighted_standalone * sqrt_h - portfolio_hist_var),
+            "standalone_historical_var_by_asset": {
+                a: standalone[a] * sqrt_h for a in assets},
+            "standalone_basis": "signed_position_long_or_short",
         },
         "loss_convention": "positive_number_is_a_loss_fraction",
+        "expected_shortfall_method": (
+            "fractional_tail_worst_probability_mass"),
         "independent_signoff": False,
         "validated_forecast": False,
     }
