@@ -6,10 +6,17 @@ This evaluator is deliberately a gate, not a claim:
 
 * point-in-time audit — a value available after the decision time is
   lookahead; any violation rejects the whole evaluation (fail-closed);
-* coverage / missingness against the expected observation count;
+* coverage / missingness against the expected observation count —
+  record coverage alone hides missing values (half the values null
+  still read as full coverage), so clean coverage and the missing
+  rate are reported too, and a mostly-missing series cannot earn
+  the evaluated verdict;
 * information coefficient (Spearman rank correlation between the
   series value and the subsequent forward return) computed only on
-  point-in-time-clean, present observations, with sign hit-rate;
+  point-in-time-clean, present observations, with sign hit-rate,
+  an approximate in-sample significance (z / p, normal approx) and
+  the top-vs-bottom quintile forward-return spread, so a tiny IC
+  on a handful of points is not dressed up as a finding;
 * staleness (decision time minus available time) summary.
 
 Honest limits: caller-supplied records, in-sample IC, no transaction
@@ -147,22 +154,56 @@ def evaluate_alt_series(records, *, expected_observations=None) -> Dict:
 
     if ic is not None and not math.isfinite(ic):
         ic = None  # overflowed correlation is degenerate, never NaN out
+    missing_rate = missing / len(records)
+    # Approximate in-sample IC significance under the null (Spearman
+    # z ~ ic * sqrt(n-1), normal approx).  Overlapping forward-return
+    # windows or autocorrelated records invalidate it; it is a
+    # screening gauge, never proof of predictive value.
+    ic_z = ic_p = None
+    quintile_spread = None
+    if ic is not None and n_clean > 2:
+        ic_z = ic * math.sqrt(n_clean - 1)
+        ic_p = math.erfc(abs(ic_z) / math.sqrt(2.0))
+        ranked = sorted(zip(clean_values, clean_returns))
+        tail = n_clean // 5
+        if tail:
+            bottom = statistics.fmean(r for _, r in ranked[:tail])
+            top = statistics.fmean(r for _, r in ranked[-tail:])
+            quintile_spread = top - bottom
+            if not math.isfinite(quintile_spread):
+                quintile_spread = None
     if violations:
         verdict = "rejected_violations"
     elif n_clean < MIN_CLEAN_FOR_IC:
         verdict = "insufficient_clean_data"
     elif ic is None:
         verdict = "degenerate_series"
+    elif missing_rate > 0.5:
+        # Clean points exist, but most of the series is absent: the
+        # surviving sample may be exactly the non-random part.
+        verdict = "excessive_missingness"
     else:
         verdict = "evaluated_in_sample_only"
     return {
         "records": len(records),
         "clean_observations": n_clean,
         "missing_values": missing,
+        "missing_rate": missing_rate,
         "coverage": (len(records) / expected_observations
                      if expected_observations else None),
+        "clean_coverage": (n_clean / expected_observations
+                           if expected_observations else None),
+        "clean_fraction_of_records": n_clean / len(records),
         "violations": violations,
         "information_coefficient_spearman": ic,
+        "ic_z_approx": ic_z,
+        "ic_p_value_approx": ic_p,
+        "ic_significant_5pct_approx": (
+            ic_p < 0.05 if ic_p is not None else None),
+        "ic_inference_note": (
+            "normal-approx, in-sample; overlapping forward windows "
+            "or autocorrelation invalidate it"),
+        "quintile_spread_forward_return": quintile_spread,
         "sign_hit_rate": hit_rate,
         "median_age_hours": (statistics.median(ages_hours)
                              if ages_hours else None),

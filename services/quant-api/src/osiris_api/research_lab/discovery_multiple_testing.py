@@ -7,7 +7,12 @@ Sharpe helper exists elsewhere, but no family-wise / FDR correction of
 candidate p-values did.  This module provides:
 
 * Bonferroni and Holm (family-wise error rate) adjusted p-values;
-* Benjamini-Hochberg (false discovery rate) adjusted p-values;
+* Benjamini-Hochberg (false discovery rate) adjusted p-values, plus
+  Benjamini-Yekutieli adjusted p-values: BH only controls FDR under
+  independence / positive dependence, while strategy variants tried
+  on the same data are arbitrarily (often negatively) dependent, so
+  BH alone is anti-conservative there.  BY pays the harmonic factor
+  c(m) = sum(1/i) and controls FDR under arbitrary dependence;
 * hidden-trial penalisation: if ``total_trials`` exceeds the reported
   candidates, the unreported trials are padded in as p=1.0, so
   selectively reporting only the winners cannot shrink the correction.
@@ -108,6 +113,15 @@ def adjust_pvalues(candidates, *, alpha=0.05, total_trials=None) -> Dict:
         idx = order[rank]
         running = min(running, m / (rank + 1) * family[idx])
         bh[idx] = min(1.0, running)
+    # Benjamini-Yekutieli: same step-up shape as BH with the harmonic
+    # factor c(m); valid under arbitrary dependence between trials.
+    harmonic = sum(1.0 / i for i in range(1, m + 1))
+    by = [1.0] * m
+    running = 1.0
+    for rank in range(m - 1, -1, -1):
+        idx = order[rank]
+        running = min(running, harmonic * m / (rank + 1) * family[idx])
+        by[idx] = min(1.0, running)
 
     rows = [{
         "name": names[i],
@@ -115,9 +129,11 @@ def adjust_pvalues(candidates, *, alpha=0.05, total_trials=None) -> Dict:
         "bonferroni_adjusted": bonferroni[i],
         "holm_adjusted": holm[i],
         "bh_adjusted": bh[i],
+        "by_adjusted": by[i],
         "survives_bonferroni": bonferroni[i] < alpha,
         "survives_holm": holm[i] < alpha,
         "survives_bh_fdr": bh[i] < alpha,
+        "survives_by_fdr": by[i] < alpha,
     } for i in range(reported)]
     survivors_holm = [r["name"] for r in rows if r["survives_holm"]]
     return {
@@ -130,6 +146,12 @@ def adjust_pvalues(candidates, *, alpha=0.05, total_trials=None) -> Dict:
         "survivors_holm": survivors_holm,
         "survivors_bh_fdr": [r["name"] for r in rows
                              if r["survives_bh_fdr"]],
+        "survivors_by_fdr": [r["name"] for r in rows
+                             if r["survives_by_fdr"]],
+        "by_harmonic_factor": harmonic,
+        "dependence_note": (
+            "BH assumes independence/positive dependence; BY controls "
+            "FDR under arbitrary dependence between trials"),
         "verdict": ("survivors_after_family_wise_correction"
                     if survivors_holm
                     else "no_survivor_after_correction"),
