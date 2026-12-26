@@ -35,8 +35,12 @@ class RateLimited(RuntimeError):
             retry_after_seconds, (int, float)
         ):
             raise ValueError("invalid_retry_after")
+        try:
+            bounded = math.isfinite(retry_after_seconds)
+        except OverflowError:
+            bounded = False
         if (
-            not math.isfinite(retry_after_seconds)
+            not bounded
             or retry_after_seconds < MIN_RETRY_AFTER_SECONDS
             or retry_after_seconds > MAX_RETRY_AFTER_SECONDS
         ):
@@ -127,15 +131,19 @@ def jittered_reconnect_delay(
         raise ValueError("invalid_reconnect_attempt")
     if not isinstance(material, str) or not material.strip() or len(material) > 128:
         raise ValueError("invalid_reconnect_material")
-    if (
-        isinstance(base_seconds, bool)
-        or isinstance(cap_seconds, bool)
-        or not isinstance(base_seconds, (int, float))
-        or not isinstance(cap_seconds, (int, float))
-        or not math.isfinite(base_seconds)
-        or not math.isfinite(cap_seconds)
-        or not 0 < float(base_seconds) <= float(cap_seconds) <= 300
-    ):
+    try:
+        bounds_ok = (
+            not isinstance(base_seconds, bool)
+            and not isinstance(cap_seconds, bool)
+            and isinstance(base_seconds, (int, float))
+            and isinstance(cap_seconds, (int, float))
+            and math.isfinite(base_seconds)
+            and math.isfinite(cap_seconds)
+            and 0 < float(base_seconds) <= float(cap_seconds) <= 300
+        )
+    except OverflowError:
+        bounds_ok = False
+    if not bounds_ok:
         raise ValueError("invalid_backoff_bounds")
     ceiling = min(float(cap_seconds), float(base_seconds) * (2 ** (attempt - 1)))
     floor = ceiling / 2.0
@@ -164,6 +172,8 @@ def endpoint_health_score(entry: Mapping[str, Any]) -> float:
         or not isinstance(failures, int)
         or successes < 0
         or failures < 0
+        or successes > 10**12
+        or failures > 10**12
     ):
         raise ValueError("invalid_endpoint_counters")
     if successes == 0 and failures == 0:
@@ -172,15 +182,16 @@ def endpoint_health_score(entry: Mapping[str, Any]) -> float:
         return 0.0
     ratio = successes / (successes + failures)
     rtt = entry.get("ewma_rtt_ms")
-    rtt_ok = (
-        not isinstance(rtt, bool)
-        and isinstance(rtt, (int, float))
-        and math.isfinite(float(rtt))
-        and float(rtt) >= 0
-    )
-    if not rtt_ok:
-        latency = 1.0
+    try:
+        rtt_value = float(rtt) if not isinstance(rtt, bool) \
+            and isinstance(rtt, (int, float)) else None
+    except OverflowError:  # huge int RTT is unknown, not a crash
+        rtt_value = None
+    if rtt_value is None or not math.isfinite(rtt_value) or rtt_value < 0:
+        # Unknown latency must not score as zero latency (factor 1.0);
+        # price it as a mediocre 1000ms round-trip instead.
+        latency = 0.5
     else:
-        latency = max(1.0 / (1.0 + float(rtt) / 1000.0), 1e-3)
+        latency = max(1.0 / (1.0 + rtt_value / 1000.0), 1e-3)
     rounded = round(0.5 + 0.5 * ratio * latency, 6)
     return 0.500001 if rounded <= 0.5 else rounded

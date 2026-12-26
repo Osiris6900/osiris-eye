@@ -63,9 +63,12 @@ def _num(value: object, field: str, *, minimum: float = 0.0,
     return number
 
 
-def _int(value: object, field: str, *, minimum: int = 0) -> int:
+def _int(value: object, field: str, *, minimum: int = 0,
+         maximum: int = 10**12) -> int:
+    # Bounded above too: unbounded sample counts overflow float division
+    # in the Wilson bound instead of failing closed.
     if isinstance(value, bool) or not isinstance(value, int) \
-            or value < minimum:
+            or value < minimum or value > maximum:
         raise RolloutRejected(f"invalid_{field}")
     return value
 
@@ -81,7 +84,9 @@ def wilson_upper_bound(errors: int, samples: int, *, z: float = 1.96) -> float:
     samples = _int(samples, "samples", minimum=1)
     if errors > samples:
         raise RolloutRejected("errors_exceed_samples")
-    z = _num(z, "z", exclusive_min=True)
+    # A near-zero z would shrink the bound to the point estimate and
+    # defeat the small-sample protection; cap both ends.
+    z = _num(z, "z", minimum=1.0, maximum=10.0)
     p = errors / samples
     denom = 1.0 + z * z / samples
     centre = (p + z * z / (2 * samples)) / denom
@@ -90,12 +95,45 @@ def wilson_upper_bound(errors: int, samples: int, *, z: float = 1.96) -> float:
     return min(1.0, centre + margin)
 
 
+def _check_manifest_shape(value: Any, depth: int = 0) -> None:
+    """Manifest must be plain JSON data: string keys, bounded depth/size.
+
+    Non-string keys canonicalise ambiguously ({1:..} vs {"1":..} produce
+    the same JSON), and deeply nested input would crash the encoder
+    with RecursionError instead of failing closed.
+    """
+    if depth > 32:
+        raise RolloutRejected("manifest_too_deeply_nested")
+    if isinstance(value, Mapping):
+        if len(value) > 1000:
+            raise RolloutRejected("manifest_too_large")
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise RolloutRejected("manifest_keys_must_be_strings")
+            _check_manifest_shape(item, depth + 1)
+    elif isinstance(value, list):
+        if len(value) > 1000:
+            raise RolloutRejected("manifest_too_large")
+        for item in value:
+            _check_manifest_shape(item, depth + 1)
+    elif value is None or isinstance(value, (str, bool, int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            raise RolloutRejected("manifest_not_canonical_json")
+        if isinstance(value, str) and len(value) > 100_000:
+            raise RolloutRejected("manifest_too_large")
+    else:
+        raise RolloutRejected("manifest_not_canonical_json")
+
+
 def _canonical_digest(value: Any) -> str:
+    _check_manifest_shape(value)
     try:
         blob = json.dumps(value, sort_keys=True, separators=(",", ":"),
                           allow_nan=False).encode()
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, RecursionError) as exc:
         raise RolloutRejected("manifest_not_canonical_json") from exc
+    if len(blob) > 1_000_000:
+        raise RolloutRejected("manifest_too_large")
     return hashlib.sha256(blob).hexdigest()
 
 
@@ -127,11 +165,14 @@ def _parse_stages(raw: Any) -> list[dict[str, Any]]:
         stages.append({
             "name": name, "paper_traffic_percent": percent,
             "min_samples": min_samples,
+            # A 100%-error ceiling is not a gate; cap it at 50% so a
+            # stage cannot be configured to pass any observation.
             "max_error_rate": _num(row["max_error_rate"], "max_error_rate",
-                                   exclusive_min=True, maximum=1.0),
+                                   exclusive_min=True, maximum=0.5),
             "max_latency_p95_ms": _num(row["max_latency_p95_ms"],
                                        "max_latency_p95_ms",
-                                       exclusive_min=True),
+                                       exclusive_min=True,
+                                       maximum=600_000.0),
             "min_soak_seconds": _num(row["min_soak_seconds"],
                                      "min_soak_seconds"),
         })
@@ -169,7 +210,7 @@ def evaluate_deployment_rollout(payload: Any) -> dict[str, Any]:
         raise RolloutRejected("invalid_artifact")
     _exact_keys(artifact, {"digest_sha256", "manifest"}, "artifact")
     claimed = artifact["digest_sha256"]
-    if not isinstance(claimed, str) or not _DIGEST_RE.match(claimed):
+    if not isinstance(claimed, str) or not _DIGEST_RE.fullmatch(claimed):
         raise RolloutRejected("invalid_digest_sha256")
     if not isinstance(artifact["manifest"], Mapping) \
             or not artifact["manifest"]:
@@ -229,8 +270,10 @@ def evaluate_deployment_rollout(payload: Any) -> dict[str, Any]:
         errors = _int(row["errors"], "errors")
         if errors > samples:
             raise RolloutRejected("errors_exceed_samples")
-        latency = _num(row["latency_p95_ms"], "latency_p95_ms")
-        soak = _num(row["soak_seconds"], "soak_seconds")
+        latency = _num(row["latency_p95_ms"], "latency_p95_ms",
+                       maximum=600_000.0)
+        soak = _num(row["soak_seconds"], "soak_seconds",
+                    maximum=31_536_000.0)
         reasons, holds = [], []
         upper = (wilson_upper_bound(errors, samples)
                  if samples else None)
