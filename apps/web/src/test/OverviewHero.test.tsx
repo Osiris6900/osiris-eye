@@ -83,6 +83,14 @@ it('overview hero shows only real snapshot values, never photo demo numbers', as
   expect(mapImg).not.toBeNull();
   expect(mapImg?.getAttribute('src')).toContain('worldMap');
   expect(map.querySelectorAll('.world-map-label').length).toBe(7);
+  // Same-image round: reference map range labels + portfolio
+  // sparkline frame exist, both honestly source-less (no invented
+  // curve, no geo claim behind the range labels).
+  for (const range of ['24H', '1H', '7D', '30D']) {
+    expect(within(map).getByText(range)).toBeInTheDocument();
+  }
+  expect(within(hero).getByLabelText(/Equity history chart unavailable/)).toBeInTheDocument();
+  expect(within(hero).getByText(/Equity history — source not connected/)).toBeInTheDocument();
   expect(screen.getByText(/Connected · Role: analyst/)).toBeInTheDocument();
   expect(screen.getByText('Manual token')).toBeInTheDocument();
   expect(screen.getByLabelText('Dashboard authorization')).toBeInTheDocument();

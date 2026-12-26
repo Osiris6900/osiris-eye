@@ -451,7 +451,9 @@ function OverviewHero({ data, chart }: { data: Dashboard; chart?: React.ReactNod
       <section className="overview-card overview-map" aria-label="Peer map">
         <div className="overview-card-head"><div><h3>Global P2P Network</h3>
           <p className="overview-sub">Peer location telemetry unavailable — decorative map, no geo source.</p></div>
-          <span className="overview-badge">● PAPER LIVE</span></div>
+          <div className="map-controls"><span className="overview-badge">● PAPER LIVE</span>
+            <span className="map-range" aria-label="Map range labels (decorative, no geo source)">
+              <b className="on">24H</b><b>1H</b><b>7D</b><b>30D</b></span></div></div>
         <WorldMapArt/>
         <dl className="overview-map-stats">{mapStats.map(([label, value, note]) =>
           <div key={label}><dt>{label}</dt><dd className={value === '—' ? 'stat-missing' : undefined}>{value}</dd><small>{note}</small></div>)}</dl>
@@ -464,6 +466,16 @@ function OverviewHero({ data, chart }: { data: Dashboard; chart?: React.ReactNod
         <p className={equity === 'Unavailable' ? 'overview-big stat-missing' : 'overview-big'}>{equity === 'Unavailable' ? '—' : equity}</p>
         {equity === 'Unavailable' &&
           <p className="overview-sub" role="status">Verified paper equity unavailable — withheld until the canonical ledger reconciles with fresh marks; no demo balance is shown.</p>}
+        {/* Reference sparkline area, honest state: no equity-history
+            series is in the pipeline, so the frame stays empty with a
+            dashed baseline instead of an invented curve. */}
+        <div className="portfolio-spark" role="img" aria-label="Equity history chart unavailable — source not connected">
+          <svg viewBox="0 0 320 72" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M0 58 H320" className="spark-baseline"/>
+            <path d="M0 18 H320 M0 38 H320" className="spark-grid"/>
+          </svg>
+          <span>Equity history — source not connected</span>
+        </div>
         <div className="portfolio-rows">
           <div><small>Realized P&amp;L</small><b className={verified ? undefined : 'stat-missing'}>{verified ? amount(pnl?.realized) : '—'}</b></div>
           <div><small>Win Rate</small><b className="stat-missing">—</b></div>
@@ -598,7 +610,7 @@ export function DashboardWorkspace({ page, authorization, onAuthorization }: {
       <p className="connection-line">{autoConnected && !authorization.trim()
         ? 'Auto-connected via quickstart (analyst, paper-only)'
         : `Connected · Role: ${data.role} · paper-only`}
-        <span className="connection-meta"> · Backend snapshot: {data.generated_at} · live execution disabled · 30s refresh</span></p>
+        <span className="connection-meta"> · Backend snapshot: {data.generated_at.slice(11, 19)} UTC · live execution disabled</span></p>
       <button type="button" disabled={loading} onClick={refresh}>Refresh dashboard</button>
       <button type="button" onClick={() => { autoDisabled.current = true; setAutoConnected(false); setAutoTrying(false); onAuthorization(''); }}>Disconnect dashboard</button>
       <details className="manual-token"><summary>Manual token</summary>
