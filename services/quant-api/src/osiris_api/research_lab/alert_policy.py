@@ -5,7 +5,10 @@ be emitted.  This pure policy function takes raised alert events and
 decides, per event, emit / suppress / escalate:
 
 * deduplication — repeats of the same key inside the dedup window of
-  the last emitted alert are suppressed (counted, not lost);
+  the last emitted alert are suppressed (counted, not lost), unless
+  that emitted alert was acknowledged: an ack closes the incident,
+  so the next raise is a recurrence and must emit/escalate rather
+  than be swallowed as a duplicate of an already-handled alert;
 * flap suppression — a key raising at/above the flap threshold inside
   the flap window is suppressed as flapping instead of paging repeatedly;
 * escalation — an unacknowledged high/critical alert older than the
@@ -17,6 +20,7 @@ external channel is touched, and ``delivery_authorized`` /
 ``external_delivery`` are always False — external delivery-channel
 evidence remains the external blocker for system 67.  Paper-only.
 """
+from collections import deque
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
@@ -114,28 +118,38 @@ def decide_alerts(events, *, now, dedup_window_seconds=900,
     parsed.sort(key=lambda e: (e["raised"], e["index"]))
 
     decisions: List[Dict] = []
-    last_emitted: Dict[str, tuple] = {}  # key -> (raised, severity rank)
-    raises_by_key: Dict[str, List[datetime]] = {}
+    # key -> (raised, severity rank, acknowledged)
+    last_emitted: Dict[str, tuple] = {}
+    raises_by_key: Dict[str, deque] = {}
     suppressed_duplicates = 0
+    suppressed_flapping = 0
     for event in parsed:
         key = event["key"]
-        history = raises_by_key.setdefault(key, [])
+        # Events are time-sorted, so a deque pruned to the flap window
+        # keeps this O(1) amortised instead of rescanning the key's
+        # whole history per event (quadratic at the 10k-event bound).
+        history = raises_by_key.setdefault(key, deque())
         history.append(event["raised"])
-        recent = [t for t in history
-                  if (event["raised"] - t).total_seconds()
-                  <= flap_window]
-        flapping = len(recent) >= flap_threshold
+        while (event["raised"] - history[0]).total_seconds() \
+                > flap_window:
+            history.popleft()
+        flapping = len(history) >= flap_threshold
         # A severity upgrade is not a duplicate: a low "log" emit must not
         # dedup-suppress the critical page for the same key minutes later.
+        # Neither is a recurrence after acknowledgement: the ack closed
+        # that incident, so suppressing the next raise would hide a
+        # fresh, unhandled alert behind an already-handled one.
         duplicate = key in last_emitted and (
             event["raised"] - last_emitted[key][0]).total_seconds() < dedup \
-            and _SEVERITY_RANK[event["severity"]] <= last_emitted[key][1]
+            and _SEVERITY_RANK[event["severity"]] <= last_emitted[key][1] \
+            and not last_emitted[key][2]
         age = (moment - event["raised"]).total_seconds()
         escalate = (event["acked"] is None
                     and event["severity"] in ("critical", "high")
                     and age > ack_timeout)
         if flapping:
             action, reason = "suppress", "flapping"
+            suppressed_flapping += 1
         elif duplicate:
             # Escalation does not bypass dedup: repeated raises of the
             # same unacked alert inside the window escalate once, not
@@ -145,11 +159,13 @@ def decide_alerts(events, *, now, dedup_window_seconds=900,
         elif escalate:
             action, reason = "escalate", "unacknowledged_past_ack_timeout"
             last_emitted[key] = (event["raised"],
-                                 _SEVERITY_RANK[event["severity"]])
+                                 _SEVERITY_RANK[event["severity"]],
+                                 event["acked"] is not None)
         else:
             action, reason = "emit", "new_alert"
             last_emitted[key] = (event["raised"],
-                                 _SEVERITY_RANK[event["severity"]])
+                                 _SEVERITY_RANK[event["severity"]],
+                                 event["acked"] is not None)
         decisions.append({
             "index": event["index"], "key": key,
             "severity": event["severity"], "action": action,
@@ -164,6 +180,7 @@ def decide_alerts(events, *, now, dedup_window_seconds=900,
         "decisions": decisions,
         "counts": counts,
         "suppressed_duplicates": suppressed_duplicates,
+        "suppressed_flapping": suppressed_flapping,
         "flapping_keys": sorted(
             {d["key"] for d in decisions if d["reason"] == "flapping"}),
         "delivery_authorized": False,

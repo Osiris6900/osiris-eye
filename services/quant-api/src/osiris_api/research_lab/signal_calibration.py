@@ -8,7 +8,13 @@ forecast probabilities against realised binary outcomes:
 * reliability bins (mean forecast vs observed frequency per bin),
   expected / maximum calibration error (ECE / MCE);
 * Brier skill versus the climatology (base-rate) forecast, so a model
-  that merely echoes the base rate scores zero skill.
+  that merely echoes the base rate scores zero skill;
+* discrimination (rank AUC) and the Murphy Brier decomposition
+  (reliability - resolution + uncertainty, grouped by distinct
+  forecast value so the identity is exact).  Calibration alone is
+  not enough: a constant base-rate forecast has ECE 0 yet resolves
+  nothing, so the verdict refuses "calibrated_within_tolerance"
+  when skill is zero/negative or the outcome never varies.
 
 Honest limits: thresholds below are uncalibrated heuristics, the sample
 is caller-supplied (selection bias in what gets scored is the caller's
@@ -94,12 +100,61 @@ def evaluate_calibration(probabilities, outcomes, *, bins=10) -> Dict:
     ece = sum(b["count"] / n * b["gap"] for b in populated)
     mce = max(b["gap"] for b in populated)
 
+    skill = (1.0 - brier / climatology if climatology > 0 else None)
+
+    # Rank AUC (Mann-Whitney with average ranks for ties): the chance a
+    # random positive outranks a random negative.  Undefined (None)
+    # when either outcome class is absent, never a fabricated 0.5.
+    positives = sum(outs)
+    negatives = n - positives
+    if positives and negatives:
+        order = sorted(range(n), key=lambda i: probs[i])
+        ranks = [0.0] * n
+        i = 0
+        while i < n:
+            j = i
+            while j + 1 < n and probs[order[j + 1]] == probs[order[i]]:
+                j += 1
+            average = (i + j) / 2.0 + 1.0
+            for k in range(i, j + 1):
+                ranks[order[k]] = average
+            i = j + 1
+        rank_sum_pos = sum(r for r, o in zip(ranks, outs) if o)
+        auc = ((rank_sum_pos - positives * (positives + 1) / 2.0)
+               / (positives * negatives))
+    else:
+        auc = None
+
+    # Murphy decomposition grouped by distinct forecast value, so
+    # brier == reliability - resolution + uncertainty exactly (up to
+    # float rounding).  Resolution is what a constant forecast lacks.
+    groups: Dict[float, List[int]] = {}
+    for p, o in zip(probs, outs):
+        bucket = groups.setdefault(p, [0, 0])
+        bucket[0] += 1
+        bucket[1] += o
+    reliability = sum(
+        count / n * (p - hits / count) ** 2
+        for p, (count, hits) in groups.items())
+    resolution = sum(
+        count / n * (hits / count - base_rate) ** 2
+        for count, hits in groups.values())
+    uncertainty = base_rate * (1.0 - base_rate)
+
     if n < 30:
         verdict = "insufficient_data"
     elif ece > 0.10:
         verdict = "miscalibrated"
     elif ece > 0.05:
         verdict = "watch"
+    elif skill is None:
+        # ECE looks fine only because the outcome never varied; that
+        # is not evidence of a calibrated, discriminating signal.
+        verdict = "calibrated_single_outcome_class"
+    elif skill <= 0:
+        # Perfectly "calibrated" yet no better than climatology
+        # (e.g. always forecasting the base rate): no discrimination.
+        verdict = "calibrated_but_no_skill"
     else:
         verdict = "calibrated_within_tolerance"
     return {
@@ -110,8 +165,11 @@ def evaluate_calibration(probabilities, outcomes, *, bins=10) -> Dict:
         # 1 = perfect, 0 = no better than always forecasting base rate,
         # negative = worse than climatology.  Undefined (None) when the
         # outcome never varies, rather than a fabricated number.
-        "brier_skill_score": (1.0 - brier / climatology
-                              if climatology > 0 else None),
+        "brier_skill_score": skill,
+        "discrimination_auc": auc,
+        "brier_reliability": reliability,
+        "brier_resolution": resolution,
+        "brier_uncertainty": uncertainty,
         "log_loss": log_loss,
         "expected_calibration_error": ece,
         "maximum_calibration_error": mce,
