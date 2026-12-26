@@ -251,3 +251,75 @@
 @media(min-width:1400px){.overview-grid{gap:10px}.overview-card{padding:12px 14px}.overview-map .world-map-art{min-height:clamp(280px,26vw,390px)}.overview-map .world-map-art img{min-height:clamp(280px,26vw,390px)}}
 @media(max-width:760px){.overview-map .world-map-art,.overview-map .world-map-art img{min-height:190px}.overview-map .world-map-art::after{opacity:.48}}
 @media(prefers-reduced-motion:reduce){.overview-map .world-map-art::after{animation:none}}
+/* Same-image density round: whole photo grid on one screen.
+   Banner/connect strips slim, map controls + portfolio sparkline
+   frame like the reference, tighter panels. Presentation only;
+   missing data stays dash / source-not-connected. */
+.main{padding:6px 8px 8px}
+.app-shell{grid-template-columns:178px minmax(0,1fr)}
+.sidebar{padding:10px 8px 8px}
+.brand{padding:0 4px 10px}
+.sidebar nav button{padding:6px 8px}
+.paper-mode-card{padding:9px;font-size:10px}
+.operator-card{padding:7px 4px;margin-top:6px}
+.dashboard-topbar{min-height:30px;gap:8px}
+.photo-search{height:30px;width:min(260px,28vw)}
+.topbar-ticker{gap:12px}
+.demo-banner{margin:4px 0 0;padding:2px 8px;font-size:7.5px;line-height:1.3}
+.dashboard-workspace{gap:6px}
+.dashboard-connection-slim{padding:3px 8px;gap:6px}
+.dashboard-connection-slim p{font-size:10.5px}
+.dashboard-workspace .dashboard-connection-slim button{min-height:21px;padding:2px 8px;font-size:10.5px}
+.overview-grid{gap:7px}
+.overview-card{padding:8px 10px;border-radius:7px}
+.overview-card h3{font-size:12.5px;margin:0 0 4px}
+.overview-card p{font-size:10.5px;line-height:1.4}
+.overview-sub{font-size:9.5px;margin:1px 0 4px}
+.map-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.map-range{display:inline-flex;gap:2px;border:1px solid #203956;border-radius:6px;padding:2px;background:#040b17}
+.map-range b{font:600 9px 'DM Mono',monospace;color:#8ba0be;padding:3px 7px;border-radius:4px}
+.map-range b.on{background:#1263d9;color:#fff}
+.overview-badge{padding:4px 9px;font-size:10px}
+.world-map-art img{height:clamp(150px,24vh,225px);aspect-ratio:auto;object-fit:cover}
+.overview-map-stats{margin-top:6px;gap:6px}
+.overview-map-stats>div{padding:5px 7px}
+.overview-map-stats dd{font-size:15px}
+.map-legend{margin-top:4px}
+.overview-big{font-size:26px;margin:0 0 4px}
+.portfolio-spark{position:relative;height:74px;border:1px solid #16283f;border-radius:6px;background:linear-gradient(180deg,rgba(14,165,233,.07),rgba(4,10,22,.4));overflow:hidden;margin:4px 0 2px}
+.portfolio-spark svg{position:absolute;inset:0;width:100%;height:100%}
+.spark-baseline{stroke:#365a87;stroke-width:1.4;stroke-dasharray:5 5;fill:none}
+.spark-grid{stroke:#16283f;stroke-width:1;fill:none}
+.portfolio-spark span{position:absolute;left:8px;bottom:5px;font-size:9px;color:#7187a4}
+.portfolio-rows{margin:6px 0;gap:6px}
+.reset-demo{padding:6px;margin-top:4px}
+.overview-chart-slot .dashboard-chart{max-height:185px}
+.chart-price{font-size:19px}
+.chart-actions button{padding:6px}
+.risk-gauge{width:74px;height:74px}
+.risk-gauge span{font-size:20px}
+.risk-rows{gap:4px;margin-top:6px}
+.trust-big{font-size:25px;margin:2px 0}
+.trust-bar{height:8px;margin:6px 0}
+.overview-trades [role=status],.overview-orderbook [role=status],.overview-trust [role=status]{padding:7px}
+.fill-rows{gap:5px}
+.overview-provider-list{gap:5px}
+.ops-detail{padding:6px 9px}
+footer{padding:6px 2px 0;font-size:9px}
+@media(min-width:1400px){
+ .overview-card{padding:9px 11px}
+ .overview-map,.overview-portfolio{min-height:0}
+ .world-map-art img{height:clamp(170px,26vh,240px)}
+}
+@media(max-width:1100px){.world-map-art img{height:auto;aspect-ratio:1400/527}}
+/* Screenshot-compare iteration: fill portfolio, uncut trust row. */
+.portfolio-spark{height:106px}
+.overview-trust .dashboard-metrics{gap:6px 12px;margin-top:6px}
+.overview-trust .dashboard-metrics dd{font-size:12px;margin-top:2px}
+.overview-trust .dashboard-metrics dt{font-size:9px}
+.risk-gauge{width:68px;height:68px}
+.world-map-art img{height:clamp(145px,22vh,210px)}
+@media(min-width:1400px){.world-map-art img{height:clamp(160px,24vh,225px)}}
+.overview-map .world-map-art{min-height:0}
+.overview-map .world-map-art img{min-height:0;height:clamp(145px,22vh,210px)}
+@media(min-width:1400px){.overview-map .world-map-art img{height:clamp(160px,24vh,225px)}}
