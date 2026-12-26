@@ -232,3 +232,22 @@
  .overview-hero button{transition:none}
  .overview-hero button:hover:not(:disabled){transform:none}
 }
+
+
+/* Reference-inspired dashboard finish: decorative network paths only.
+   They are intentionally visual and never imply connected peers or live routes. */
+.overview-map .world-map-art{isolation:isolate;min-height:clamp(210px,24vw,360px);background:#020817}
+.overview-map .world-map-art img{height:100%;min-height:clamp(210px,24vw,360px);object-fit:cover;filter:saturate(1.22) contrast(1.08)}
+.overview-map .world-map-art::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;opacity:.76;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1400 527' fill='none'%3E%3Cdefs%3E%3Cfilter id='g'%3E%3CfeGaussianBlur stdDeviation='4' result='b'/%3E%3CfeMerge%3E%3CfeMergeNode in='b'/%3E%3CfeMergeNode in='SourceGraphic'/%3E%3C/feMerge%3E%3C/filter%3E%3C/defs%3E%3Cg stroke-width='2' filter='url(%23g)' opacity='.78'%3E%3Cpath d='M210 185 Q390 35 575 180 T900 190 T1190 205' stroke='%2322d3ee'/%3E%3Cpath d='M250 210 Q450 390 690 190 T1110 260' stroke='%23a855f7'/%3E%3Cpath d='M575 180 Q700 310 900 190 T1190 205' stroke='%23fbbf24'/%3E%3Cpath d='M210 185 Q450 270 690 190 T1050 360' stroke='%2338bdf8'/%3E%3C/g%3E%3Cg filter='url(%23g)'%3E%3Ccircle cx='210' cy='185' r='5' fill='%2367e8f9'/%3E%3Ccircle cx='575' cy='180' r='6' fill='%23fde68a'/%3E%3Ccircle cx='690' cy='190' r='5' fill='%2367e8f9'/%3E%3Ccircle cx='900' cy='190' r='6' fill='%23c4b5fd'/%3E%3Ccircle cx='1190' cy='205' r='5' fill='%23e879f9'/%3E%3C/g%3E%3C/svg%3E");background-size:100% 100%;background-position:center;background-repeat:no-repeat;animation:osiris-map-glow 7s ease-in-out infinite alternate}
+.overview-map .world-map-art::before{content:"";position:absolute;inset:0;z-index:2;pointer-events:none;background:linear-gradient(90deg,transparent 48%,rgba(34,211,238,.055) 50%,transparent 52%);mix-blend-mode:screen;opacity:.55}
+.world-map-label{z-index:3}
+.overview-map .overview-map-stats>div{background:linear-gradient(145deg,rgba(10,28,49,.92),rgba(3,11,23,.94));border-color:rgba(55,125,170,.42)}
+.overview-portfolio{background:radial-gradient(ellipse at 80% 15%,rgba(34,211,238,.09),transparent 48%),linear-gradient(155deg,#08172b,#040a16)}
+.overview-trades .fill-rows li,.overview-provider-list li{transition:background-color .18s ease,border-color .18s ease}
+.overview-trades .fill-rows li:hover,.overview-provider-list li:hover{background:rgba(34,211,238,.045);border-color:#28617b}
+.overview-card .risk-gauge{filter:drop-shadow(0 0 10px rgba(34,211,238,.12))}
+.overview-trust .trust-bar{opacity:.8;box-shadow:0 0 12px rgba(34,211,238,.16)}
+@keyframes osiris-map-glow{from{opacity:.48}to{opacity:.88}}
+@media(min-width:1400px){.overview-grid{gap:10px}.overview-card{padding:12px 14px}.overview-map .world-map-art{min-height:clamp(280px,26vw,390px)}.overview-map .world-map-art img{min-height:clamp(280px,26vw,390px)}}
+@media(max-width:760px){.overview-map .world-map-art,.overview-map .world-map-art img{min-height:190px}.overview-map .world-map-art::after{opacity:.48}}
+@media(prefers-reduced-motion:reduce){.overview-map .world-map-art::after{animation:none}}
