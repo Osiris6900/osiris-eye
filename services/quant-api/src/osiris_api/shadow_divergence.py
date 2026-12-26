@@ -55,13 +55,26 @@ def _percentile(sorted_values: list[float], pct: float) -> float:
     return sorted_values[rank - 1]
 
 
+def _mean(values: list[float], name: str) -> float:
+    try:
+        out = math.fsum(values) / len(values)
+    except OverflowError:
+        raise ValueError(f"{name} overflow") from None
+    if not math.isfinite(out):
+        raise ValueError(f"{name} overflow")
+    return out
+
+
 def _summary(costs: list[float]) -> dict[str, Any]:
     ordered = sorted(costs)
     return {
         "count": len(costs),
-        "mean_total_cost_bps": sum(costs) / len(costs),
+        "mean_total_cost_bps": _mean(costs, "mean_total_cost_bps"),
         "median_total_cost_bps": _percentile(ordered, 50),
+        "p5_total_cost_bps": _percentile(ordered, 5),
         "p95_total_cost_bps": _percentile(ordered, 95),
+        "min_total_cost_bps": ordered[0],
+        "max_total_cost_bps": ordered[-1],
     }
 
 
@@ -130,15 +143,30 @@ def evaluate_shadow_divergence(records: Any, *,
     costs = [r["total_cost_bps"] for r in rows]
     summary = _summary(costs)
     mean_cost = summary["mean_total_cost_bps"]
+    mean_abs_cost = _mean([abs(c) for c in costs], "mean_abs_total_cost_bps")
+    within_share = sum(1 for c in costs if abs(c) <= tolerance) / len(costs)
+    # A near-zero mean can mask large offsetting divergences (half the
+    # fills +1000 bps, half -1000 bps averaged to "within tolerance"
+    # with 0% of records actually within tolerance). The verdict must
+    # look at dispersion, not only the signed mean.
     if len(rows) < 10:
         verdict = "insufficient_data"
     elif mean_cost > tolerance:
         verdict = "shadow_systematically_worse"
     elif mean_cost < -tolerance:
         verdict = "shadow_systematically_better_unverified"
+    elif mean_abs_cost > tolerance:
+        verdict = "offsetting_divergence_masked_by_mean"
     else:
         verdict = "within_tolerance"
     worst = max(rows, key=lambda r: (r["total_cost_bps"], r["id"]))
+    best = min(rows, key=lambda r: (r["total_cost_bps"], r["id"]))
+    try:
+        total_pnl = math.fsum(r["pnl_divergence"] for r in rows)
+    except OverflowError:
+        raise ValueError("total_pnl_divergence overflow") from None
+    if not math.isfinite(total_pnl):
+        raise ValueError("total_pnl_divergence overflow")
     latencies = sorted(r["latency_ms"] for r in rows)
 
     def breakdown(key: str) -> dict[str, Any]:
@@ -152,22 +180,28 @@ def evaluate_shadow_divergence(records: Any, *,
         "primitive": "shadow_divergence",
         "records": len(rows),
         **summary,
-        "mean_abs_total_cost_bps": sum(abs(c) for c in costs) / len(costs),
-        "mean_slippage_bps": (sum(r["slippage_bps"] for r in rows)
-                              / len(rows)),
-        "mean_fee_diff_bps": (sum(r["fee_diff_bps"] for r in rows)
-                              / len(rows)),
-        "total_pnl_divergence": sum(r["pnl_divergence"] for r in rows),
-        "within_tolerance_share": (
-            sum(1 for c in costs if abs(c) <= tolerance) / len(costs)),
+        "mean_abs_total_cost_bps": mean_abs_cost,
+        "mean_slippage_bps": _mean(
+            [r["slippage_bps"] for r in rows], "mean_slippage_bps"),
+        "mean_fee_diff_bps": _mean(
+            [r["fee_diff_bps"] for r in rows], "mean_fee_diff_bps"),
+        "total_pnl_divergence": total_pnl,
+        "within_tolerance_share": within_share,
+        "shadow_better_share": sum(1 for c in costs if c < 0) / len(costs),
+        "shadow_worse_share": sum(1 for c in costs if c > 0) / len(costs),
         "tolerance_bps": tolerance,
         "worst_record": {"id": worst["id"], "symbol": worst["symbol"],
                          "side": worst["side"],
                          "total_cost_bps": worst["total_cost_bps"]},
+        # The optimistic tail matters as much as the worst record: a
+        # shadow book flattering itself shows up here first.
+        "best_record": {"id": best["id"], "symbol": best["symbol"],
+                        "side": best["side"],
+                        "total_cost_bps": best["total_cost_bps"]},
         "by_symbol": breakdown("symbol"),
         "by_side": breakdown("side"),
         "latency_ms": {
-            "mean": sum(latencies) / len(latencies),
+            "mean": _mean(latencies, "latency_mean"),
             "p95": _percentile(latencies, 95),
             "max": latencies[-1],
         },

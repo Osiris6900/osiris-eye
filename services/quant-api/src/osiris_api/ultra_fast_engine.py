@@ -99,6 +99,9 @@ class UltraFastEngine:
         self.rejected = 0
         self.start_time_ns = 0
         self.last_sequence: dict[str, int] = {}
+        self.sequence_gap_events = 0
+        self.missing_sequences = 0
+        self.sequence_wraps = 0
 
     async def start(self) -> None:
         self.is_running = True
@@ -123,8 +126,17 @@ class UltraFastEngine:
             if tick.timestamp_ns > now_ns or now_ns - tick.timestamp_ns > self.max_stale_ns:
                 raise ValueError("future or stale tick")
             previous = self.last_sequence.get(symbol)
-            if previous is not None and tick.sequence <= previous:
-                raise ValueError("duplicate or out-of-order sequence")
+            if previous is not None:
+                if previous == 0xFFFFFFFF and tick.sequence == 0:
+                    # uint32 wire sequence wrapped; not a duplicate.
+                    self.sequence_wraps += 1
+                elif tick.sequence <= previous:
+                    raise ValueError("duplicate or out-of-order sequence")
+                elif tick.sequence > previous + 1:
+                    # Admit but account: a silent jump previously hid
+                    # lost ticks from every stat the engine reported.
+                    self.sequence_gap_events += 1
+                    self.missing_sequences += tick.sequence - previous - 1
             self.buffer.push(tick)
             self.last_sequence[symbol] = tick.sequence
             self.total_processed += 1
@@ -147,6 +159,9 @@ class UltraFastEngine:
             "total_ticks": self.total_processed,
             "rejected": self.rejected,
             "overwritten": self.buffer.dropped,
+            "sequence_gap_events": self.sequence_gap_events,
+            "missing_sequences": self.missing_sequences,
+            "sequence_wraps": self.sequence_wraps,
         }
 
 

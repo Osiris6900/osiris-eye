@@ -46,8 +46,14 @@ def _label(value: object, field: str, *, limit: int = 200) -> str:
 
 
 def _weight(value: object) -> float:
+    # math.isfinite(10**400) raises OverflowError: a huge int is
+    # invalid input to reject, never a crash.
+    try:
+        finite = math.isfinite(value)  # type: ignore[arg-type]
+    except (OverflowError, TypeError, ValueError):
+        finite = False
     if isinstance(value, bool) or not isinstance(value, (int, float)) \
-            or not math.isfinite(value) or not 0 < value <= 1:
+            or not finite or not 0 < value <= 1:
         raise GraphRejected("invalid_weight")
     return float(value)
 
@@ -266,9 +272,13 @@ class KnowledgeGraph:
         Candidates for human/event-correlation review only; shared
         neighbours do not establish that two events are the same event.
         """
+        try:
+            jaccard_finite = math.isfinite(min_jaccard)  # type: ignore[arg-type]
+        except (OverflowError, TypeError, ValueError):
+            jaccard_finite = False
         if isinstance(min_jaccard, bool) \
                 or not isinstance(min_jaccard, (int, float)) \
-                or not math.isfinite(min_jaccard) \
+                or not jaccard_finite \
                 or not 0 < min_jaccard <= 1:
             raise GraphRejected("invalid_min_jaccard")
         if isinstance(limit, bool) or not isinstance(limit, int) \

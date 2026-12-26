@@ -84,8 +84,22 @@ def price_and_greeks(spot, strike, years, rate, vol,
         in_money = (forward > strike) if kind == "call" \
             else (forward < strike)
         delta = sign * math.exp(-q * years) if in_money else 0.0
+        # Theta/rho are NOT zero in the deterministic limit: an in-the-
+        # money contract is sign*(S e^{-qT} - K e^{-rT}), whose time and
+        # rate derivatives are the vol->0 limits of the general Greeks.
+        # Reporting 0 masked real carry/rate exposure. At the exact
+        # forward==strike kink the derivatives are one-sided; 0 is the
+        # documented subgradient choice there (and out of the money).
+        if in_money:
+            theta = sign * (q * spot * math.exp(-q * years)
+                            - rate * strike * math.exp(-rate * years))
+            rho = sign * strike * years * math.exp(-rate * years)
+        else:
+            theta = rho = 0.0
+        if not all(math.isfinite(v) for v in (price, delta, theta, rho)):
+            raise ValueError("derivatives result is not finite")
         return {"price": price, "delta": delta, "gamma": 0.0, "vega": 0.0,
-                "theta": 0.0, "rho": 0.0, "kind": kind, "expired": False,
+                "theta": theta, "rho": rho, "kind": kind, "expired": False,
                 "live_execution": False, "live_trading_authorized": False}
 
     sqrt_t = math.sqrt(years)
@@ -138,9 +152,27 @@ def implied_vol(market_price, spot, strike, years, rate,
                              dividend_yield, kind)["price"]
     upper = (spot * math.exp(-dividend_yield * years) if kind == "call"
              else strike * math.exp(-rate * years))
-    if market_price < lower - 1e-12 or market_price > upper + 1e-12:
+    # Tolerance scales with the contract: an absolute 1e-12 accepted a
+    # price far below the lower bound (relatively) for tiny underlyings
+    # and rejected float noise for huge ones.
+    tol = 1e-12 * max(1.0, upper)
+    if market_price < lower - tol or market_price > upper + tol:
         return {"pass": False, "reason": "price_outside_no_arbitrage_bounds",
                 "lower_bound": lower, "upper_bound": upper,
+                "live_execution": False, "live_trading_authorized": False}
+    # A price inside the no-arbitrage bounds can still need vol above
+    # the 5.0 search ceiling (e.g. near the upper bound at short
+    # expiry). Bisection then saturates at ~5.0 and previously
+    # reported pass with a vol that reprices far from the market
+    # price -- refuse instead of masking the saturation.
+    ceiling_price = price_and_greeks(spot, strike, years, rate, 5.0,
+                                     dividend_yield, kind)["price"]
+    if market_price > ceiling_price + tol:
+        return {"pass": False,
+                "reason": "implied_vol_above_search_ceiling",
+                "lower_bound": lower, "upper_bound": upper,
+                "price_at_vol_ceiling": ceiling_price,
+                "vol_ceiling": 5.0,
                 "live_execution": False, "live_trading_authorized": False}
     lo, hi = 0.0, 5.0
     for _ in range(200):
@@ -153,6 +185,14 @@ def implied_vol(market_price, spot, strike, years, rate,
             hi = mid
         if hi - lo < 1e-12:
             break
-    return {"pass": True, "implied_vol": 0.5 * (lo + hi),
+    solved = 0.5 * (lo + hi)
+    repriced = price_and_greeks(spot, strike, years, rate, solved,
+                                dividend_yield, kind)["price"]
+    if abs(repriced - market_price) > 1e-9 * max(1.0, upper):
+        return {"pass": False, "reason": "implied_vol_did_not_reprice",
+                "lower_bound": lower, "upper_bound": upper,
+                "repriced_at_solved_vol": repriced,
+                "live_execution": False, "live_trading_authorized": False}
+    return {"pass": True, "implied_vol": solved,
             "lower_bound": lower, "upper_bound": upper,
             "live_execution": False, "live_trading_authorized": False}
